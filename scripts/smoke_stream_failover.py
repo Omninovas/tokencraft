@@ -13,10 +13,13 @@ from socketserver import BaseRequestHandler, ThreadingUDPServer
 import struct
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
+from urllib.parse import urlsplit
+
+from postgres_tools import postgres_bin
 
 from smoke_cell_faults import FORWARDED, eventually, serve
 from smoke_workflow_contract import (
-    HOST, ROOT, assert_private_response, call, loopback_port, ready, rehearse, service,
+    HOST, ROOT, assert_private_response, call, command, loopback_port, ready, rehearse, service,
 )
 
 
@@ -100,6 +103,8 @@ class InferenceRequest(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         self.frame("first")
+        if request["messages"][-1]["content"] == "Interrupt after the first chunk":
+            return
         if self.server.release.wait(30):
             self.frame("second", "stop", {"prompt_tokens": 2, "completion_tokens": 2})
             self.wfile.write(b"data: [DONE]\n\n")
@@ -265,6 +270,47 @@ def run(gateway, directory, settings, session, account, project):
         assert supplier.submissions == 1
         print("PASS SRV discovery added and removed replicas while the original scoped stream recovered "
               "with complete output, exact usage, and one inference call", flush=True)
+
+        interrupted = json.loads(body)
+        interrupted["messages"][-1]["content"] = "Interrupt after the first chunk"
+        with stream(ingress, {**submission, "Idempotency-Key": "sse-retention"}, json.dumps(interrupted)) as response:
+            interrupted_id = response.headers["TokenCraft-Request-Id"]
+            delivered = list(frames(response))
+            assert any(isinstance(frame, dict) and frame.get("choices") and
+                       frame["choices"][0].get("delta") == {"content": "first"} for frame in delivered)
+        outcome, _ = call(ingress, f"/v1/requests/{interrupted_id}", 200, headers=auth)
+        assert outcome["status"] == "awaiting_reconciliation"
+        assert supplier.submissions == 2
+
+        db = urlsplit(settings["DATABASE_URL"])
+        pg_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
+                      PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
+        sql = directory / "stream-retention.sql"
+        psql = (postgres_bin() / "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
+                "-v", f"partial={interrupted_id}", "-v", f"complete={request_id}", "-f", sql)
+
+        def query(statement):
+            sql.write_text(statement, encoding="utf-8")
+            return command(*psql, cwd=directory, env=pg_env)
+
+        assert query("""
+            SELECT p.stream_cleanup_at = r.uncertain_at + interval '1 hour'
+                AND EXISTS (SELECT 1 FROM gateway_chat_deltas d WHERE d.request_id = r.id)
+            FROM gateway_provider_runs p JOIN gateway_requests r ON r.id = p.request_id
+            WHERE r.id = :'partial';
+        """) == "t", "The interrupted stream did not keep its original replay window"
+        query("""
+            UPDATE gateway_chat_deltas SET stored_at = now() - interval '3 hours'
+                WHERE request_id IN (:'partial', :'complete');
+            UPDATE gateway_requests SET uncertain_at = now() - interval '2 hours' WHERE id = :'partial';
+        """)
+        eventually(lambda: query("""
+            SELECT p.stream_cleanup_at IS NULL
+                AND NOT EXISTS (SELECT 1 FROM gateway_chat_deltas d WHERE d.request_id = p.request_id)
+                AND EXISTS (SELECT 1 FROM gateway_chat_deltas d WHERE d.request_id = :'complete')
+            FROM gateway_provider_runs p WHERE p.request_id = :'partial';
+        """) == "t", "only the interrupted stream's expired deltas to be removed")
+        print("PASS interrupted streams retained their replay window and expired without deleting successful deltas")
 
 
 if __name__ == "__main__":

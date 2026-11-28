@@ -205,7 +205,7 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
     sqlx::query!(
         "DELETE FROM gateway_artifacts WHERE (request_id, slot) IN (
            SELECT request_id, slot FROM gateway_artifacts
-           WHERE expires_at <= clock_timestamp() ORDER BY expires_at LIMIT 64
+           WHERE expires_at <= statement_timestamp() ORDER BY expires_at LIMIT 64
            FOR UPDATE SKIP LOCKED
          )",
     )

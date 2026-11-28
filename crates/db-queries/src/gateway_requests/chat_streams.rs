@@ -132,17 +132,67 @@ pub async fn record_detach(pool: &PgPool, request: &GatewayRequestId) -> sqlx::R
 }
 
 pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
-    sqlx::query!(
-        "DELETE FROM gateway_chat_deltas WHERE (request_id, ordinal) IN (
-           SELECT d.request_id, d.ordinal FROM gateway_chat_deltas d
-           JOIN gateway_requests r ON r.id = d.request_id
-           WHERE r.succeeded_at IS NULL AND d.stored_at <= clock_timestamp() - interval '1 hour'
-             AND coalesce(r.succeeded_at, r.failed_at, r.uncertain_at, r.canceled_at)
-                 <= clock_timestamp() - interval '1 hour'
-           ORDER BY d.stored_at LIMIT 64 FOR UPDATE OF d SKIP LOCKED
-         )",
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    let due = sqlx::query_scalar!(
+        "SELECT locked.id FROM gateway_provider_runs p
+         CROSS JOIN LATERAL (
+           SELECT r.id FROM gateway_requests r WHERE r.id = p.request_id
+           LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+         ) locked
+         WHERE p.stream_cleanup_at <= statement_timestamp()
+         ORDER BY p.stream_cleanup_at, p.request_id LIMIT 64",
     )
-    .execute(pool)
+    .fetch_all(&mut *tx)
     .await?;
-    Ok(())
+    if due.is_empty() {
+        return tx.commit().await;
+    }
+
+    // Recheck retention under the request locks and cap each pass at 64 chunks.
+    // Limit the lookups to those requests even in a generic prepared plan.
+    sqlx::query!(
+        "DELETE FROM gateway_chat_deltas d USING (
+           SELECT chunk.request_id, chunk.ordinal
+           FROM unnest($1::text[]) AS due(id)
+           CROSS JOIN LATERAL (
+             SELECT r.id FROM gateway_requests r
+             WHERE r.id = due.id AND r.succeeded_at IS NULL
+               AND coalesce(r.failed_at, r.uncertain_at, r.canceled_at) <= statement_timestamp() - interval '1 hour'
+             LIMIT 1
+           ) terminal
+           CROSS JOIN LATERAL (
+             SELECT d.request_id, d.ordinal, d.stored_at FROM gateway_chat_deltas d
+             WHERE d.request_id = terminal.id AND d.stored_at <= statement_timestamp() - interval '1 hour'
+             OFFSET 0
+           ) chunk
+           ORDER BY chunk.stored_at, chunk.request_id, chunk.ordinal LIMIT 64
+           FOR UPDATE OF chunk SKIP LOCKED
+         ) expired WHERE (d.request_id, d.ordinal) = (expired.request_id, expired.ordinal)",
+        &due,
+    )
+    .execute(&mut *tx)
+    .await?;
+
+    // Keep a schedule for a partial batch, or clear it after a drain or a
+    // removal performed by an older worker.
+    sqlx::query!(
+        "WITH remaining AS (
+           SELECT r.id, CASE WHEN r.succeeded_at IS NULL AND d.oldest IS NOT NULL
+                                 AND num_nonnulls(r.failed_at, r.uncertain_at, r.canceled_at) > 0
+                      THEN greatest(d.oldest, coalesce(r.failed_at, r.uncertain_at, r.canceled_at))
+                           + interval '1 hour' END AS eligible_at
+           FROM gateway_requests r
+           LEFT JOIN LATERAL (
+             SELECT min(stored_at) AS oldest FROM gateway_chat_deltas WHERE request_id = r.id GROUP BY request_id
+           ) d ON true
+           WHERE r.id = ANY($1::text[])
+         )
+         UPDATE gateway_provider_runs p SET stream_cleanup_at = remaining.eligible_at
+         FROM remaining WHERE p.request_id = remaining.id
+           AND p.stream_cleanup_at IS DISTINCT FROM remaining.eligible_at",
+        &due,
+    )
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await
 }
