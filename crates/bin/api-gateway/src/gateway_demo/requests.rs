@@ -399,6 +399,11 @@ async fn submit_inner(
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
         .await?;
+    // Resolve concurrent retries before checking mutable quotes and routing state.
+    // Workflow children already serialize on their parent run's lease below.
+    if workflow.is_none() {
+        gateway_requests::lock_admission_key(&mut tx, key).await?;
+    }
     gateway_routing_policies::lock_for_admission(&mut *tx, key.scope.account).await?;
     let workflow_lease = workflow.as_ref().map(|(run, lease, _)| (*run, *lease));
     let lease_ended = || ApiError::Conflict("workflow execution is no longer active".into());

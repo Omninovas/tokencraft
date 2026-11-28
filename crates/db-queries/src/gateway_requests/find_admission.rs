@@ -1,5 +1,5 @@
 use ids::GatewayRequestId;
-use sqlx::PgExecutor;
+use sqlx::{PgConnection, PgExecutor};
 
 use super::{Admission, RequestScope};
 
@@ -8,6 +8,24 @@ pub struct AdmissionKey<'a> {
     pub scope: RequestScope<'a>,
     pub actor_id: &'a str,
     pub idempotency_digest: &'a str,
+}
+
+/// Serialize attempts for the same unique admission key across API replicas.
+pub async fn lock_admission_key(
+    conn: &mut PgConnection,
+    key: AdmissionKey<'_>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "SELECT pg_advisory_xact_lock(hashtextextended(
+            'gateway_request_admission:' || jsonb_build_array($1::text, $2::text, $3::text, $4::text)::text, 0))",
+        key.scope.account.as_str(),
+        key.scope.project.as_str(),
+        key.actor_id,
+        key.idempotency_digest,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 pub async fn find_admission<'e, E: PgExecutor<'e>>(

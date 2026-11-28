@@ -41,7 +41,7 @@ pub use cancel_mock_attempts::cancel_mock_attempts;
 pub use cancel_request::{begin_provider_submission, cancel_request};
 pub use complete_mock_attempts::complete_mock_attempts;
 pub use dispatch_mock_requests::dispatch_mock_requests;
-pub use find_admission::{find_admission, AdmissionKey};
+pub use find_admission::{find_admission, lock_admission_key, AdmissionKey};
 pub use find_request_location::find_request_location;
 pub use insert_request::{insert_request, NewGatewayRequest, RequestCorrelation};
 pub use list_requests::{get_request, list_requests, RequestFilter};

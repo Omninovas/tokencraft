@@ -164,6 +164,64 @@ def verify_revision_race(port, psql, directory, pg_env, feed, workload, prompt, 
     print("PASS an in-flight workflow child retried pricing and dispatched once at the refreshed rate")
 
 
+def verify_concurrent_receipt(gateway, port, settings, psql, directory, pg_env, feed, workload, prompt, connector):
+    session, account, project = provision(port)
+    principal = f"/v1/projects/{project}/service-principals?account_id={account}"
+    row, _ = call(port, principal, 201, method="POST", headers=session, body={
+        "name": "Receipt while settling admission", "scopes": ["requests:submit", "requests:read", "usage:read"],
+    })
+    auth = {"Authorization": "Bearer " + row["token"]}
+    policy = f"/v1/routing-policy?account_id={account}"
+    call(port, policy, 200, method="PUT", headers=session, body={
+        "expected_revision": 0, "policy": {"monthly_estimated_budget_usd_nanos": 20_000_000},
+    })
+    peer_feed = feed.with_name("peer-rates.json")
+    revision = json.loads(feed.read_bytes())
+    revision["rates"]["primary"]["schedule"]["usd_nanos_per_image"] += 250_000
+    peer_feed.write_text(json.dumps(revision))
+    peer = loopback_port()
+    peer_settings = dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}",
+                         TOKENCRAFT_DEMO_RATE_FEED=str(peer_feed))
+    quoted, _ = call(port, "/v1/quotes/scoped", 200, method="POST", headers=auth, body={
+        "model": "example_image", "workload": workload, "max_total_usd_nanos": 5_000_000,
+    })
+    original_price = quoted["candidates"][0]["estimated_usd_nanos"]
+    body = {"quote_id": quoted["id"], "input": quoted["input"], "image_prompt": prompt["prompt"]}
+    key = token_hex(16)
+
+    def submit(target, expected, idempotency_key=key, intent=body):
+        return call(target, "/v1/requests", expected, method="POST", body=intent,
+                    headers={**auth, "Idempotency-Key": idempotency_key}, timeout=15)[0]
+
+    def waiting(lock):
+        statement = ("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event = 'advisory' "
+                     f"AND query LIKE '%{lock}:%')")
+        return command(*psql, "-c", statement, cwd=directory, env=pg_env) == "t"
+
+    with service("new-rate-api", [gateway], directory, peer_settings, lambda: ready(peer)):
+        with ThreadPoolExecutor(max_workers=2) as tasks:
+            with hold_budget(psql, directory, pg_env, account):
+                first = tasks.submit(submit, port, 202)
+                eventually(lambda: waiting("gateway_monthly_budget"), "first admission at the budget lock", timeout=5)
+                replay = tasks.submit(submit, peer, (200, 409))
+                eventually(lambda: replay.done() or waiting("gateway_request_admission"),
+                           "retry at the admission key", timeout=5)
+                returned_early = replay.done()
+                stale = submit(peer, 409, token_hex(16))
+                assert stale["error"]["code"] == "quote_stale", stale
+            receipt = first.result(timeout=5)
+            recovered = replay.result(timeout=5)
+            assert not returned_early, f"Retry returned {recovered} before the original admission committed {receipt}"
+            assert recovered == receipt
+        mismatch = submit(peer, 409, intent={**body, "image_prompt": "Different prompt with the same key"})
+        assert mismatch["error"]["code"] == "conflict", mismatch
+        wait_for_status(peer, receipt, auth, "succeeded", 18)
+        usage, _ = call(peer, "/v1/usage", 200, headers=auth)
+        assert usage["totals"]["requests"] == 1 and usage["totals"]["estimated_usd_nanos"] == str(original_price)
+        assert connector.jobs[receipt["id"]] == 1
+    print("PASS a retry across different rate revisions recovered one admission, one provider job, and one charge estimate")
+
+
 def verify_automatic_routing(port, policy, project, session, auth, workload, connector):
     def quote(offer_id, **overrides):
         result, _ = call(port, "/v1/quotes/scoped", 200, method="POST", headers=auth,
@@ -483,6 +541,7 @@ def verify(gateway, directory, settings, session, account, project):
         verify_automatic_routing(port, policy, project, session, auth, workload, connector)
         verify_data_routing(port, policy, project, session, auth, workload, connector, worker)
         verify_revision_race(port, psql, directory, pg_env, feed, workload, prompt, worker, connector)
+        verify_concurrent_receipt(gateway, port, settings, psql, directory, pg_env, feed, workload, prompt, connector)
 
 
 def main():

@@ -894,7 +894,9 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
             wait(waiting_table + "'AccessExclusiveLock'", 1)
             retrying = tasks.submit(submit, peer, original_key, 200)
             rejecting = tasks.submit(submit, peer, blocked_key, 503)
-            wait(waiting_table + "'AccessShareLock'", 2)
+            wait(waiting_table + "'AccessShareLock'", 1)
+            wait("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'advisory' "
+                 "AND query LIKE '%gateway_request_admission:%'", 1)
         accepted, _ = admitting.result(timeout=10)
         assert pausing.result(timeout=10) == "admissions: paused"
         assert retrying.result(timeout=10)[0] == accepted
