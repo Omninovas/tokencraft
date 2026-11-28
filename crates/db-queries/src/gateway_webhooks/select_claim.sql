@@ -48,17 +48,17 @@ WITH RECURSIVE due_head AS MATERIALIZED (
     ) AS cooled
     FROM active_subscriptions a JOIN gateway_webhook_subscriptions s ON s.id = a.subscription_id
     WHERE s.destination_id <> ALL($1::text[]) AND s.destination_url <> ALL($3::text[])
-), candidates AS (
-    SELECT id, available_at FROM preferred
-    UNION ALL
-    SELECT candidate.id, candidate.available_at
+), ranked_lanes AS MATERIALIZED (
+    -- Find each lane's first visible row without taking locks. Visit lanes in
+    -- that order so a claim need not lock candidates in unrelated lanes.
+    SELECT l.id AS subscription_id, l.cooled, head.id, head.available_at
     FROM lanes l
     CROSS JOIN LATERAL (
         (SELECT d.id, d.available_at
          FROM gateway_webhook_deliveries d
          WHERE d.state IN ('pending', 'sending') AND d.subscription_id = ANY(ARRAY[l.id])
            AND d.available_at <= statement_timestamp() AND NOT l.cooled
-         ORDER BY d.subscription_id, d.available_at, d.id LIMIT $4)
+         ORDER BY d.subscription_id, d.available_at, d.id LIMIT 1)
         UNION ALL
         (SELECT d.id, d.available_at
          FROM gateway_webhook_deliveries d
@@ -66,13 +66,43 @@ WITH RECURSIVE due_head AS MATERIALIZED (
            AND public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline)
                <= statement_timestamp()
          ORDER BY public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline),
-                  d.available_at, d.id LIMIT $4)
-    ) candidate
-), ordered AS MATERIALIZED (
-    SELECT id, available_at FROM candidates ORDER BY available_at, id
+                  d.available_at, d.id LIMIT 1)
+    ) head
+    ORDER BY head.available_at, head.id
+), fallback AS (
+    SELECT coalesce(due.id, closing.id) AS id
+    FROM ranked_lanes l
+    CROSS JOIN LATERAL (
+        SELECT s.id FROM gateway_webhook_subscriptions s WHERE s.id = l.subscription_id
+        LIMIT 1 FOR SHARE OF s SKIP LOCKED
+    ) subscription
+    -- Apply SKIP LOCKED before the limit so a locked prefix cannot hide a
+    -- later unlocked delivery. Exactly one of these schedules is eligible.
+    LEFT JOIN LATERAL (
+        SELECT d.id
+        FROM gateway_webhook_deliveries d
+        WHERE d.state IN ('pending', 'sending') AND d.subscription_id = ANY(ARRAY[subscription.id])
+          AND d.available_at <= statement_timestamp() AND NOT l.cooled
+        ORDER BY d.subscription_id, d.available_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+    ) due ON true
+    LEFT JOIN LATERAL (
+        SELECT d.id
+        FROM gateway_webhook_deliveries d
+        WHERE d.state IN ('pending', 'sending') AND d.subscription_id = subscription.id AND l.cooled
+          AND public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline)
+              <= statement_timestamp()
+        ORDER BY public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline),
+                 d.available_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
+    ) closing ON true
+    WHERE due.id IS NOT NULL OR closing.id IS NOT NULL
+    ORDER BY l.available_at, l.id LIMIT 1
+), candidates AS (
+    SELECT id FROM preferred
+    UNION ALL
+    SELECT id FROM fallback
 )
 SELECT claim.*
-FROM ordered candidate
+FROM candidates candidate
 CROSS JOIN LATERAL (
     SELECT d.id, d.state, d.payload, d.attempt_count, d.attempt_baseline, s.id AS subscription_id,
            s.destination_id, s.destination_url, s.signing_version,
@@ -96,4 +126,3 @@ CROSS JOIN LATERAL (
            ))
     LIMIT 1 FOR UPDATE OF d SKIP LOCKED FOR SHARE OF s SKIP LOCKED
 ) claim
-ORDER BY candidate.available_at, candidate.id LIMIT 1

@@ -313,6 +313,62 @@ def verify(gateway, directory, settings, session, account, project, case):
                 eventually(schedules_cleared, "completed deliveries with no pending schedules")
             print("PASS receiver delay survived worker replacement, held its alias, and preserved signed event replay")
 
+        if case == "locked-head":
+            held_healthy = [enqueue(healthy) for _ in range(8)]
+            ready_request = enqueue(healthy)
+            held_expired = [enqueue(destinations["/a"]) for _ in range(8)]
+            ready_expired = enqueue(destinations["/a"])
+            scope = f"?account_id={account}"
+            listing = f"/v1/projects/{project}/webhook-deliveries" + scope
+            sql = directory / "locked-head.sql"
+            sql.write_text("""
+                INSERT INTO gateway_webhook_cooldowns (receiver_digest, available_after)
+                VALUES (sha256(convert_to(:'receiver', 'UTF8')), now() + interval '1 minute');
+                UPDATE gateway_webhook_deliveries SET deadline_at = now() - interval '1 second'
+                WHERE request_id = ANY (string_to_array(:'expired', ','));
+            """, encoding="utf-8")
+            command(*psql, "-v", f"receiver={slow.url('/a')}",
+                    "-v", "expired=" + ",".join([*held_expired, ready_expired]), "-f", sql, cwd=directory, env=sql_env)
+            with subprocess.Popen([*psql, "-v", "held=" + ",".join([*held_healthy, *held_expired])], env=sql_env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as blocker:
+                try:
+                    blocker.stdin.write("BEGIN;\n"
+                                        "SELECT count(*) FROM (SELECT id FROM gateway_webhook_deliveries "
+                                        "WHERE request_id = ANY (string_to_array(:'held', ',')) FOR UPDATE) locked;\n")
+                    blocker.stdin.flush()
+                    assert select([blocker.stdout], [], [], 3)[0], "the fixture did not lock the queue heads"
+                    assert blocker.stdout.readline() == "16\n"
+                    with service("webhook-locked-head", [gateway], directory, worker, lambda: ready(worker_port)):
+                        try:
+                            sample = fast.received.get(timeout=3)
+                        except Empty as error:
+                            raise AssertionError("a locked queue head hid the next eligible delivery") from error
+                        verify_event(sample, healthy[0], healthy_project, ready_request)
+
+                        def expired_closed(requests):
+                            page, _ = call(api, listing, 200, headers=session)
+                            rows = {row["request_id"]: row for row in page["items"]}
+                            return all(rows[request]["state"] == "dead"
+                                       and rows[request]["last_error"] == "retry_window_expired" for request in requests)
+
+                        eventually(lambda: expired_closed([ready_expired]), "expired delivery behind the locked head", timeout=3)
+                        assert fast.received.empty() and slow.received.empty()
+                        blocker.stdin.write("ROLLBACK;\n\\q\n")
+                        blocker.stdin.flush()
+                        assert blocker.wait(timeout=3) == 0
+                        remaining = set(held_healthy)
+                        for _ in held_healthy:
+                            sample = fast.received.get(timeout=3)
+                            request = json.loads(sample[2])["data"]["request_id"]
+                            remaining.remove(request)
+                            verify_event(sample, healthy[0], healthy_project, request)
+                        eventually(lambda: expired_closed(held_expired), "released expired deliveries", timeout=3)
+                        assert slow.received.empty()
+                finally:
+                    if blocker.poll() is None:
+                        blocker.terminate()
+            print("PASS oldest row locks did not hide sendable or expired events in either subscription")
+
         if case == "cooldown-backlog":
             alias = subscription(session, account, project, "same_url")
             queued = {enqueue(destinations["/a"] if index % 2 == 0 else alias) for index in range(10)}
@@ -444,7 +500,7 @@ def main():
     parser.add_argument("admin", type=Path)
     parser.add_argument("--case", default="both",
                         choices=("both", "expired", "stall", "cooldown", "overload",
-                                 "cooldown-concurrent", "cooldown-backlog", "history"))
+                                 "cooldown-concurrent", "cooldown-backlog", "locked-head", "history"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-webhook-backlog-") as temporary:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary),

@@ -128,7 +128,7 @@ Migrations 95 through 97 record each delivery's project from its request or work
 
 ### Index webhook queue schedules
 
-Migrations 98 through 100 backfill the source subscription on each delivery and index the schedules of unfinished deliveries. Apply them in the planned cutover window because migration 100 pauses delivery writes while building the indexes. Schema-97 workers can overlap during the rollout. The new workers check the head of the queue first, then consult indexed subscription schedules if the front of the queue is blocked. Paused receiver URLs can still retire expired, exhausted, and revoked events.
+Migrations 98 through 100 backfill the source subscription on each delivery and index the schedules of unfinished deliveries. Apply them in the planned cutover window because migration 100 pauses delivery writes while building the indexes. Schema-97 workers can overlap during the rollout. The new workers check the head of the queue first, then use the indexed schedules to skip locked rows within each subscription. Paused receiver URLs can still retire expired, exhausted, and revoked events.
 
 ### Apply the webhook creation receipt migration
 
