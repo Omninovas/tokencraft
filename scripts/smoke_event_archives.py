@@ -269,6 +269,42 @@ def verify_later_cold_archive(port, project, auth, bucket, first, second, third)
     print("PASS failed and stalled lookahead return verified pages and retry from the same cursor")
 
 
+def verify_snapshot_receipts(port, scope, reader, other_reader, cursor, advance_fixture_clock):
+    path = "/v1/exports"
+    headers = {**reader, "Idempotency-Key": token_hex(16)}
+    intent = {**scope, "require_creation_receipt": True}
+    call(port, path, 400, method="POST", body=intent, headers=reader)
+    call(port, path, 400, method="POST", body=intent, headers={**reader, "Idempotency-Key": "short"})
+
+    def create():
+        return call(port, path, (200, 201), method="POST", body=intent, headers=headers)[0]
+
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        initial = workers.submit(create)
+        retry = workers.submit(create)
+        first, second = initial.result(), retry.result()
+    assert first == second
+    snapshot_id = first["id"]
+    assert call(port, path, 200, method="POST", body=scope, headers=headers)[0] == first
+    assert call(port, path + "?" + urlencode(scope), 200, headers=reader)[0] == {
+        "exports": [first], "next_before": None, "creation_receipts": True,
+    }
+    for changed in ({"client_ref": "studio-first"}, {"after": cursor}):
+        call(port, path, 409, method="POST", body={**intent, **changed}, headers=headers)
+
+    other, _ = call(port, path, 201, method="POST", body=intent,
+                    headers={**other_reader, "Idempotency-Key": headers["Idempotency-Key"]})
+    assert other["id"] != snapshot_id
+    advance_fixture_clock("UPDATE gateway_export_snapshots "
+                          "SET created_at = created_at - interval '2 days', expires_at = expires_at - interval '2 days' "
+                          "WHERE id = :'snapshot';", snapshot=snapshot_id)
+    call(port, path, 409, method="POST", body=intent, headers=headers)
+    call(port, path, 201, method="POST", body=intent,
+         headers={**reader, "Idempotency-Key": token_hex(16)})
+    assert len(call(port, path + "?" + urlencode(scope), 200, headers=reader)[0]["exports"]) == 2
+    print("PASS concurrent export creation recovered one receipt, isolated callers and rejected changed or expired keys")
+
+
 def verify(gateway, directory, settings, session, account, project):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     scope = urlencode({"account_id": account, "project_id": project})
@@ -325,6 +361,9 @@ def verify(gateway, directory, settings, session, account, project):
         project_reader = key("Project archive reader", ["exports:read"])
         clients = [key(label, ["requests:submit", "requests:read", "exports:read"], label)
                    for label in ("studio-first", "studio-second")]
+        client_intent = {"project_id": project}
+        client_headers = {**clients[0], "Idempotency-Key": token_hex(16)}
+        empty, _ = call(port, "/v1/exports", 201, method="POST", body=client_intent, headers=client_headers)
         receipts = []
         for auth in clients:
             receipt, _ = call(port, "/v1/image", 202, method="POST",
@@ -360,6 +399,13 @@ def verify(gateway, directory, settings, session, account, project):
         second_page, _ = read_feed(clients[0], after=after_first)
         assert first_headers["X-TokenCraft-Has-More"] == "true"
         assert first_page + second_page == expected
+        assert call(port, "/v1/exports", 200, method="POST",
+                    body={**client_intent, "client_ref": "studio-first"}, headers=client_headers)[0] == empty
+        assert call(port, f"/v1/exports/{empty['id']}/data", 200, headers=clients[0])[0] == b""
+        print("PASS export receipt kept its original cutoff after new events were published")
+
+        verify_snapshot_receipts(port, {"account_id": account, "project_id": project, "client_ref": "studio-second"},
+                                 project_reader, session, after_first, advance_fixture_clock)
 
         def archives():
             return call(port, archive_list, 200, headers=session)[0]["archives"]

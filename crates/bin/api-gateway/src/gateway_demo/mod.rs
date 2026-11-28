@@ -118,6 +118,8 @@ pub(crate) use process::ProcessRole;
         handlers::cancel,
         usage::report,
         exports::feed,
+        exports::create,
+        exports::list,
         webhooks::handlers::destination_ids,
         webhooks::handlers::list_subscriptions,
         webhooks::handlers::get_subscription,

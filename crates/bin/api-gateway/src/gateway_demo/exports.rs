@@ -12,6 +12,7 @@ use axum::{
         header::{CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE},
     },
 };
+use chrono::{DateTime, Utc};
 use db_queries::{
     gateway_exports::{self, ExportEvent, Snapshot},
     gateway_requests::RequestScope,
@@ -21,9 +22,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::{
+    RequestErrorResponse,
     access::{self, GatewayCaller, Permission, ScopeQuery, parse_id},
     archive_blobs::ArchiveStorage,
     archive_events,
+    handlers::single_header,
+    requests::valid_idempotency_key,
 };
 use crate::{
     error::{ApiError, ApiResult},
@@ -54,19 +58,29 @@ impl Capacity {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
+#[schema(as = CreateExportSnapshot)]
 pub(super) struct Create {
     account_id: Option<String>,
     project_id: Option<String>,
     client_ref: Option<String>,
     after: Option<String>,
+    /// Require a gateway that can recover keyed creation after a lost response.
+    #[serde(default)]
+    require_creation_receipt: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = ExportSnapshot)]
 pub(super) struct Export {
-    #[serde(flatten)]
-    snapshot: Snapshot,
+    id: String,
+    project_id: String,
+    client_ref: Option<String>,
+    after_event_id: Option<String>,
+    pending_at_creation: bool,
+    created_at: DateTime<Utc>,
+    expires_at: DateTime<Utc>,
     format: &'static str,
     schema_version: u8,
 }
@@ -74,17 +88,38 @@ pub(super) struct Export {
 impl From<Snapshot> for Export {
     fn from(snapshot: Snapshot) -> Self {
         Self {
-            snapshot,
+            id: snapshot.id,
+            project_id: snapshot.project_id,
+            client_ref: snapshot.client_ref,
+            after_event_id: snapshot.after_event_id,
+            pending_at_creation: snapshot.pending_at_creation,
+            created_at: snapshot.created_at,
+            expires_at: snapshot.expires_at,
             format: "ndjson",
             schema_version: SCHEMA_VERSION,
         }
     }
 }
 
+#[utoipa::path(
+    post, path = "/v1/exports", operation_id = "createExportSnapshot", tag = "native",
+    summary = "Create a fixed export snapshot",
+    description = "An optional Idempotency-Key binds the effective client and starting cursor within the current project and caller. Repeating the same intent returns the original snapshot and cutoff. An expired keyed snapshot requires a new key.",
+    security(("project_api_key" = []), ("session_cookie" = [])),
+    params(("Idempotency-Key" = Option<String>, Header, description = "A fresh key of 8 to 128 ASCII letters, numbers or . _ : -.")),
+    request_body = Create,
+    responses(
+        (status = 201, description = "Snapshot created.", body = Export),
+        (status = 200, description = "Original snapshot recovered.", body = Export),
+        (status = 409, description = "Different creation intent or expired snapshot.", body = crate::error::GatewayError),
+        (status = "default", response = RequestErrorResponse),
+    )
+)]
 pub(super) async fn create(
     State(state): State<AppState>,
     Extension(capacity): Extension<Capacity>,
     caller: GatewayCaller,
+    headers: HeaderMap,
     Json(input): Json<Create>,
 ) -> ApiResult<(StatusCode, Json<Export>)> {
     let access = access::resolve(
@@ -99,16 +134,64 @@ pub(super) async fn create(
     .await?;
     let scope = access.for_client(input.client_ref.as_deref())?;
     let after = cursor(input.after.as_deref())?;
+    let key_digest = match single_header(&headers, "idempotency-key")? {
+        Some(key) if valid_idempotency_key(key) => {
+            Some(ring::digest::digest(&ring::digest::SHA256, key.as_bytes()))
+        }
+        Some(_) => return Err(ApiError::BadRequest("invalid Idempotency-Key".into())),
+        None if input.require_creation_receipt => {
+            return Err(ApiError::BadRequest("Idempotency-Key is required".into()));
+        }
+        None => None,
+    };
+    let receipt = key_digest.as_ref().map(|digest| digest.as_ref());
     let _permit = capacity.acquire()?;
+    if let Some(snapshot) = replay(&state.pool, scope, &access.actor_id, after, receipt).await? {
+        return Ok((StatusCode::OK, Json(snapshot.into())));
+    }
     gateway_exports::publish(&state.pool, Some(scope.project)).await?;
     let id = GatewayExportId::generate();
-    let snapshot = gateway_exports::create(&state.pool, scope, &id, &access.actor_id, after)
+    if let Some(snapshot) =
+        gateway_exports::create(&state.pool, scope, &id, &access.actor_id, after, receipt).await?
+    {
+        return Ok((StatusCode::CREATED, Json(snapshot.into())));
+    }
+    // A concurrent first attempt can win the unique receipt after the initial lookup.
+    let snapshot = replay(&state.pool, scope, &access.actor_id, after, receipt)
         .await?
         .ok_or_else(missing_cursor)?;
-    Ok((StatusCode::CREATED, Json(snapshot.into())))
+    Ok((StatusCode::OK, Json(snapshot.into())))
 }
 
-#[derive(Deserialize)]
+async fn replay(
+    pool: &db::PgPool,
+    scope: RequestScope<'_>,
+    actor_id: &str,
+    after: Option<&str>,
+    receipt: Option<&[u8]>,
+) -> ApiResult<Option<Snapshot>> {
+    let Some(receipt) = receipt else {
+        return Ok(None);
+    };
+    let Some(record) = gateway_exports::receipt(pool, scope, actor_id, receipt).await? else {
+        return Ok(None);
+    };
+    let snapshot = record.snapshot;
+    if snapshot.client_ref.as_deref() != scope.client_ref || snapshot.after_event_id.as_deref() != after {
+        return Err(ApiError::Conflict(
+            "Idempotency-Key is already bound to a different export intent".into(),
+        ));
+    }
+    if record.expired {
+        return Err(ApiError::Conflict(
+            "Export snapshot expired. Use a new Idempotency-Key to create another.".into(),
+        ));
+    }
+    Ok(Some(snapshot))
+}
+
+#[derive(Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ListQuery {
     account_id: Option<String>,
@@ -117,12 +200,21 @@ pub(super) struct ListQuery {
     before: Option<String>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, utoipa::ToSchema)]
+#[schema(as = ExportSnapshotPage)]
 pub(super) struct ExportPage {
     exports: Vec<Export>,
     next_before: Option<String>,
+    creation_receipts: bool,
 }
 
+#[utoipa::path(
+    get, path = "/v1/exports", operation_id = "listExportSnapshots", tag = "native",
+    summary = "List scoped export snapshots and creation receipt support",
+    security(("project_api_key" = []), ("session_cookie" = [])),
+    params(ListQuery),
+    responses((status = 200, body = ExportPage), (status = "default", response = RequestErrorResponse))
+)]
 pub(super) async fn list(
     State(state): State<AppState>,
     caller: GatewayCaller,
@@ -151,6 +243,7 @@ pub(super) async fn list(
     Ok(Json(ExportPage {
         exports: snapshots.into_iter().map(Into::into).collect(),
         next_before,
+        creation_receipts: true,
     }))
 }
 

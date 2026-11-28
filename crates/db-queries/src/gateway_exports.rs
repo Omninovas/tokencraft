@@ -14,7 +14,7 @@ pub async fn publish(pool: &PgPool, project: Option<&GatewayProjectId>) -> sqlx:
     .await
 }
 
-#[derive(Serialize)]
+#[derive(sqlx::FromRow)]
 pub struct Snapshot {
     pub id: String,
     pub project_id: String,
@@ -23,10 +23,35 @@ pub struct Snapshot {
     pub pending_at_creation: bool,
     pub created_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
-    #[serde(skip)]
     pub after_seq: i64,
-    #[serde(skip)]
     pub through_seq: i64,
+}
+
+#[derive(sqlx::FromRow)]
+pub struct SnapshotReceipt {
+    #[sqlx(flatten)]
+    pub snapshot: Snapshot,
+    pub expired: bool,
+}
+
+pub async fn receipt(
+    pool: &PgPool,
+    scope: RequestScope<'_>,
+    actor_id: &str,
+    key_digest: &[u8],
+) -> sqlx::Result<Option<SnapshotReceipt>> {
+    sqlx::query_as(
+        "SELECT id, project_id, client_ref, after_event_id, pending_at_creation, created_at, expires_at,
+                after_seq, through_seq, expires_at <= statement_timestamp() AS expired
+         FROM gateway_export_snapshots
+         WHERE account_id = $1 AND project_id = $2 AND requested_by = $3 AND creation_key_digest = $4",
+    )
+    .bind(scope.account.as_str())
+    .bind(scope.project.as_str())
+    .bind(actor_id)
+    .bind(key_digest)
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn create(
@@ -35,6 +60,7 @@ pub async fn create(
     id: &GatewayExportId,
     actor_id: &str,
     after: Option<&str>,
+    key_digest: Option<&[u8]>,
 ) -> sqlx::Result<Option<Snapshot>> {
     sqlx::query_as!(
         Snapshot,
@@ -48,10 +74,13 @@ pub async fn create(
                AND ($5::text IS NULL OR client_ref = $5) AND published_seq IS NULL) AS pending
          )
          INSERT INTO gateway_export_snapshots
-           (id, account_id, project_id, requested_by, client_ref, after_event_id, after_seq, through_seq, pending_at_creation)
-         SELECT $1, $2, $3, $4, $5, $6, after_seq, through_seq, pending FROM cut WHERE after_seq IS NOT NULL
+           (id, account_id, project_id, requested_by, client_ref, after_event_id, after_seq, through_seq,
+            pending_at_creation, creation_key_digest)
+         SELECT $1, $2, $3, $4, $5, $6, after_seq, through_seq, pending, $7 FROM cut WHERE after_seq IS NOT NULL
+         ON CONFLICT (account_id, project_id, requested_by, creation_key_digest)
+           WHERE creation_key_digest IS NOT NULL DO NOTHING
          RETURNING id, project_id, client_ref, after_event_id, pending_at_creation, created_at, expires_at, after_seq, through_seq",
-        id.as_str(), scope.account.as_str(), scope.project.as_str(), actor_id, scope.client_ref, after,
+        id.as_str(), scope.account.as_str(), scope.project.as_str(), actor_id, scope.client_ref, after, key_digest,
     )
     .fetch_optional(pool)
     .await

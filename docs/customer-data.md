@@ -48,7 +48,12 @@ To implement another destination, use the same contract.
 | --- | --- |
 | Follow published events | `GET /v1/exports/events` |
 | Create a fixed cutoff | `POST /v1/exports` |
+| List recent snapshots | `GET /v1/exports` |
 | Read a snapshot page | `GET /v1/exports/{id}/data` |
+
+Send an `Idempotency-Key` and keep it until you receive the snapshot ID. The first successful creation returns `201`. Retrying with the same key, caller, project, effective client and starting cursor returns `200` with the original snapshot and cutoff. Snapshots expire after 24 hours. Reusing a key after expiry or with a different client or cursor returns `409`. Each creation without a key gets a new snapshot.
+
+Gateways that support keyed creation return `creation_receipts: true` when listing snapshots. To require this support on the replica that handles a write, include `"require_creation_receipt": true` in the creation body and supply the key. Older gateways reject that field before creating a snapshot.
 
 For the feed, pass the `project_id` and optional `client_ref` and `after`. Validate `X-TokenCraft-Content-Sha256` against the exact NDJSON bytes and verify the effective project, client scope, and event schema version. Persist `X-TokenCraft-Next-After` together with the page data. Continue paging while `X-TokenCraft-Has-More` is true. Use the last cursor for this same feed and follow publication order, which can differ from an event's occurrence time. The OpenAPI specification documents the full response headers.
 

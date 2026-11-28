@@ -2280,6 +2280,147 @@
         ]
       }
     },
+    "/v1/exports": {
+      "get": {
+        "tags": [
+          "native"
+        ],
+        "summary": "List scoped export snapshots and creation receipt support",
+        "operationId": "listExportSnapshots",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "client_ref",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportSnapshotPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "native"
+        ],
+        "summary": "Create a fixed export snapshot",
+        "description": "An optional Idempotency-Key binds the effective client and starting cursor within the current project and caller. Repeating the same intent returns the original snapshot and cutoff. An expired keyed snapshot requires a new key.",
+        "operationId": "createExportSnapshot",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "A fresh key of 8 to 128 ASCII letters, numbers or . _ : -.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateExportSnapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Original snapshot recovered.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportSnapshot"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "Snapshot created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportSnapshot"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Different creation intent or expired snapshot.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/exports/events": {
       "get": {
         "tags": [
@@ -7503,6 +7644,40 @@
           }
         }
       },
+      "CreateExportSnapshot": {
+        "type": "object",
+        "properties": {
+          "account_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "project_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "require_creation_receipt": {
+            "type": "boolean",
+            "description": "Require a gateway that can recover keyed creation after a lost response."
+          }
+        },
+        "additionalProperties": false
+      },
       "CreateInvitationBody": {
         "type": "object",
         "required": [
@@ -7853,6 +8028,81 @@
           "provider_outcome_unconfirmed",
           "provider_reconciled"
         ]
+      },
+      "ExportSnapshot": {
+        "type": "object",
+        "required": [
+          "id",
+          "project_id",
+          "pending_at_creation",
+          "created_at",
+          "expires_at",
+          "format",
+          "schema_version"
+        ],
+        "properties": {
+          "after_event_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "pending_at_creation": {
+            "type": "boolean"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "schema_version": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "ExportSnapshotPage": {
+        "type": "object",
+        "required": [
+          "exports",
+          "creation_receipts"
+        ],
+        "properties": {
+          "creation_receipts": {
+            "type": "boolean"
+          },
+          "exports": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ExportSnapshot"
+            }
+          },
+          "next_before": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "GatewayError": {
         "type": "object",
