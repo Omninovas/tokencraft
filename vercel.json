@@ -21,7 +21,7 @@
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://accounts.google.com/gsi/client 'sha256-cCTfnRwLbhYbUEOueW3cIpWr9QydxBReLC1Jq80bYTI='; style-src 'self' https://fonts.googleapis.com https://accounts.google.com/gsi/style 'sha256-mt3pdVGuqPEYxys91q9W/UsZOw+/SfUwaWtbnmVv3Fo=' 'sha256-cQntu/p7FahQsmWlIpeN08I5sNA5FNka0lL0EriQNRs='; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/"
+          "value": "default-src 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; script-src 'self' https://accounts.google.com/gsi/client 'sha256-ciwx4MAjz4EPfcnQp0eDiebjKC6d9ODjG2OgOd1BC8E='; style-src 'self' https://fonts.googleapis.com https://accounts.google.com/gsi/style 'sha256-mt3pdVGuqPEYxys91q9W/UsZOw+/SfUwaWtbnmVv3Fo=' 'sha256-cQntu/p7FahQsmWlIpeN08I5sNA5FNka0lL0EriQNRs='; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; media-src 'self' https: blob:; connect-src 'self' https://accounts.google.com/gsi/; frame-src https://accounts.google.com/gsi/"
         },
         {
           "key": "X-Content-Type-Options",
