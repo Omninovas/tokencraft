@@ -222,6 +222,27 @@ def verify(gateway, directory, settings, session, account, project):
         call(port, history + "/artifacts/0", 404, headers=sibling)
         print("PASS the replacement recovered the expired claim, reconciled both POSTs, and restored exact scoped media")
 
+        failed, history, failed_paths = archived_request()
+        manifest_path, artifact_path = failed_paths
+        with bucket.lock:
+            bucket.cold.remove(artifact_path)
+            ciphertext = bucket.objects[artifact_path]
+            bucket.objects[artifact_path] = ciphertext[:-1] + bytes([ciphertext[-1] ^ 1])
+        bucket.entered.clear()
+        bucket.release_get.clear()
+        bucket.checked.clear()
+        bucket.hold_get = manifest_path
+        call(port, history + "/restore" + scope, 202, method="POST", headers=session, body={})
+        try:
+            assert bucket.entered.wait(8), "a worker did not reach the held manifest"
+            eventually(lambda: query(failed, reserved + " AND state = 'failed';") == "2",
+                       "a corrupt object to retire the pending object in the same restore", timeout=8)
+            progress = call(port, history, 200, headers=auth)[0]["restore"]
+            assert progress["state"] == "failed" and progress["ready_objects"] == 0
+        finally:
+            bucket.release_get.set()
+        assert bucket.checked.wait(4)
+
         replacement_worker.terminate()
         replacement_worker.wait(timeout=8)
         primary_id, primary_history = submit_audio()
@@ -288,6 +309,10 @@ def verify(gateway, directory, settings, session, account, project):
         with bucket.lock:
             assert all(object_prefix + suffix in bucket.objects for suffix in (".tch", "-0.tcm"))
         print("PASS in-flight archive reads refused expired content while both objects still existed")
+        with bucket.lock:
+            assert all(bucket.posts[path] == 0 for path in failed_paths)
+        assert query(failed, reserved + " AND state = 'failed' AND retrieval_submissions = 0;") == "2"
+        print("PASS a corrupt archived object retired its held sibling without requesting either restore")
 
 
 def main():

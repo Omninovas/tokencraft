@@ -144,6 +144,8 @@ Migrations 110 and 111 index content archive, expiry, and physical removal sched
 
 Migrations 112 and 113 index pending content restores by queue order and by their eligible window. Migration 112 pauses restore writes while building the indexes. Migration 113 drops the superseded index under a short restore-table lock. Schema-111 workers can overlap during rollout.
 
+Migration 114 retires pending objects when another object in the same restore fails. The backfill pauses restore-table writes while allowing reads. Schema-113 workers continue to record failures through the new trigger during overlap and rollback.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.
