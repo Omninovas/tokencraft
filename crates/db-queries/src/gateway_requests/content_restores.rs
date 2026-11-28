@@ -108,28 +108,19 @@ pub struct Task {
 }
 
 pub async fn claim(pool: &PgPool, target: &str) -> sqlx::Result<Option<Task>> {
-    // Use check_at as the reclaim time while storage reads run. This also keeps
-    // earlier workers from claiming the same object during a rolling restart.
-    sqlx::query_as(
-        "WITH due AS (
-            SELECT j.request_id, j.slot
-              FROM gateway_content_restores j JOIN gateway_content_history c USING (request_id)
-              JOIN gateway_requests r ON r.id = j.request_id
-             WHERE c.target = $1 AND c.expires_at > clock_timestamp() AND r.content_removed_at IS NULL
-               AND j.state = 'pending' AND j.check_at <= statement_timestamp()
-               AND j.requested_at > statement_timestamp() - interval '48 hours'
-               AND NOT EXISTS (SELECT 1 FROM gateway_content_restores other
-                               WHERE other.request_id = j.request_id AND other.state = 'failed')
-             ORDER BY j.check_at, j.request_id, j.slot LIMIT 1 FOR UPDATE OF r, j SKIP LOCKED
-         )
-         UPDATE gateway_content_restores j SET check_at = clock_timestamp() + interval '45 seconds'
-           FROM due WHERE j.request_id = due.request_id AND j.slot = due.slot
-         RETURNING j.request_id, j.slot, j.requested_at, j.checksum, j.byte_limit, j.attempted,
-                   j.retrieval_submissions, j.retrieval_confirmed, j.check_at AS claim_until",
-    )
-    .bind(target)
-    .fetch_optional(pool)
-    .await
+    // Try a few rows in queue order. If none can be claimed, look up only
+    // work whose next check is due and whose restore window is still open.
+    for probe_queue_head in [true, false] {
+        let task = sqlx::query_file_as!(
+            Task, "src/gateway_requests/claim_content_restore.sql", target, probe_queue_head
+        )
+        .fetch_optional(pool)
+        .await?;
+        if task.is_some() {
+            return Ok(task);
+        }
+    }
+    Ok(None)
 }
 
 pub async fn lock_claim(
