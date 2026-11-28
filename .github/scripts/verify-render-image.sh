@@ -24,3 +24,4 @@ for binary in tokencraft api-gateway admin-cli; do
   docker run --rm --network none --entrypoint "$binary" tokencraft-render:ci --version \
     | diff -u <(printf '%s %s (%s)\n' "$binary" "$package_version" "$revision") -
 done
+python3 -B "$root/scripts/smoke_render_runtime.py" tokencraft-render:ci "$revision"

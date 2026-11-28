@@ -1,0 +1,129 @@
+"""Run the Render image against disposable PostgreSQL with verified TLS."""
+
+import argparse
+from contextlib import contextmanager
+import os
+from pathlib import Path
+import re
+from secrets import token_hex
+import signal
+import subprocess
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+
+from postgres_tools import create_tls_files, postgres_bin
+from smoke_authenticated_gateway import (
+    Gateway, admit, origin, verify_artifact, verify_evidence, verify_revision,
+    verify_saved_receipt, wait_for_result,
+)
+from smoke_workflow_contract import FIXTURES, HOST, ROOT, call, command, loopback_port, provision, ready, service
+
+
+def verify(image, revision, directory):
+    env = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
+
+    def run(*args, settings=env):
+        return command(*args, cwd=directory, env=settings)
+
+    ca, key, certificate = create_tls_files(directory, run)
+    pg = postgres_bin()
+    cluster, password_file = directory / "pg", directory / "password"
+    password, runtime_password = token_hex(24), token_hex(24)
+    password_file.write_text(password + "\n")
+    run(pg / "initdb", "-D", cluster, "--no-locale", "--encoding=UTF8", "--auth=scram-sha-256",
+        "--username=tokencraft", "--pwfile", password_file)
+    password_file.unlink()
+    db_port, port = loopback_port(), loopback_port()
+    pg_env = dict(env, PGHOST="localhost", PGPORT=str(db_port), PGUSER="tokencraft", PGPASSWORD=password,
+                  PGSSLMODE="verify-full", PGSSLROOTCERT=str(ca), TOKENCRAFT_RUNTIME_APP_PASSWORD=runtime_password)
+
+    def pg_ready():
+        return subprocess.run([pg / "pg_isready", "-q", "-t", "1", "-d", "postgres"],
+                              env=pg_env, timeout=3, check=False).returncode == 0
+
+    db_command = [pg / "postgres", "-D", cluster, "-h", HOST, "-p", str(db_port),
+                  "-c", "unix_socket_directories=", "-c", "ssl=on",
+                  "-c", f"ssl_cert_file={certificate}", "-c", f"ssl_key_file={key}"]
+    mounted_ca = "/tmp/fixture-ca.pem"
+    # The two processes share a Linux runner's loopback. The gateway and cluster both bind only to loopback.
+    docker = ("docker", "run", "--pull", "never", "--network", "host", "--cap-drop", "ALL",
+              "--security-opt", "no-new-privileges",
+              "--mount", f"type=bind,source={ca},target={mounted_ca},readonly", "--env", "DATABASE_URL")
+
+    def database_url(user, secret):
+        return f"postgresql://{user}:{secret}@localhost:{db_port}/postgres?sslmode=verify-full&sslrootcert={mounted_ca}"
+
+    console = "https://console.example.test"
+    runtime = dict(APP_BASE_URL=console, TOKENCRAFT_LISTEN_IP=HOST, PORT=str(port), SESSION_SECRET=token_hex(32),
+                   TOKENCRAFT_DEMO_PAYLOAD_KEY=token_hex(32), TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=token_hex(32))
+    settings = dict(env, **runtime, DATABASE_URL=database_url("tokencraft_runtime", runtime_password))
+    forwarded = [argument for name in runtime for argument in ("--env", name)]
+    address = origin(f"http://{HOST}:{port}")
+
+    @contextmanager
+    def start():
+        instance = run(*docker, "--detach", *forwarded, image, settings=settings)
+        try:
+            deadline = monotonic() + 25
+            while True:
+                try:
+                    if ready(port):
+                        break
+                except (OSError, RuntimeError):
+                    pass
+                if monotonic() >= deadline or run("docker", "inspect", "--format", "{{.State.Running}}", instance) != "true":
+                    raise RuntimeError("The Render image did not become ready")
+                sleep(0.2)
+            verify_revision(address, None, revision)
+            yield
+            run("docker", "stop", "--time", "25", instance)
+            if run("docker", "inspect", "--format", "{{.State.ExitCode}}", instance) != "0":
+                raise RuntimeError("The Render launcher did not drain and stop cleanly")
+        except Exception:
+            print(run("docker", "logs", instance), flush=True)
+            raise
+        finally:
+            run("docker", "rm", "--force", instance)
+
+    with service("postgres", db_command, directory, env, pg_ready, shutdown=signal.SIGINT):
+        owner = dict(env, DATABASE_URL=database_url("tokencraft", password), FOUNDATION_ENV="staging")
+        run(*docker, "--rm", "--env", "FOUNDATION_ENV", "--entrypoint", "admin-cli", image, "migrate", settings=owner)
+        run(pg / "psql", "-Xqw", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-v", "runtime_role=tokencraft_runtime",
+            "-f", FIXTURES / "create-runtime-role.sql", "-f", ROOT / "deploy/postgres/grant-runtime.sql", settings=pg_env)
+        with start():
+            verified = run(pg / "psql", "-XqAtw", "-d", "postgres", "-c", """
+                SELECT coalesce(bool_and(ssl), false) FROM pg_stat_ssl JOIN pg_stat_activity USING (pid)
+                WHERE usename = 'tokencraft_runtime'
+            """, settings=pg_env)
+            assert verified == "t", "The restricted gateway login did not connect over TLS"
+            session, account, project = provision(port, origin=console)
+            key_record, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
+                                 method="POST", headers=session, body={
+                                     "name": "Render release check",
+                                     "scopes": ["requests:submit", "requests:read", "usage:read"],
+                                 })
+            gateway = Gateway(address, key_record["token"], None, private_api=True, revision=revision)
+            run_id = "render-smoke-" + token_hex(16)
+            request_id, path, trace_id = admit(gateway, gateway, run_id)
+            wait_for_result(gateway, path)
+            verify_artifact(gateway, path)
+            verify_evidence(gateway, request_id, path, run_id, trace_id)
+            saved = verify_saved_receipt(gateway, request_id)
+        with start():
+            assert verify_saved_receipt(gateway, request_id) == saved, "A restart changed the saved result or trace"
+    print("PASS the Render image started over verified PostgreSQL TLS, processed a synthetic request, and recovered it after restart")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image")
+    parser.add_argument("revision")
+    args = parser.parse_args()
+    if not re.fullmatch(r"[0-9a-f]{40}", args.revision):
+        parser.error("revision must be a full lowercase Git SHA")
+    with TemporaryDirectory(prefix="tokencraft-render-") as directory:
+        verify(args.image, args.revision, Path(directory))
+
+
+if __name__ == "__main__":
+    main()

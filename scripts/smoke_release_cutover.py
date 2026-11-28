@@ -21,6 +21,7 @@ from time import monotonic, sleep
 from urllib.parse import quote
 
 import smoke_workflow_contract as smoke
+from postgres_tools import create_tls_files
 from smoke_cell_faults import eventually, serve
 
 BASELINE_SCHEMA = 70
@@ -156,16 +157,7 @@ def rehearse(args, folder, stack):
     def run(*args, settings=env):
         return smoke.command(*args, cwd=folder, env=settings)
 
-    ca, key, certificate = (folder / name for name in ("ca.pem", "server.key", "server.pem"))
-    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
-        "-subj", "/CN=Disposable TokenCraft cutover CA", "-addext", "basicConstraints=critical,CA:TRUE",
-        "-keyout", folder / "ca.key", "-out", ca)
-    run("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
-        "-keyout", key, "-out", folder / "server.csr")
-    extensions = folder / "extensions"
-    extensions.write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n")
-    run("openssl", "x509", "-req", "-in", folder / "server.csr", "-CA", ca, "-CAkey", folder / "ca.key",
-        "-CAcreateserial", "-days", "1", "-extfile", extensions, "-out", certificate)
+    ca, key, certificate = create_tls_files(folder, run)
     password, runtime_password = token_hex(24), token_hex(24)
     password_file = folder / "password"
     password_file.write_text(password + "\n")
