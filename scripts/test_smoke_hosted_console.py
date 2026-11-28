@@ -16,7 +16,13 @@ from smoke_cell_faults import serve
 
 ROOT = Path(__file__).resolve().parents[1]
 REVISION = "a" * 40
-CONSOLE_HTML = b'<!doctype html><main id="root">Fixture console</main>'
+CONSOLE_HTML = (b'<!doctype html><script type="module" src="/assets/index-Fixture.js"></script>'
+                b'<link rel="stylesheet" href="/assets/index-Fixture.css"><main id="root">Fixture console</main>')
+CONSOLE_ASSETS = {
+    "/assets/index-Fixture.js": (200, "application/javascript", b"export {};\n"),
+    "/assets/index-Fixture.css": (200, "text/css", b"main{display:block}\n"),
+}
+CONSOLE_DIGESTS = {path.lstrip("/"): sha256(data).hexdigest() for path, (_, _, data) in CONSOLE_ASSETS.items()}
 ASSETS = {
     "/openapi.json": "contracts/openapi.json",
     "/docs/openapi.json": "contracts/openapi.json",
@@ -47,7 +53,12 @@ class ConsoleFixture(BaseHTTPRequestHandler):
             data = (ROOT / ASSETS[route]).read_bytes()
         elif route == "/release.json":
             headers = self.server.release_headers
-            data = json.dumps({"source_revision": REVISION, "index_sha256": sha256(CONSOLE_HTML).hexdigest()}).encode()
+            data = json.dumps({"source_revision": REVISION, "index_sha256": sha256(CONSOLE_HTML).hexdigest(),
+                               "assets_sha256": self.server.console_digests}).encode()
+        elif route in self.server.console_assets:
+            status, content_type, data = self.server.console_assets[route]
+            headers["Content-Encoding"] = "gzip"
+            data = compress(data)
         elif route in {"/v1/rate-limits", "/v1/auth/me"}:
             status = 401
             headers = {"Cache-Control": "private, no-store"}
@@ -72,7 +83,7 @@ class ConsoleFixture(BaseHTTPRequestHandler):
 
 def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_session_age=None,
                  console_route_revisions=None, console_html=CONSOLE_HTML, console_type="text/html; charset=utf-8",
-                 release_headers=None):
+                 release_headers=None, asset_responses=None, asset_digests=None):
     with ExitStack() as stack:
         servers = []
         for responses in (console_ready, gateway_ready):
@@ -85,6 +96,8 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
             server.default_revision = revision
             server.console_html = console_html
             server.console_type = console_type
+            server.console_assets = {**CONSOLE_ASSETS, **(asset_responses or {})}
+            server.console_digests = CONSOLE_DIGESTS if asset_digests is None else asset_digests
             server.release_headers = {"Cache-Control": "no-store"} if release_headers is None else release_headers
             servers.append(server)
         origins = [f"http://127.0.0.1:{server.server_port}" for server in servers]
@@ -145,6 +158,28 @@ class HostedConsoleReadinessTest(unittest.TestCase):
         for headers in ({"Cache-Control": "no-store", "Age": "30"}, {}):
             with self.subTest(headers=headers):
                 observed, _ = release_gate([(True, self.fresh)], [(True, self.fresh)], release_headers=headers)
+                self.assertEqual(observed.returncode, 1, observed.stdout + observed.stderr)
+                self.assertIn("FAIL console /release.json", observed.stderr)
+
+    def test_rejects_a_missing_script_or_asset_from_another_build(self):
+        for path, response in (
+            ("/assets/index-Fixture.js", (404, "text/html", b"<p>missing</p>")),
+            ("/assets/index-Fixture.js", (200, "text/html", CONSOLE_ASSETS["/assets/index-Fixture.js"][2])),
+            ("/assets/index-Fixture.css", (200, "text/css", b"main{display:none}\n")),
+        ):
+            with self.subTest(path=path, status=response[0], content_type=response[1]):
+                observed, _ = release_gate([(True, self.fresh)], [(True, self.fresh)],
+                                           asset_responses={path: response})
+                self.assertEqual(observed.returncode, 1, observed.stdout + observed.stderr)
+                self.assertIn(f"FAIL console {path}", observed.stderr)
+                self.assertIn("PASS console / and release HTML digest", observed.stdout)
+
+    def test_rejects_asset_manifest_without_safe_static_paths(self):
+        digest = CONSOLE_DIGESTS["assets/index-Fixture.js"]
+        for value in ({}, {"assets/../index.js": digest}, {"https://example.test/entry.js": digest},
+                      {"assets/example.js": "a" * 63}, {**CONSOLE_DIGESTS, "assets/extra.js": None}):
+            with self.subTest(assets=value):
+                observed, _ = release_gate([(True, self.fresh)], [(True, self.fresh)], asset_digests=value)
                 self.assertEqual(observed.returncode, 1, observed.stdout + observed.stderr)
                 self.assertIn("FAIL console /release.json", observed.stderr)
 

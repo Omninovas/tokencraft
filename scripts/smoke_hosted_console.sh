@@ -99,7 +99,8 @@ check_headers() {
       content_types++
       value = tolower(header_value($0))
       sub(/[ \t]*;.*/, "", value)
-      matching_type = (value == expected_type)
+      matching_type = (value == expected_type ||
+        (expected_type == "javascript" && (value == "text/javascript" || value == "application/javascript")))
     }
     END {
       valid = status && (expected_revision == "" || (stamps == 1 && matching_stamp))
@@ -134,6 +135,49 @@ check_session_cache_policy() {
   printf 'PASS %s session cache policy\n' "$target"
 }
 
+check_console_asset() {
+  local path=$1 expected=$2 accept content_type observed
+  local body="$probe_work/${path##*/}" headers="$probe_work/${path##*/}.headers"
+  case "$path" in
+    *.css) accept=text/css; content_type=text/css ;;
+    *.js) accept='text/javascript, application/javascript'; content_type=javascript ;;
+  esac
+  if ! request "$accept" --fail --max-filesize 8388608 --output "$body" --dump-header "$headers" -- "$console/$path" ||
+    ! check_headers 200 "" "" "$content_type" <"$headers" ||
+    ! observed=$(openssl dgst -sha256 -r <"$body") || [[ "${observed%% *}" != "$expected" ]]; then
+    printf 'FAIL console /%s must match the release asset bytes and media type\n' "$path" >&2
+    return 1
+  fi
+  rm -f -- "$body" "$headers"
+}
+
+wait_for_assets() {
+  local pid status=0
+  for pid in "$@"; do
+    wait "$pid" || status=1
+  done
+  return "$status"
+}
+
+check_console_assets() {
+  local path digest pending=0
+  local -a pids
+  while IFS=$'\t' read -r path digest; do
+    check_console_asset "$path" "$digest" &
+    pids[pending]=$!
+    pending=$((pending + 1))
+    if (( pending == 8 )); then
+      wait_for_assets "${pids[@]}" || return 1
+      pids=()
+      pending=0
+    fi
+  done <"$probe_work/assets.tsv"
+  if (( pending )); then
+    wait_for_assets "${pids[@]}" || return 1
+  fi
+  printf 'PASS console compiled JavaScript and CSS digests\n'
+}
+
 check_console_release() {
   local expected_digest observed_digest
   if ! request application/json --fail --output "$probe_body" --dump-header "$probe_headers" -- "$console/release.json" ||
@@ -146,6 +190,15 @@ check_console_release() {
     printf 'FAIL console /release.json must return a fresh hosted manifest for the expected source revision\n' >&2
     return 1
   fi
+  if ! jq -er '
+    .assets_sha256 | select(type == "object" and length > 0 and length <= 512) | to_entries
+    | select(all(.[]; (.key | test("\\Aassets/[A-Za-z0-9_.-]+\\.(js|css)\\z"))
+        and (.value | if type == "string" then test("\\A[0-9a-f]{64}\\z") else false end)))
+    | .[] | [.key, .value] | @tsv
+  ' <"$probe_body" >"$probe_work/assets.tsv"; then
+    printf 'FAIL console /release.json must list valid JavaScript and CSS asset digests\n' >&2
+    return 1
+  fi
   printf 'PASS console /release.json\n'
 
   if ! request text/html --fail --output "$probe_body" --dump-header "$probe_headers" -- "$console/" ||
@@ -156,6 +209,7 @@ check_console_release() {
     return 1
   fi
   printf 'PASS console / and release HTML digest\n'
+  check_console_assets
 }
 
 result=0

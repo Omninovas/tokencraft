@@ -44,10 +44,17 @@ function releaseAssetPlugin(): Plugin {
       handler(_options, bundle) {
         if (!revision && !launcherApi) return;
         let indexSha256: string | undefined;
+        let assetsSha256: Record<string, string> | undefined;
         if (!launcherApi) {
           const index = bundle["index.html"];
           if (index?.type !== "asset") this.error("The hosted console build is missing index.html.");
           indexSha256 = createHash("sha256").update(index.source).digest("hex");
+          const files = Object.keys(bundle).filter((name) => /\.(js|css)$/.test(name)).sort();
+          if (!files.length) this.error("The hosted console build is missing its JavaScript and CSS.");
+          assetsSha256 = Object.fromEntries(files.map((name) => {
+            const file = bundle[name];
+            return [name, createHash("sha256").update(file.type === "chunk" ? file.code : file.source).digest("hex")];
+          }));
         }
         this.emitFile({
           type: "asset",
@@ -56,6 +63,7 @@ function releaseAssetPlugin(): Plugin {
             source_revision: revision || undefined,
             launcher_api: launcherApi || undefined,
             index_sha256: indexSha256,
+            assets_sha256: assetsSha256,
           }) + "\n",
         });
       },

@@ -223,3 +223,17 @@ jobs:
           index_digest=$(openssl dgst -sha256 -r < dist/index.html | cut -d' ' -f1)
           jq -e --arg sha "$GITHUB_SHA" --arg digest "$index_digest" \
             '.source_revision == $sha and .index_sha256 == $digest' dist/release.json >/dev/null
+          python3 - <<'PY'
+          from hashlib import sha256
+          import json
+          from pathlib import Path
+
+          dist = Path("dist")
+          expected_assets = {
+              path.relative_to(dist).as_posix(): sha256(path.read_bytes()).hexdigest()
+              for path in (dist / "assets").iterdir()
+              if path.is_file() and path.suffix in {".js", ".css"}
+          }
+          manifest = json.loads((dist / "release.json").read_bytes())
+          assert expected_assets and manifest["assets_sha256"] == expected_assets
+          PY
