@@ -3,6 +3,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 use super::cooldowns;
 
 pub(super) const MAX_ATTEMPTS: i32 = 6;
+const CLAIM_LOOKAHEAD: i64 = 8;
 
 pub struct Claim {
     pub id: String,
@@ -35,30 +36,12 @@ pub async fn claim(
     let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     // Use a stable cutoff so the due index can skip future retries. Holding the
     // subscription lock through commit orders new leases with revocation and rotation.
-    let ready = sqlx::query!(
-        "SELECT d.id, d.state, d.payload, d.attempt_count, d.attempt_baseline, s.id AS subscription_id,
-           s.destination_id, s.destination_url, s.signing_version,
-           coalesce(d.request_id, d.workflow_run_id) AS \"subject_id!\",
-           (d.workflow_run_id IS NOT NULL) AS \"is_workflow!\", r.trace_id, r.admission_span_id,
-           (s.signing_rotated_at > clock_timestamp() - interval '24 hours') AS sign_with_previous,
-           (d.deadline_at <= clock_timestamp()) AS \"expired!\", s.revoked_at
-         FROM gateway_webhook_deliveries d
-           LEFT JOIN gateway_requests r ON r.id = d.request_id
-           LEFT JOIN workflow_runs w ON w.id = d.workflow_run_id
-           JOIN gateway_webhook_subscriptions s ON s.id = coalesce(r.webhook_subscription_id, w.webhook_subscription_id)
-         WHERE d.state IN ('pending', 'sending') AND d.available_at <= statement_timestamp()
-           AND s.destination_id <> ALL($1::text[])
-           AND s.destination_url <> ALL($3::text[])
-           AND (s.revoked_at IS NOT NULL OR d.deadline_at <= statement_timestamp()
-                OR d.attempt_count - d.attempt_baseline >= $2
-                OR NOT EXISTS (
-                    SELECT 1 FROM gateway_webhook_cooldowns c
-                    WHERE c.receiver_digest = sha256(convert_to(s.destination_url, 'UTF8'))
-                      AND c.available_after > statement_timestamp()
-                ))
-         ORDER BY d.available_at, d.id LIMIT 1
-         FOR UPDATE OF d SKIP LOCKED FOR SHARE OF s SKIP LOCKED",
-        excluded_destinations, MAX_ATTEMPTS, deferred_receivers,
+    let ready = sqlx::query_file!(
+        "src/gateway_webhooks/select_claim.sql",
+        excluded_destinations,
+        MAX_ATTEMPTS,
+        deferred_receivers,
+        CLAIM_LOOKAHEAD,
     )
     .fetch_optional(&mut *tx)
     .await?;

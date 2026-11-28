@@ -313,6 +313,58 @@ def verify(gateway, directory, settings, session, account, project, case):
                 eventually(schedules_cleared, "completed deliveries with no pending schedules")
             print("PASS receiver delay survived worker replacement, held its alias, and preserved signed event replay")
 
+        if case == "cooldown-backlog":
+            alias = subscription(session, account, project, "same_url")
+            queued = {enqueue(destinations["/a"] if index % 2 == 0 else alias) for index in range(10)}
+            expired = enqueue(alias)
+            exhausted = enqueue(alias)
+            revoked_target = subscription(session, account, project, "same_url")
+            revoked = enqueue(revoked_target)
+            scope = f"?account_id={account}"
+            base = f"/v1/projects/{project}"
+            call(api, base + f"/webhooks/{revoked_target[0]['id']}" + scope, 204, method="DELETE", headers=session)
+            independent = enqueue(destinations["/b"])
+            healthy_request = enqueue(healthy)
+            sql = directory / "cooldown-backlog.sql"
+            sql.write_text("""
+                INSERT INTO gateway_webhook_cooldowns (receiver_digest, available_after)
+                VALUES (sha256(convert_to(:'receiver', 'UTF8')), now() + interval '1 minute');
+                UPDATE gateway_webhook_deliveries SET deadline_at = now() - interval '1 second'
+                WHERE request_id = :'expired';
+                UPDATE gateway_webhook_deliveries SET state = 'sending', attempt_count = 6
+                WHERE request_id = :'exhausted';
+                INSERT INTO gateway_webhook_attempts (delivery_id, number)
+                SELECT id, 6 FROM gateway_webhook_deliveries WHERE request_id = :'exhausted';
+            """, encoding="utf-8")
+            command(*psql, "-v", f"receiver={slow.url('/a')}", "-v", f"expired={expired}",
+                    "-v", f"exhausted={exhausted}", "-f", sql, cwd=directory, env=sql_env)
+            slow.slow = False
+            with service("webhook-cooled-backlog", [gateway], directory, worker, lambda: ready(worker_port)):
+                sample = slow.received.get(timeout=3)
+                assert sample[0] == "/b"
+                verify_event(sample, destinations["/b"][0], project, independent)
+                verify_event(fast.received.get(timeout=3), healthy[0], healthy_project, healthy_request)
+                listing = base + "/webhook-deliveries"
+                expected = {expired: "retry_window_expired", exhausted: "lease_expired", revoked: "subscription_revoked"}
+
+                def backlog_settled():
+                    page, _ = call(api, listing + scope, 200, headers=session)
+                    rows = {row["request_id"]: row for row in page["items"]}
+                    for request in queued:
+                        row = rows[request]
+                        assert row["state"] == "pending" and row["attempt_count"] == 0
+                    if any(rows[request]["state"] != "dead" for request in expected):
+                        return False
+                    assert {request: rows[request]["last_error"] for request in expected} == expected
+                    detail, _ = call(api, listing + f"/{rows[exhausted]['id']}" + scope, 200, headers=session)
+                    attempt, = detail["attempts"]
+                    assert attempt["number"] == 6 and attempt["outcome"] == "lease_expired"
+                    return True
+
+                eventually(backlog_settled, "cooled backlog cleanup", timeout=3)
+                assert slow.received.empty(), "an event was sent to the paused receiver"
+            print("PASS cooled backlog sent only healthy work and closed expired, exhausted, and revoked deliveries")
+
         if case == "cooldown-concurrent":
             alias = subscription(session, account, project, "same_url")
             original = enqueue(destinations["/a"])
@@ -390,9 +442,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
     parser.add_argument("admin", type=Path)
-    parser.add_argument("--case",
-                        choices=("both", "expired", "stall", "cooldown", "overload", "cooldown-concurrent", "history"),
-                        default="both")
+    parser.add_argument("--case", default="both",
+                        choices=("both", "expired", "stall", "cooldown", "overload",
+                                 "cooldown-concurrent", "cooldown-backlog", "history"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-webhook-backlog-") as temporary:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary),
