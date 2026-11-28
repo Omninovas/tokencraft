@@ -116,6 +116,17 @@ jobs:
           docker compose up --no-build --wait --wait-timeout 90
           curl --noproxy '*' -fsS --cookie "$cookie" "$api/v1/accounts" \
             | jq -e --arg account "$account" '.accounts | map(.account_id) | index($account) != null'
+      - name: Verify the hosted console against the running gateway
+        working-directory: frontend
+        env:
+          TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
+          TOKENCRAFT_REQUIRE_SOURCE_REVISION: "1"
+          VITE_TOKENCRAFT_DEMO: "true"
+          VITE_API_BASE_URL: /
+        run: |
+          hosted_dir="$RUNNER_TEMP/tokencraft-hosted"
+          npm run build -- --outDir "$hosted_dir" --emptyOutDir
+          node scripts/rehearse-hosted-release.mjs "$hosted_dir" 4000 "$GITHUB_SHA"
       - name: Verify the mounted release console
         shell: bash
         run: |

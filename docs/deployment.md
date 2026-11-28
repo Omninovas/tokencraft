@@ -405,8 +405,11 @@ Both checked-in Vercel build commands require a revision. When both revision var
 
 ```sh
 source_revision="$(git rev-parse HEAD)"
-bash scripts/smoke_hosted_console.sh https://console.example.com https://api.example.com "$source_revision"
+bash scripts/smoke_hosted_console.sh https://console.example.com https://api.example.com \
+  "$source_revision" frontend/dist/release.json
 ```
+
+Use the manifest from the trusted console build that produced the deployed files. The check compares the deployed manifest with that build, then verifies the HTML-linked bundles and every listed asset. The Container smoke workflow runs the same checks against its running gateway and a hosted console build on loopback.
 
 The revision check verifies health and the expected SHA in a single fresh, non-storable response from each origin. It checks the SHA on the live OpenAPI document and on sampled API responses at both origins. It requires fresh, private, non-storable denials from `/v1/auth/me` and `/v1/rate-limits`. It checks the media types and decoded SHA-256 digests of the console HTML and compiled JavaScript and CSS against the fresh release manifest. The check compares both console copies and the running gateway with the release OpenAPI snapshot, compares the connector primitive registry at both origins, and verifies the console catalog bytes. Treat any mismatch as a failed release check.
 

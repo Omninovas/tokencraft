@@ -1,15 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if (( $# < 2 || $# > 3 )); then
-  echo "Usage: bash scripts/smoke_hosted_console.sh CONSOLE_ORIGIN GATEWAY_ORIGIN [SOURCE_REVISION]" >&2
+if (( $# < 2 || $# > 4 )); then
+  echo "Usage: bash scripts/smoke_hosted_console.sh CONSOLE_ORIGIN GATEWAY_ORIGIN [SOURCE_REVISION [BUILD_MANIFEST]]" >&2
   exit 2
 fi
 console=${1%/}
 gateway=${2%/}
 revision=${3:-}
-if (( $# == 3 )) && [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+expected_manifest=${4:-}
+if (( $# >= 3 )) && [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Use a full lowercase Git SHA for SOURCE_REVISION" >&2
+  exit 2
+fi
+if (( $# == 4 )) && ! jq -es --arg revision "$revision" '
+  length == 1 and .[0].source_revision == $revision and .[0].launcher_api != true
+' <"$expected_manifest" >/dev/null; then
+  echo "BUILD_MANIFEST must be a hosted console manifest for the expected source revision." >&2
   exit 2
 fi
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -190,6 +197,12 @@ check_console_release() {
     printf 'FAIL console /release.json must return a fresh hosted manifest for the expected source revision\n' >&2
     return 1
   fi
+  if [[ -n "$expected_manifest" ]] && ! jq -en \
+      --slurpfile built "$expected_manifest" --slurpfile served "$probe_body" \
+      '$built == $served' >/dev/null; then
+    printf 'FAIL console /release.json must match the manifest from the release build\n' >&2
+    return 1
+  fi
   if ! jq -er '
     .assets_sha256 | select(type == "object" and length > 0 and length <= 512) | to_entries
     | select(all(.[]; (.key | test("\\Aassets/[A-Za-z0-9_.-]+\\.(js|css)\\z"))
@@ -206,6 +219,18 @@ check_console_release() {
     ! observed_digest=$(openssl dgst -sha256 -r <"$probe_body") ||
     [[ "${observed_digest%% *}" != "$expected_digest" ]]; then
     printf 'FAIL console / must match the release HTML in /release.json\n' >&2
+    return 1
+  fi
+  # The Vite entry document must name its local entry script and list every
+  # linked JavaScript and CSS file in the manifest.
+  if ! jq -en --rawfile html "$probe_body" --rawfile assets "$probe_work/assets.tsv" '
+    ($assets | split("\n") | map(split("\t")[0])) as $listed
+    | [$html | scan("(?i)<script\\b[^>]*?\\ssrc\\s*=\\s*[\"\u0027]/(assets/[A-Za-z0-9_.-]+\\.js)[\"\u0027]") | .[0]] as $scripts
+    | [$html | scan("(?i)<link\\b[^>]*?\\shref\\s*=\\s*[\"\u0027]/(assets/[A-Za-z0-9_.-]+\\.(?:js|css))[\"\u0027]") | .[0]] as $links
+    | ($scripts | length > 0)
+      and all(($scripts + $links)[]; . as $file | $listed | index($file) != null)
+  ' >/dev/null; then
+    printf 'FAIL console /release.json must list the entry script and each JavaScript or CSS file linked by the release HTML\n' >&2
     return 1
   fi
   printf 'PASS console / and release HTML digest\n'

@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 import subprocess
 import unittest
 from urllib.parse import urlsplit
@@ -83,7 +84,7 @@ class ConsoleFixture(BaseHTTPRequestHandler):
 
 def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_session_age=None,
                  console_route_revisions=None, console_html=CONSOLE_HTML, console_type="text/html; charset=utf-8",
-                 release_headers=None, asset_responses=None, asset_digests=None):
+                 release_headers=None, asset_responses=None, asset_digests=None, build_manifest=None):
     with ExitStack() as stack:
         servers = []
         for responses in (console_ready, gateway_ready):
@@ -104,6 +105,11 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
         args = ["bash", str(ROOT / "scripts/smoke_hosted_console.sh"), *origins]
         if revision is not None:
             args.append(revision)
+        if build_manifest is not None:
+            directory = Path(stack.enter_context(TemporaryDirectory()))
+            manifest = directory / "release.json"
+            manifest.write_text(json.dumps(build_manifest), encoding="utf-8")
+            args.append(str(manifest))
         environment = {**os.environ, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
         observed = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=15)
         return observed, [server.ready_calls for server in servers]
@@ -182,6 +188,36 @@ class HostedConsoleReadinessTest(unittest.TestCase):
                 observed, _ = release_gate([(True, self.fresh)], [(True, self.fresh)], asset_digests=value)
                 self.assertEqual(observed.returncode, 1, observed.stdout + observed.stderr)
                 self.assertIn("FAIL console /release.json", observed.stderr)
+
+    def test_requires_each_html_linked_bundle_in_the_manifest(self):
+        for omitted in CONSOLE_DIGESTS:
+            with self.subTest(omitted=omitted):
+                digests = {name: digest for name, digest in CONSOLE_DIGESTS.items() if name != omitted}
+                observed, _ = release_gate(
+                    [(True, self.fresh)], [(True, self.fresh)], asset_digests=digests,
+                    asset_responses={f"/{omitted}": (404, "text/html", b"Missing fixture bundle")},
+                )
+                self.assertEqual(observed.returncode, 1, observed.stdout + observed.stderr)
+                self.assertIn("must list the entry script and each JavaScript or CSS file", observed.stderr)
+
+    def test_checks_the_deployed_manifest_against_a_trusted_build(self):
+        lazy = "/assets/Settings-Fixture.js"
+        payload = b"export const settings = {};"
+        digests = {**CONSOLE_DIGESTS, lazy[1:]: sha256(payload).hexdigest()}
+        build = {"source_revision": REVISION, "index_sha256": sha256(CONSOLE_HTML).hexdigest(),
+                 "assets_sha256": digests}
+        ready = [(True, self.fresh)]
+        good, _ = release_gate(ready, ready, build_manifest=build, asset_digests=digests,
+                               asset_responses={lazy: (200, "text/javascript", payload)})
+        self.assertEqual(good.returncode, 0, good.stderr)
+
+        incomplete, _ = release_gate(ready, ready, build_manifest=build)
+        self.assertEqual(incomplete.returncode, 1, incomplete.stdout + incomplete.stderr)
+        self.assertIn("must match the manifest from the release build", incomplete.stderr)
+
+        wrong, calls = release_gate(ready, ready, build_manifest={**build, "source_revision": "b" * 40})
+        self.assertEqual(wrong.returncode, 2, wrong.stdout + wrong.stderr)
+        self.assertEqual(calls, [0, 0])
 
     def test_versioned_check_requires_each_proxied_response_to_match_readiness(self):
         for route, revision in (("/v1/schemas/primitives", "b" * 40), ("/v1/rate-limits", None),
