@@ -1,7 +1,7 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArtifactButton } from "@/components/ArtifactButton";
 import { Button } from "@/components/ui";
-import { ApiError } from "@/lib/api";
+import { ApiError, isDefiniteClientRejection } from "@/lib/api";
 import { scheduleDeadline } from "@/lib/deadline";
 import { errorMessage, gatewayRequest, withProject, type ProjectScope } from "@/lib/gateway";
 import type { ProviderResult } from "@/surfaces/comparison/api";
@@ -35,6 +35,28 @@ const phaseLabels: Record<Phase, string> = {
   removed: "Removed",
 };
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
+const HISTORY_TIMEOUT_MS = 10_000;
+const RESTORE_POLL_MS = 15_000;
+const COLD_PENDING = "This archive is still in cold storage. Check the current restore before retrieving it again.";
+
+async function historyRequest<T>(path: string, parent: AbortSignal, init?: RequestInit) {
+  const timeout = AbortSignal.timeout(HISTORY_TIMEOUT_MS);
+  const signal = AbortSignal.any([parent, timeout]);
+  try {
+    const result = await gatewayRequest<T>(path, { ...init, signal, cache: "no-store" });
+    signal.throwIfAborted();
+    return result;
+  } catch (error) {
+    if (!parent.aborted && timeout.aborted) {
+      throw new ApiError(408, "history_timeout", "The request timed out. Try again.");
+    }
+    throw error;
+  }
+}
+
+function accessChanged(error: unknown) {
+  return error instanceof ApiError && [401, 403, 404].includes(error.status);
+}
 
 export function ChatHistoryPanel({ scope, id, status, fallback }: {
   scope: ProjectScope; id: string; status: string; fallback: ReactNode;
@@ -52,17 +74,32 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
   const [revealError, setRevealError] = useState("");
   const [busy, setBusy] = useState<"read" | "restore">();
   const pending = useRef<AbortController | null>(null);
+  const [restoreUnconfirmed, setRestoreUnconfirmed] = useState(false);
+  const [restoreCheckError, setRestoreCheckError] = useState("");
+  const [checkingRestore, setCheckingRestore] = useState(false);
+  const checkRestore = useRef<(() => void) | null>(null);
+
+  const clearContent = useCallback(() => {
+    pending.current?.abort();
+    pending.current = null;
+    setBusy(undefined);
+    setContent(undefined);
+    setRevealError("");
+  }, []);
+  const reload = useCallback(() => {
+    clearContent();
+    setMetadata(undefined);
+    setRevision((value) => value + 1);
+  }, [clearContent]);
 
   useEffect(() => {
     const controller = new AbortController();
     setMetadata(undefined);
     setLoadError("");
-    setContent(undefined);
-    setRevealError("");
-    setBusy(undefined);
-    gatewayRequest<Metadata>(metadataPath, {
-      signal: controller.signal, cache: "no-store",
-    }).then((result) => {
+    setRestoreUnconfirmed(false);
+    setRestoreCheckError("");
+    clearContent();
+    historyRequest<Metadata>(metadataPath, controller.signal).then((result) => {
       if (!controller.signal.aborted) setMetadata(result);
     }).catch((error) => {
       if (controller.signal.aborted) return;
@@ -74,48 +111,78 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
       pending.current?.abort();
       pending.current = null;
     };
-  }, [metadataPath, status, revision]);
+  }, [metadataPath, status, revision, clearContent]);
 
   const phase = metadata?.phase;
   const restoreState = metadata?.restore?.state;
+  const deadline = phase === "available" ? metadata?.archive_at : phase === "archived" ? metadata?.expires_at : null;
+  const cutoff = deadline ? Date.parse(deadline) : Infinity;
   useEffect(() => {
-    if (phase !== "archived" || restoreState !== "pending") return;
+    setCheckingRestore(false);
+    if (phase !== "archived" || (restoreState !== "pending" && !restoreUnconfirmed)) return;
     const controller = new AbortController();
-    let timer = window.setTimeout(refresh, 15_000);
+    const now = () => performance.now();
+    let cancelTimer: (() => void) | undefined;
+    let inFlight = false;
+    let notBefore = 0;
+
+    function schedule(delay: number) {
+      cancelTimer?.();
+      cancelTimer = scheduleDeadline(now() + delay, () => void refresh(), now);
+    }
+
     async function refresh() {
+      if (inFlight || controller.signal.aborted || Date.now() >= cutoff) return;
+      const remaining = notBefore - now();
+      if (remaining > 0) {
+        schedule(remaining);
+        return;
+      }
+      cancelTimer?.();
+      inFlight = true;
+      setCheckingRestore(true);
       try {
-        const result = await gatewayRequest<Metadata>(metadataPath, { signal: controller.signal, cache: "no-store" });
+        const result = await historyRequest<Metadata>(metadataPath, controller.signal);
         if (controller.signal.aborted) return;
         setMetadata(result);
-        if (result.phase !== "archived") {
-          setContent(undefined);
-          setRevealError("");
+        setRestoreUnconfirmed(false);
+        setRestoreCheckError("");
+        if (result.phase !== "archived") clearContent();
+        else if (result.restore?.state === "pending") schedule(RESTORE_POLL_MS);
+        else if (result.restore?.state === "ready") {
+          setRevealError((current) => current === COLD_PENDING ? "" : current);
         }
-        if (result.restore?.state !== "pending") return;
       } catch (error) {
         if (controller.signal.aborted) return;
-        if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
-          setRevision((value) => value + 1);
+        if (accessChanged(error)) {
+          reload();
           return;
         }
+        setRestoreCheckError(errorMessage(error));
+        const retry = error instanceof ApiError ? error.retryAfterMs ?? 0 : 0;
+        notBefore = now() + retry;
+        schedule(Math.max(RESTORE_POLL_MS, retry));
+      } finally {
+        inFlight = false;
+        if (!controller.signal.aborted) setCheckingRestore(false);
       }
-      timer = window.setTimeout(refresh, 15_000);
     }
+
+    checkRestore.current = () => void refresh();
+    if (restoreUnconfirmed) void refresh();
+    else schedule(RESTORE_POLL_MS);
     return () => {
       controller.abort();
-      window.clearTimeout(timer);
+      cancelTimer?.();
+      checkRestore.current = null;
     };
-  }, [metadataPath, phase, restoreState]);
-  const deadline = phase === "available" ? metadata?.archive_at : phase === "archived" ? metadata?.expires_at : null;
+  }, [metadataPath, phase, restoreState, restoreUnconfirmed, cutoff, revision, status, clearContent, reload]);
+
   useEffect(() => {
-    const cutoff = deadline ? Date.parse(deadline) : NaN;
     if (!Number.isFinite(cutoff)) return;
     let refreshTimer: number | undefined;
     const cancel = scheduleDeadline(cutoff, () => {
-      pending.current?.abort();
-      pending.current = null;
-      setBusy(undefined);
-      setContent(undefined);
+      clearContent();
       // Give the gateway time to cross the same boundary if its clock is behind.
       refreshTimer = window.setTimeout(() => setRevision((value) => value + 1), 1_000);
     });
@@ -123,14 +190,14 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
       cancel();
       window.clearTimeout(refreshTimer);
     };
-  }, [deadline, revision]);
+  }, [cutoff, revision, clearContent]);
 
   async function reveal() {
     if (content) {
       setContent(undefined);
       return;
     }
-    if (pending.current || (phase !== "available" && phase !== "archived")) return;
+    if (pending.current || Date.now() >= cutoff || (phase !== "available" && phase !== "archived")) return;
     const controller = new AbortController();
     pending.current = controller;
     const archived = phase === "archived";
@@ -138,21 +205,23 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
     setBusy("read");
     setRevealError("");
     try {
-      const result = await gatewayRequest<SavedContent>(path, {
-        method: archived ? "POST" : "GET", signal: controller.signal, cache: "no-store",
+      const result = await historyRequest<SavedContent>(path, controller.signal, {
+        method: archived ? "POST" : "GET",
       });
       if (controller.signal.aborted) return;
       const cutoff = archived ? result.expires_at : result.archive_at;
       if (result.phase !== phase || (cutoff && Date.parse(cutoff) <= Date.now())) {
-        setRevision((value) => value + 1);
+        reload();
         return;
       }
       setContent(result);
     } catch (error) {
       if (controller.signal.aborted) return;
-      if (error instanceof ApiError && error.status === 404) setRevision((value) => value + 1);
+      if (accessChanged(error)) reload();
       else if (error instanceof ApiError && error.code === "archive_retrieval_required" && metadata?.can_restore) {
-        setRevealError("This archive is in cold storage. Start a restore to make it available.");
+        setRevealError(restoreState === "pending" || restoreUnconfirmed
+          ? COLD_PENDING
+          : "This archive is in cold storage. Start a restore to make it available.");
       } else setRevealError(errorMessage(error));
     } finally {
       if (pending.current === controller) {
@@ -163,20 +232,26 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
   }
 
   async function startRestore() {
-    if (pending.current || !metadata?.can_restore || phase !== "archived") return;
+    if (pending.current || restoreUnconfirmed || Date.now() >= cutoff ||
+        !metadata?.can_restore || phase !== "archived") return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy("restore");
     setRevealError("");
     try {
-      const restore = await gatewayRequest<RestoreProgress>(withProject(`${base}/restore`, project_id, account_id), {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", signal: controller.signal,
-      });
+      const restore = await historyRequest<RestoreProgress>(
+        withProject(`${base}/restore`, project_id, account_id), controller.signal,
+        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+      );
       if (!controller.signal.aborted) {
         setMetadata((current) => current?.phase === "archived" ? { ...current, restore } : current);
       }
     } catch (error) {
-      if (!controller.signal.aborted) setRevealError(errorMessage(error));
+      if (controller.signal.aborted) return;
+      if (accessChanged(error)) reload();
+      else if (!isDefiniteClientRejection(error, controller.signal)) {
+        setRestoreUnconfirmed(true);
+      } else setRevealError(errorMessage(error));
     } finally {
       if (pending.current === controller) {
         pending.current = null;
@@ -189,11 +264,10 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
   if (!metadata) return loadError ? (
     <div className="flex flex-wrap items-center gap-2">
       <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{loadError}</p>
-      <Button type="button" variant="outline" size="sm" onClick={() => setRevision((value) => value + 1)}>Retry chat history</Button>
+      <Button type="button" variant="outline" size="sm" onClick={reload}>Retry history</Button>
     </div>
   ) : null;
-  const canRead = (phase === "available" || phase === "archived") &&
-    (!deadline || Date.parse(deadline) > Date.now());
+  const canRead = (phase === "available" || phase === "archived") && cutoff > Date.now();
 
   const label = metadata.media ? "media" : "chat";
   return (
@@ -210,11 +284,13 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
         aria-controls={revealed} disabled={!!busy} onClick={() => void reveal()}>
         {busy === "read" ? `Reading ${label}…` : content ? `Hide ${label}` : phase === "archived" ? `Retrieve archived ${label}` : `Reveal ${label}`}
       </Button>}
-      {phase === "archived" && <ArchiveRestoreControls
+      {phase === "archived" && canRead && <ArchiveRestoreControls
         progress={metadata.restore} allowed={Boolean(metadata.can_restore)} busy={busy}
+        unconfirmed={restoreUnconfirmed} checking={checkingRestore} checkError={restoreCheckError}
+        onCheck={() => checkRestore.current?.()}
         onRestore={() => void startRestore()}
       />}
-      {phase === "archiving" && <Button type="button" variant="outline" size="sm" onClick={() => setRevision((value) => value + 1)}>
+      {phase === "archiving" && <Button type="button" variant="outline" size="sm" onClick={reload}>
         Refresh archive status
       </Button>}
       {revealError && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{revealError}</p>}
@@ -231,20 +307,35 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
   );
 }
 
-function ArchiveRestoreControls({ progress, allowed, busy, onRestore }: {
-  progress?: RestoreProgress; allowed: boolean; busy?: "read" | "restore"; onRestore: () => void;
+function ArchiveRestoreControls({ progress, allowed, busy, unconfirmed, checking, checkError, onCheck, onRestore }: {
+  progress?: RestoreProgress; allowed: boolean; busy?: "read" | "restore";
+  unconfirmed: boolean; checking: boolean; checkError: string; onCheck: () => void; onRestore: () => void;
 }) {
-  const retry = progress && Date.parse(progress.retry_at) > Date.now();
+  const retryAt = progress ? Date.parse(progress.retry_at) : NaN;
+  const [, setClockTick] = useState(0);
+  useEffect(() => {
+    if (Number.isFinite(retryAt) && retryAt > Date.now()) {
+      return scheduleDeadline(retryAt, () => setClockTick((tick) => tick + 1));
+    }
+  }, [retryAt]);
+  const retry = retryAt > Date.now();
+  const awaitingConfirmation = unconfirmed || progress?.state === "pending";
   return <>
-    {allowed && progress?.state !== "pending" && !retry && (
+    {allowed && !awaitingConfirmation && !retry && (
       <Button type="button" variant="outline" size="sm" className="ml-2" disabled={!!busy} onClick={onRestore}>
         {busy === "restore" ? "Starting restore…" : "Restore from cold storage"}
       </Button>
     )}
+    {awaitingConfirmation && <Button type="button" variant="outline" size="sm" className="ml-2"
+      disabled={checking} onClick={onCheck}>
+      {checking ? "Checking restore…" : "Check restore status"}
+    </Button>}
+    {unconfirmed && <p role="status" className="text-xs text-muted">Waiting to confirm whether the restore was queued.</p>}
+    {checkError && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{checkError}</p>}
     {progress && <p role="status" className="text-xs text-muted">
       {progress.state === "pending" ? `Waiting for storage. ${progress.ready_objects} of ${progress.total_objects} objects verified.`
         : progress.state === "ready" ? "Restore verified. Retrieve the archive to view its contents."
-        : retry ? `Restore could not be verified. Try again after ${dateFormat.format(new Date(progress.retry_at))}.`
+        : retry ? `Restore could not be verified. Try again after ${dateFormat.format(retryAt)}.`
         : "Restore could not be verified. Try again or contact your storage administrator."}
     </p>}
   </>;
