@@ -4,6 +4,7 @@ type Receipt = {
 };
 
 export type WebhookRotation = Receipt & { expectedVersion: number };
+export type WebhookRedrive = Receipt & { expectedVersion: number };
 
 export type WebhookCreationInput = {
   name: string;
@@ -39,12 +40,30 @@ function pendingReceipt(storageKey: string) {
   return attempt;
 }
 
-export function pendingWebhookRotation(storageKey: string, currentVersion: number): WebhookRotation | undefined {
+function pendingVersionedReceipt(storageKey: string, currentVersion: number | undefined, minimumVersion: number) {
   const attempt = pendingReceipt(storageKey);
   if (!attempt || typeof attempt.expectedVersion !== "number"
-      || !Number.isInteger(attempt.expectedVersion) || attempt.expectedVersion < 1
-      || (currentVersion !== attempt.expectedVersion && currentVersion !== attempt.expectedVersion + 1)) return undefined;
+      || !Number.isInteger(attempt.expectedVersion) || attempt.expectedVersion < minimumVersion
+      || (currentVersion !== undefined
+        && currentVersion !== attempt.expectedVersion && currentVersion !== attempt.expectedVersion + 1)) return undefined;
   return { key: attempt.key, stagedAt: attempt.stagedAt, expectedVersion: attempt.expectedVersion };
+}
+
+export function pendingWebhookRotation(storageKey: string, currentVersion: number): WebhookRotation | undefined {
+  return pendingVersionedReceipt(storageKey, currentVersion, 1);
+}
+
+export function redriveStorageKey(actor: string, account: string, project: string, delivery: string) {
+  return `tokencraft:webhook-redrive:${actor}:${account}:${project}:${delivery}`;
+}
+
+export function pendingWebhookRedrive(storageKey: string, currentVersion: number | undefined): WebhookRedrive | undefined {
+  return pendingVersionedReceipt(storageKey, currentVersion, 0);
+}
+
+export function stageWebhookRedrive(storageKey: string, currentVersion: number): WebhookRedrive {
+  return pendingWebhookRedrive(storageKey, currentVersion)
+    ?? storeReceipt(storageKey, { key: crypto.randomUUID(), expectedVersion: currentVersion, stagedAt: Date.now() });
 }
 
 export function stageWebhookRotation(storageKey: string, currentVersion: number): WebhookRotation {

@@ -1,4 +1,4 @@
-import { gatewayRequest, type ProjectScope } from "@/lib/gateway";
+import { gatewayRequest, gatewayResponse, type ProjectScope } from "@/lib/gateway";
 import type { WebhookCreationInput } from "./webhookReceipts";
 
 export const grantRoles = {
@@ -122,6 +122,7 @@ export type WebhookDelivery = {
   available_at: string; attempt_count: number; last_error: string | null;
   receiver_available_after?: string | null;
   next_attempt_at?: string | null;
+  redrive_version?: number;
 };
 type WebhookAttempt = { number: number; started_at: string; outcome: string | null; http_status: number | null };
 export type WebhookDetail = { delivery: WebhookDelivery; attempts: WebhookAttempt[] };
@@ -154,7 +155,17 @@ export const webhooksApi = {
   deliveries: (scope: ProjectScope, before: string | undefined, signal: AbortSignal) =>
     gatewayRequest<WebhookPage<WebhookDelivery>>(inProject(scope, "/webhook-deliveries", before), { signal }),
   detail: (scope: ProjectScope, id: string, signal: AbortSignal) =>
-    gatewayRequest<WebhookDetail>(inProject(scope, `/webhook-deliveries/${encodeURIComponent(id)}`), { signal }),
+    gatewayRequest<WebhookDetail>(inProject(scope, `/webhook-deliveries/${encodeURIComponent(id)}`), { signal, cache: "no-store" }),
   redrive: (scope: ProjectScope, id: string, signal: AbortSignal) =>
-    gatewayRequest<void>(inProject(scope, `/webhook-deliveries/${encodeURIComponent(id)}/redrive`), { method: "POST", signal }),
+    gatewayRequest<void>(inProject(scope, `/webhook-deliveries/${encodeURIComponent(id)}/redrive`), {
+      method: "POST", signal, redirect: "error", cache: "no-store",
+    }),
+  redriveWithReceipt: async (scope: ProjectScope, id: string, key: string, expectedVersion: number, signal: AbortSignal) => {
+    const response = await gatewayResponse(inProject(scope, `/webhook-deliveries/${encodeURIComponent(id)}/redrives`), {
+      method: "POST", signal, redirect: "error", cache: "no-store",
+      headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+      body: JSON.stringify({ expected_version: expectedVersion }),
+    });
+    if (response.status !== 204) throw new Error("Missing webhook retry acknowledgement");
+  },
 };

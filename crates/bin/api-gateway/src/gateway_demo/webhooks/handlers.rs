@@ -8,7 +8,7 @@ use axum::{
 };
 use db_queries::{
     gateway_requests::RequestScope,
-    gateway_webhooks::{self, NewSubscription, RotationReceipt},
+    gateway_webhooks::{self, NewSubscription, RedriveOutcome, RedriveReceipt, RotationReceipt},
 };
 use enums::AuditEvent;
 use ids::{AccountId, GatewayProjectId, GatewayWebhookDeliveryId, GatewayWebhookSubscriptionId, WorkflowAppId};
@@ -70,6 +70,10 @@ pub fn router(config: Arc<WebhookConfig>) -> Router<AppState> {
         .route(
             "/v1/projects/:project/webhook-deliveries/:delivery/redrive",
             post(redrive),
+        )
+        .route(
+            "/v1/projects/:project/webhook-deliveries/:delivery/redrives",
+            post(redrive_with_receipt),
         )
         .layer(Extension(config))
 }
@@ -649,11 +653,75 @@ pub(in crate::gateway_demo) async fn redrive(
 ) -> ApiResult<StatusCode> {
     let project = Project::authorized(&state, &auth, &query, &raw).await?;
     let id: GatewayWebhookDeliveryId = parse_id(&delivery, "delivery_id")?;
-    let mut tx = state.pool.begin().await?;
-    if !gateway_webhooks::redrive(&mut *tx, project.scope(), &id).await? {
-        return Err(ApiError::Conflict(
-            "redrive requires a failed delivery with an active subscription".into(),
-        ));
+    queue_redrive(&state, &auth, &project, &id, None).await
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub(in crate::gateway_demo) struct RedriveWebhookDelivery {
+    /// The redrive_version from the failed delivery.
+    expected_version: i32,
+}
+
+#[utoipa::path(
+    post, path = "/v1/projects/{project}/webhook-deliveries/{delivery}/redrives",
+    operation_id = "redriveProjectWebhookDeliveryWithReceipt", tag = "webhooks",
+    security(("session_cookie" = [])),
+    params(
+        ("project" = String, Path, description = "Project ID."),
+        ("delivery" = String, Path, description = "Webhook delivery ID."),
+        ("account_id" = String, Query, description = "Organization account ID."),
+        ("Idempotency-Key" = String, Header, description = "A fresh random key of 32 to 128 allowed characters. Reuse it with the original expected version to recover the latest retry receipt."),
+    ),
+    request_body = RedriveWebhookDelivery,
+    responses(
+        (status = 204, description = "The retry was queued, or the same caller recovered the original receipt."),
+        (status = 409, description = "The receipt or failed delivery version is no longer current.", body = GatewayError),
+        (status = "default", response = RequestErrorResponse),
+    ),
+)]
+pub(in crate::gateway_demo) async fn redrive_with_receipt(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<OrganizationQuery>,
+    Path((raw, delivery)): Path<(String, String)>,
+    headers: HeaderMap,
+    Json(input): Json<RedriveWebhookDelivery>,
+) -> ApiResult<StatusCode> {
+    let project = Project::authorized(&state, &auth, &query, &raw).await?;
+    let id: GatewayWebhookDeliveryId = parse_id(&delivery, "delivery_id")?;
+    let key = receipt_key(&headers)?;
+    if input.expected_version < 0 {
+        return Err(ApiError::BadRequest("invalid expected_version".into()));
+    }
+    let intent = serde_json::to_vec(&(
+        "tokencraft-webhook-redrive-v1", auth.user.id.as_str(), project.account.as_str(),
+        project.id.as_str(), id.as_str(), key,
+    )).expect("redrive receipt key serializes");
+    let digest: [u8; 32] = Sha256::digest(intent).into();
+    queue_redrive(&state, &auth, &project, &id, Some(RedriveReceipt {
+        expected_version: input.expected_version,
+        digest: &digest,
+    })).await
+}
+
+async fn queue_redrive(
+    state: &AppState,
+    auth: &AuthContext,
+    project: &Project,
+    id: &GatewayWebhookDeliveryId,
+    receipt: Option<RedriveReceipt<'_>>,
+) -> ApiResult<StatusCode> {
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    match gateway_webhooks::redrive(&mut tx, project.scope(), id, receipt).await? {
+        RedriveOutcome::Conflict => return Err(ApiError::Conflict(
+            "redrive requires the current failed delivery with an active subscription".into(),
+        )),
+        RedriveOutcome::Replay => {
+            tx.commit().await?;
+            return Ok(StatusCode::NO_CONTENT);
+        }
+        RedriveOutcome::Queued => {}
     }
     audit(
         &mut tx,

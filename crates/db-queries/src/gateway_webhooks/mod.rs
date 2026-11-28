@@ -4,7 +4,7 @@ mod find_request_delivery;
 mod queue;
 mod subscriptions;
 
-pub use deliveries::{attempts, deliveries, redrive, Delivery, DeliveryAttempt};
+pub use deliveries::{attempts, deliveries, redrive, Delivery, DeliveryAttempt, RedriveOutcome, RedriveReceipt};
 pub use find_request_delivery::find_request_delivery;
 pub use queue::{claim, finish, Claim, ClaimOutcome, DeliveryResult};
 pub use subscriptions::{

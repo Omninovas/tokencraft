@@ -2,6 +2,7 @@
 
 import argparse
 from base64 import b64decode, b64encode
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,8 +41,8 @@ class Receiver(BaseHTTPRequestHandler):
             if recorded.rowcount == 1:
                 db.execute("UPDATE side_effect SET count = count + 1")
         self.server.received.put((event_id, raw))
-        if self.server.acknowledge.is_set():
-            self.send_response(204)
+        if self.server.acknowledge.is_set() or self.server.reject.is_set():
+            self.send_response(204 if self.server.acknowledge.is_set() else 400)
             self.end_headers()
         else:
             self.close_connection = True
@@ -63,6 +64,7 @@ def verify(gateway, directory, settings, session, account, project):
     with ExitStack() as stack:
         receiver = stack.enter_context(serve(ThreadingHTTPServer((HOST, 0), Receiver)))
         receiver.database, receiver.received, receiver.acknowledge = database, Queue(), Event()
+        receiver.reject = Event()
         registry = directory / "receivers.json"
         registry.write_text(json.dumps({"destinations": {"receipt": f"http://{HOST}:{receiver.server_port}/events"}}))
         settings = dict(settings, TOKENCRAFT_DEMO_WEBHOOK_CONFIG=str(registry),
@@ -124,15 +126,40 @@ def verify(gateway, directory, settings, session, account, project):
             assert detail()["delivery"]["last_error"] == "retry_window_expired"
             assert receiver.received.empty()
             wait_for_status(api, receipt, auth, "succeeded", 5)
-            receiver.acknowledge.set()
             redrive = path + "/redrive" + query
             call(api, redrive, 401, method="POST", headers=auth)
-            call(api, redrive, 204, method="POST", headers=session)
+            receipts = path + "/redrives" + query
+            original_key, next_key = token_hex(16), token_hex(16)
+
+            def retry(version, key, expected=204):
+                call(api, receipts, expected, method="POST", body={"expected_version": version},
+                     headers={**session, "Idempotency-Key": key})
+
+            call(api, receipts, 401, method="POST", body={"expected_version": 0}, headers=auth)
+            assert detail()["delivery"]["redrive_version"] == 0
+            receiver.reject.set()
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                list(workers.map(lambda _: retry(0, original_key), range(2)))
+            assert receiver.received.get(timeout=6) == original
+            eventually(lambda: detail()["delivery"]["state"] == "dead", "failed redrive")
+            retry(0, original_key)
+            retry(0, next_key, 409)
+            retry(1, original_key, 409)
+            assert detail()["delivery"]["redrive_version"] == 1
+            assert detail()["delivery"]["attempt_count"] == 3
+            assert receiver.received.empty()
+
+            receiver.acknowledge.set()
+            retry(1, next_key)
             assert receiver.received.get(timeout=6) == original
             eventually(lambda: detail()["delivery"]["state"] == "delivered", "acknowledged redrive")
             assert [attempt["outcome"] for attempt in detail()["attempts"]] == [
-                "delivered", "network_error", "network_error",
+                "delivered", "http_error", "network_error", "network_error",
             ]
+            retry(1, next_key)
+            retry(0, original_key, 409)
+            assert detail()["delivery"]["redrive_version"] == 2
+            assert receiver.received.empty()
             call(api, redrive, 409, method="POST", headers=session)
             recovered = wait_for_status(api, receipt, auth, "succeeded", 5)
             assert recovered == completed

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  creationStorageKey, pendingWebhookCreation, pendingWebhookRotation, rotationStorageKey,
-  stageWebhookCreation, stageWebhookRotation,
+  creationStorageKey, pendingWebhookCreation, pendingWebhookRotation, redriveStorageKey, rotationStorageKey,
+  stageWebhookCreation, stageWebhookRedrive, stageWebhookRotation,
 } from "../frontend/src/surfaces/projects/webhookReceipts.ts";
 
 function storage(t) {
@@ -22,6 +22,19 @@ function storage(t) {
   });
   return records;
 }
+
+test("a delivery retry recovers the original version after a reload", async (t) => {
+  const records = storage(t);
+  const key = redriveStorageKey("owner", "account", "project", "delivery");
+  const attempt = stageWebhookRedrive(key, 0);
+  assert.deepEqual(Object.keys(JSON.parse(records.get(key))).sort(), ["expectedVersion", "key", "stagedAt"]);
+  assert.deepEqual(stageWebhookRedrive(key, 1), attempt);
+  const reloaded = await import("../frontend/src/surfaces/projects/webhookReceipts.ts?redrive");
+  assert.deepEqual(reloaded.pendingWebhookRedrive(key, 1), attempt);
+  assert.deepEqual(reloaded.pendingWebhookRedrive(key, undefined), attempt);
+  assert.equal(reloaded.pendingWebhookRedrive(key, 2), undefined);
+  assert.equal(reloaded.pendingWebhookRedrive(redriveStorageKey("other-owner", "account", "project", "delivery"), 1), undefined);
+});
 
 test("the browser can recover a rotation across reloads without storing the signing secret", async (t) => {
   const records = storage(t);

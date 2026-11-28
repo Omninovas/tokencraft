@@ -59,6 +59,8 @@ pub(in crate::gateway_demo) struct WebhookDelivery {
     #[schema(required = true)]
     finished_at: Option<DateTime<Utc>>,
     attempt_count: i32,
+    /// Supply this version when requesting a retry with a receipt.
+    redrive_version: i32,
     #[schema(required = true)]
     last_error: Option<String>,
 }
@@ -78,6 +80,7 @@ impl From<Delivery> for WebhookDelivery {
             next_attempt_at: row.next_attempt_at,
             finished_at: row.finished_at,
             attempt_count: row.attempt_count,
+            redrive_version: row.redrive_version,
             last_error: row.last_error,
         }
     }

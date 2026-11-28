@@ -132,6 +132,7 @@ pub(crate) use process::ProcessRole;
         webhooks::handlers::list_deliveries,
         webhooks::handlers::detail,
         webhooks::handlers::redrive,
+        webhooks::handlers::redrive_with_receipt,
     ),
     components(schemas(crate::error::GatewayError), responses(RequestErrorResponse)),
     tags(

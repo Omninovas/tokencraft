@@ -3395,6 +3395,85 @@
         ]
       }
     },
+    "/v1/projects/{project}/webhook-deliveries/{delivery}/redrives": {
+      "post": {
+        "tags": [
+          "webhooks"
+        ],
+        "operationId": "redriveProjectWebhookDeliveryWithReceipt",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Project ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delivery",
+            "in": "path",
+            "description": "Webhook delivery ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Organization account ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "A fresh random key of 32 to 128 allowed characters. Reuse it with the original expected version to recover the latest retry receipt.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RedriveWebhookDelivery"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The retry was queued, or the same caller recovered the original receipt."
+          },
+          "409": {
+            "description": "The receipt or failed delivery version is no longer current.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/projects/{project}/webhook-destinations": {
       "get": {
         "tags": [
@@ -9362,6 +9441,7 @@
                 "next_attempt_at",
                 "finished_at",
                 "attempt_count",
+                "redrive_version",
                 "last_error"
               ],
               "properties": {
@@ -9412,6 +9492,11 @@
                   ],
                   "format": "date-time",
                   "description": "End of an active receiver delay affecting this pending delivery."
+                },
+                "redrive_version": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "Supply this version when requesting a retry with a receipt."
                 },
                 "request_id": {
                   "type": [
@@ -10473,6 +10558,20 @@
       },
       "RecheckRequest": {
         "type": "object",
+        "additionalProperties": false
+      },
+      "RedriveWebhookDelivery": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The redrive_version from the failed delivery."
+          }
+        },
         "additionalProperties": false
       },
       "RemovedContent": {
@@ -12821,6 +12920,7 @@
           "next_attempt_at",
           "finished_at",
           "attempt_count",
+          "redrive_version",
           "last_error"
         ],
         "properties": {
@@ -12871,6 +12971,11 @@
             ],
             "format": "date-time",
             "description": "End of an active receiver delay affecting this pending delivery."
+          },
+          "redrive_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Supply this version when requesting a retry with a receipt."
           },
           "request_id": {
             "type": [

@@ -15,7 +15,7 @@ pub async fn find_request_delivery<'e, E: PgExecutor<'e>>(
         Delivery,
         r#"SELECT d.id, d.request_id, d.workflow_run_id, s.id AS subscription_id,
                   d.event_type, d.state, d.occurred_at, d.available_at, d.finished_at,
-                  d.attempt_count, d.last_error,
+                  d.attempt_count, d.redrive_version, d.last_error,
                   c.available_after AS "receiver_available_after?",
                   CASE WHEN d.state = 'pending' AND s.revoked_at IS NULL
                             AND d.attempt_count - d.attempt_baseline < $5

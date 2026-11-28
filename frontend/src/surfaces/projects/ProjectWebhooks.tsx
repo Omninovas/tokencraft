@@ -9,8 +9,9 @@ import {
   webhooksApi, type IssuedWebhook, type WebhookDelivery, type WebhookDetail, type WebhookPage, type WebhookSubscription,
 } from "./api";
 import {
-  clearWebhookReceipt, creationStorageKey, pendingWebhookCreation, pendingWebhookRotation,
-  rotationStorageKey, stageWebhookCreation, stageWebhookRotation, type WebhookCreation, type WebhookCreationInput,
+  clearWebhookReceipt, creationStorageKey, pendingWebhookCreation, pendingWebhookRedrive, pendingWebhookRotation,
+  redriveStorageKey, rotationStorageKey, stageWebhookCreation, stageWebhookRedrive, stageWebhookRotation,
+  type WebhookCreation, type WebhookCreationInput,
 } from "./webhookReceipts";
 
 type Webhooks = { destinations: string[]; subscriptions: WebhookPage<WebhookSubscription>; deliveries: WebhookPage<WebhookDelivery> };
@@ -176,6 +177,39 @@ function ProjectWebhookPanel({ scope, actorId }: { scope: ProjectScope; actorId?
     setIssued(undefined);
   }
 
+  function retryDelivery(delivery: WebhookDelivery) {
+    void change(async (signal) => {
+      const version = delivery.redrive_version;
+      const storageKey = actorId && redriveStorageKey(actorId, scope.account_id, scope.project_id, delivery.id);
+      const pending = storageKey ? pendingWebhookRedrive(storageKey, version) : undefined;
+      if (version === undefined && !pending) {
+        try {
+          await webhooksApi.redrive(scope, delivery.id, signal);
+        } catch (error) {
+          refresh();
+          if (isDefiniteClientRejection(error, signal)) throw error;
+          throw new ApiError(0, "redrive_unconfirmed", "Couldn’t confirm the retry. Check the delivery’s latest status before retrying.");
+        }
+        return;
+      }
+      if (!storageKey) throw new Error("An authenticated administrator is required.");
+      const attempt = pending ?? (version === undefined ? undefined : stageWebhookRedrive(storageKey, version));
+      if (!attempt) throw new Error("The webhook retry receipt is unavailable.");
+      try {
+        await webhooksApi.redriveWithReceipt(scope, delivery.id, attempt.key, attempt.expectedVersion, signal);
+        signal.throwIfAborted();
+        clearWebhookReceipt(storageKey);
+      } catch (error) {
+        refresh();
+        if (isDefiniteClientRejection(error, signal) && error.status !== 404 && error.status !== 405) {
+          if (error.status === 400 || error.status === 409) clearWebhookReceipt(storageKey);
+          throw error;
+        }
+        throw new ApiError(0, "redrive_unconfirmed", "Couldn’t confirm the retry. Recover the original retry from the delivery details.");
+      }
+    }, "Delivery retry confirmed.");
+  }
+
   const disabled = busy || Boolean(issued || creation);
   return (
     <Card className="min-w-0 space-y-4 p-4 sm:p-5">
@@ -263,8 +297,8 @@ function ProjectWebhookPanel({ scope, actorId }: { scope: ProjectScope; actorId?
                     {delivery.state === "pending" && delivery.receiver_available_after && " · Receiver delay"}
                   </span>
                 </button>
-                {selected === delivery.id && <DeliveryAttempts scope={scope} id={delivery.id} revision={revision} disabled={disabled}
-                  redrive={() => { void change((signal) => webhooksApi.redrive(scope, delivery.id, signal), "Delivery queued for another attempt."); }} />}
+                {selected === delivery.id && <DeliveryAttempts scope={scope} id={delivery.id} revision={revision}
+                  actorId={actorId} disabled={disabled} redrive={retryDelivery} />}
               </li>
             ))}
           </ul>
@@ -324,22 +358,31 @@ function AddSubscription({ destinations, disabled, create }: {
   );
 }
 
-function DeliveryAttempts({ scope, id, revision, disabled, redrive }: {
-  scope: ProjectScope; id: string; revision: number; disabled: boolean; redrive: () => void;
+function DeliveryAttempts({ scope, id, revision, actorId, disabled, redrive }: {
+  scope: ProjectScope; id: string; revision: number; actorId?: string; disabled: boolean; redrive: (delivery: WebhookDelivery) => void;
 }) {
-  const [result, setResult] = useState<{ detail?: WebhookDetail; error?: string }>();
+  const [result, setResult] = useState<{ detail?: WebhookDetail; error?: string; revision: number }>();
+  const [refresh, setRefresh] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    webhooksApi.detail(scope, id, controller.signal).then((detail) => {
-      if (!controller.signal.aborted) setResult({ detail });
+    const deadline = AbortSignal.timeout(10_000);
+    const signal = AbortSignal.any([controller.signal, deadline]);
+    webhooksApi.detail(scope, id, signal).then((detail) => {
+      signal.throwIfAborted();
+      setResult({ detail, revision });
     }).catch((error) => {
-      if (!controller.signal.aborted) setResult({ error: errorMessage(error) });
+      if (!controller.signal.aborted) setResult({ error: deadline.aborted ? "Reading delivery status timed out." : errorMessage(error), revision });
     });
     return () => controller.abort();
-  }, [scope, id, revision]);
-  if (!result) return <p className="mt-2 text-muted" role="status">Loading delivery attempts…</p>;
-  if (result.error) return <p className="mt-2 text-rose-600 dark:text-rose-300" role="alert">{result.error}</p>;
+  }, [scope, id, revision, refresh]);
+  if (!result || result.revision !== revision) return <p className="mt-2 text-muted" role="status">Loading delivery attempts…</p>;
+  if (result.error) return <div className="mt-2 flex flex-wrap items-center gap-2">
+    <p className="text-rose-600 dark:text-rose-300" role="alert">{result.error}</p>
+    <Button variant="outline" size="sm" onClick={() => { setResult(undefined); setRefresh((value) => value + 1); }}>Refresh delivery</Button>
+  </div>;
   const { delivery, attempts } = result.detail!;
+  const pending = actorId
+    && pendingWebhookRedrive(redriveStorageKey(actorId, scope.account_id, scope.project_id, id), delivery.redrive_version);
   const nextAttempt = delivery.next_attempt_at === undefined ? delivery.available_at : delivery.next_attempt_at;
   return (
     <div className="mt-2 space-y-2 bg-surface2/45 p-3 text-xs">
@@ -363,7 +406,9 @@ function DeliveryAttempts({ scope, id, revision, disabled, redrive }: {
           {attempt.http_status && ` (HTTP ${attempt.http_status})`}
         </li>)}
       </ol>
-      {delivery.state === "dead" && <Button variant="outline" size="sm" disabled={disabled} onClick={redrive}>Retry delivery</Button>}
+      {(pending || delivery.state === "dead") && <Button variant="outline" size="sm"
+        disabled={disabled || (delivery.redrive_version !== undefined && !actorId)}
+        onClick={() => redrive(delivery)}>{pending ? "Recover retry" : "Retry delivery"}</Button>}
     </div>
   );
 }
