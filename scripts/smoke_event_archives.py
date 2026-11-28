@@ -305,6 +305,71 @@ def verify_snapshot_receipts(port, scope, reader, other_reader, cursor, advance_
     print("PASS concurrent export creation recovered one receipt, isolated callers and rejected changed or expired keys")
 
 
+def verify_archive_worker_isolation(port, scope, session, reader, client, boundary, stored, bucket, advance_clock):
+    snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=session,
+                       body={**scope, "after": boundary})
+    request, _ = call(port, "/v1/image", 202, method="POST", headers={**client, "Idempotency-Key": token_hex(16)},
+                      body={"model": "example_image", "task": "text_to_image", "prompt": "Archive isolation fixture",
+                            "count": 1, "aspect_ratio": "1:1"})
+    wait_for_status(port, request, client, "succeeded", 18)
+
+    def seal(after=None):
+        return call(port, "/v1/archives", 202, method="POST", headers=session,
+                    body={**scope, "export_id": snapshot["id"], "after": after})[0]["id"]
+
+    def detail(archive):
+        return call(port, f"/v1/archives/{archive}", 200, headers=reader)[0]
+
+    def restore():
+        advance_clock("UPDATE gateway_archives SET restored_until = now() - interval '1 hour' WHERE id = :'archive';",
+                      archive=stored)
+        call(port, f"/v1/archives/{stored}/restore", 202, method="POST", headers=reader)
+
+    bucket.hold.set()
+    try:
+        first = seal()
+        eventually(bucket.stalled_uploads, "held manual archive upload")
+        assert seal() == first
+        restore()
+        advance_clock("UPDATE gateway_export_events SET occurred_at = now() - interval '3 days' "
+                      "WHERE request_id = :'request';", request=request["id"])
+        eventually(lambda: detail(stored)["state"] == "available",
+                   "restore completed while the seal upload was held", timeout=5)
+
+        def queued_schedule():
+            return advance_clock(
+                "SELECT id FROM gateway_archives WHERE project_id = :'project' AND automatic AND state = 'queued';",
+                project=scope["project_id"],
+            )
+
+        eventually(queued_schedule, "scheduled range queued while the seal was held", timeout=7)
+        scheduled = queued_schedule()
+        assert bucket.stalled_uploads() == 1 and detail(first)["state"] == "sealing"
+    finally:
+        bucket.hold.clear()
+        bucket.release.set()
+    eventually(lambda: detail(first)["stored_at"], "first seal after releasing the upload")
+    eventually(lambda: detail(scheduled)["stored_at"], "scheduled seal after releasing the upload")
+
+    release_read = Event()
+    with bucket.lock:
+        object_path, = (path for path in bucket.objects if stored in path)
+        reads = bucket.read_paths.count(object_path)
+        bucket.read_faults[object_path] = release_read
+    try:
+        restore()
+        eventually(lambda: bucket.read_paths.count(object_path) > reads, "held archive restore verification")
+        second = seal(detail(first)["last_event_id"])
+        eventually(lambda: detail(second)["stored_at"], "seal completed while a restore was held", timeout=5)
+        assert detail(stored)["state"] == "restoring"
+    finally:
+        release_read.set()
+        with bucket.lock:
+            bucket.read_faults.pop(object_path)
+    eventually(lambda: detail(stored)["state"] == "available", "restore after releasing verification")
+    print("PASS held seal and restore I/O left the other archive work and range scheduling available")
+
+
 def verify(gateway, directory, settings, session, account, project):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     scope = urlencode({"account_id": account, "project_id": project})
@@ -631,6 +696,8 @@ def verify(gateway, directory, settings, session, account, project):
             assert data == expected_page
         assert after == last_headers["X-TokenCraft-Next-After"]
         print("PASS automatic archives retired contiguous byte-bounded ranges and manual seals resumed by event ID")
+        verify_archive_worker_isolation(promoted, archive_scope, session, project_reader, clients[0],
+                                        boundary, manual["id"], bucket, advance_fixture_clock)
 
 
 def main():

@@ -136,29 +136,36 @@ pub struct ArchiveTask {
     pub automatic: bool,
 }
 
-pub async fn claim(pool: &PgPool, retry_automatic: bool) -> sqlx::Result<Option<ArchiveTask>> {
-    sqlx::query!(
-        "UPDATE gateway_archives SET
-            state = CASE WHEN state = 'sealing' THEN 'archive_failed' ELSE 'restore_failed' END,
-            lease_until = NULL, error_code = 'lease_expired',
-            automatic_retry_at = CASE WHEN automatic AND state = 'sealing'
-                THEN clock_timestamp() + interval '5 minutes' END
-         WHERE state IN ('sealing','restoring') AND lease_until <= clock_timestamp() AND tries = 3",
-    )
-    .execute(pool)
-    .await?;
+pub enum Work {
+    Seal { retry_automatic: bool },
+    Restore,
+}
+
+pub async fn claim(pool: &PgPool, work: &Work) -> sqlx::Result<Option<ArchiveTask>> {
+    let (queued, leased, failed, retry_automatic) = match work {
+        Work::Seal { retry_automatic } => ("queued", "sealing", "archive_failed", *retry_automatic),
+        Work::Restore => ("restore_queued", "restoring", "restore_failed", false),
+    };
+    // The expiry update and claim touch disjoint rows. Only live candidates or
+    // leases with attempts remaining can be claimed in the same statement.
     sqlx::query_as!(
         ArchiveTask,
-        "WITH ready AS (
+        "WITH expired AS (
+            UPDATE gateway_archives SET state = $3, lease_until = NULL, error_code = 'lease_expired',
+                automatic_retry_at = CASE WHEN automatic AND state = 'sealing'
+                    THEN clock_timestamp() + interval '5 minutes' END
+            WHERE state IN ('sealing','restoring') AND state = $2
+              AND lease_until <= statement_timestamp() AND tries = 3
+         ), ready AS (
             SELECT id FROM gateway_archives
-            WHERE state = 'queued' OR
-                (state = 'restore_queued' AND (restore_check_at IS NULL OR restore_check_at <= clock_timestamp())) OR
-                (state IN ('sealing','restoring') AND tries < 3 AND lease_until <= clock_timestamp()) OR
-                ($1 AND automatic AND state = 'archive_failed' AND automatic_retry_at <= clock_timestamp())
+            WHERE (state IN ('queued','sealing','restore_queued','restoring') AND (
+                (state = $1 AND (restore_check_at IS NULL OR restore_check_at <= statement_timestamp()))
+                OR (state = $2 AND tries < 3 AND lease_until <= statement_timestamp())
+            )) OR ($4 AND automatic AND state = 'archive_failed' AND automatic_retry_at <= statement_timestamp())
             ORDER BY created_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
          )
          UPDATE gateway_archives a SET
-            state = CASE WHEN a.state IN ('queued','sealing','archive_failed') THEN 'sealing' ELSE 'restoring' END,
+            state = $2,
             generation = generation + 1,
             tries = CASE WHEN a.state = 'archive_failed' THEN 1 ELSE tries + 1 END,
             lease_until = clock_timestamp() + interval '45 seconds',
@@ -166,7 +173,7 @@ pub async fn claim(pool: &PgPool, retry_automatic: bool) -> sqlx::Result<Option<
          FROM ready WHERE a.id = ready.id
          RETURNING a.id, a.account_id, a.project_id, a.client_ref, a.generation, a.state, a.after_seq, a.through_seq,
                    a.retrieve_cold, a.retrieval_attempted_at, a.retrieval_confirmed, a.retrieval_submissions, a.automatic",
-        retry_automatic,
+        queued, leased, failed, retry_automatic,
     ).fetch_optional(pool).await
 }
 

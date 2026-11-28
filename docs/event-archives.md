@@ -22,6 +22,8 @@ The console checks the NDJSON response checksum and the restored archive's recor
 
 Each API replica reserves two slots for restored archive downloads and holds a slot while it is serving the response bytes. If both slots are busy, the download returns `503 export_capacity` with `Retry-After: 2`. Retry the same archive during its restore window. The live feed and snapshot pages use their own export slots.
 
+Each worker runs up to one seal and one restore at a time. Scheduling and retirement run independently. A slow seal upload leaves the worker able to verify restores and queue the next eligible scheduled range. Storage operations still use the process's shared I/O limit.
+
 ## Configure a deployment
 
 For a filesystem deployment, prepare an operator-owned private directory with mode `0700` and set `TOKENCRAFT_DEMO_ARCHIVE_DIR` to its path. For either backend, set `TOKENCRAFT_DEMO_ARCHIVE_KEY` to the same persistent 32-byte hex key across the processes that read and write archives. Generate it separately from the session and request payload keys.
