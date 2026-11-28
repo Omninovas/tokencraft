@@ -136,6 +136,8 @@ Migration 102 indexes the first time a connector job can be polled, including ac
 
 Migrations 103 and 104 index active and queued provider expiry. Each index pauses writes to its own table while it builds. Schema-102 workers can overlap after migration. The updated worker clears remaining schedules for canceled jobs as their deadlines pass, and the updated API clears them when it cancels the request.
 
+Migrations 105 and 106 index the original recovery window for unacknowledged connector jobs. Migration 105 briefly locks the provider-run table to add the column and trigger. Migration 106 pauses writes to that table during backfill and indexing while allowing reads. The trigger tracks transitions from schema-104 workers during overlap and rollback.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.

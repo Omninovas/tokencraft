@@ -92,6 +92,7 @@ pub async fn claim_lookup(pool: &PgPool, bindings: &[String]) -> sqlx::Result<Op
              FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
              LEFT JOIN gateway_connector_completions c ON c.request_id = r.id
              WHERE r.adapter = 'connector_queue'
+               AND p.receipt_lookup_anchor > statement_timestamp() - interval '15 minutes'
                AND r.uncertain_at > statement_timestamp() - interval '15 minutes'
                AND (c.next_lookup_at IS NULL OR c.next_lookup_at <= statement_timestamp())
                AND p.binding_digest = ANY($1) AND p.upstream_handle IS NULL

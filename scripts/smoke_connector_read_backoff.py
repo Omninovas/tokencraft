@@ -144,6 +144,20 @@ def verify(gateway, directory, settings, session, account, project):
             wait_for_status(api, healthy, auth, "succeeded", 4)
             confirm_delays()
 
+        lookup_schedule = directory / "receipt-lookup-schedule.sql"
+        lookup_schedule.write_text("""
+            SELECT coalesce(p.receipt_lookup_anchor = least(r.uncertain_at, r.dispatched_at)
+                            AND h.next_lookup_at > statement_timestamp(), false),
+                   p.receipt_lookup_anchor IS NULL AND h.next_lookup_at IS NULL AND h.reconciled_at IS NOT NULL
+            FROM gateway_requests r
+            JOIN gateway_provider_runs p ON p.request_id = r.id
+            JOIN gateway_connector_completions h ON h.request_id = r.id
+            WHERE r.id = :'request';
+        """, encoding="utf-8")
+        lookup_args = (*psql, "-v", f"request={targets['lookup']['id']}", "-f", lookup_schedule)
+        assert command(*lookup_args, cwd=directory, env=pg_env) == "t|f", (
+            "Connector backoff did not preserve the original receipt recovery window")
+
         callback = connector.requests[targets["status"]["id"]]["completion"]
         call(api, callback["path"], 204, method="POST", body={"version": 1},
              headers={"Authorization": "Bearer " + callback["token"]})
@@ -170,6 +184,8 @@ def verify(gateway, directory, settings, session, account, project):
                 assert state["upstream"]["provider_charge"]["unit"] == "credit"
                 assert read_image(api, target, auth) == PIXELS
                 assert connector.jobs[target["id"]] == 1
+            assert command(*lookup_args, cwd=directory, env=pg_env) == "f|t", (
+                "Receipt recovery left the original lookup window active after acknowledgement")
             confirm_delays()
             for operation in ("status", "artifact", "lookup"):
                 assert len(connector.reads[targets[operation]["id"], operation]) == 2
