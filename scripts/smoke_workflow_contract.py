@@ -183,6 +183,10 @@ def ready(port):
     return call(port, "/ready", 200)[0]["ready"] is True
 
 
+class StartupAddressInUse(RuntimeError):
+    """The fixture process exited before readiness because its listener could not bind."""
+
+
 @contextmanager
 def service(name, args, directory, env, probe, *, shutdown=signal.SIGTERM):
     with (directory / f"{name}.log").open("w+") as log:
@@ -198,6 +202,10 @@ def service(name, args, directory, env, probe, *, shutdown=signal.SIGTERM):
                     pass
                 sleep(0.1)
             else:
+                if child.poll() not in (None, 0):
+                    log.seek(0)
+                    if any(line.startswith("Error: Address already in use (os error ") for line in log):
+                        raise StartupAddressInUse(f"{name} could not bind its listener")
                 raise RuntimeError(f"{name} failed to become ready")
             yield child
         except Exception:
@@ -212,6 +220,30 @@ def service(name, args, directory, env, probe, *, shutdown=signal.SIGTERM):
                 except subprocess.TimeoutExpired:
                     child.kill()
                     child.wait()
+
+
+@contextmanager
+def setup_api(gateway, directory, settings):
+    auth = {"Authorization": "Bearer " + settings["TOKENCRAFT_CAPACITY_TOKEN"]}
+
+    def fixture_ready(port):
+        if not ready(port):
+            return False
+        capacity, _ = call(port, "/internal/capacity", 200, headers=auth)
+        return capacity["role"] == "api" and capacity["ready"] is True
+
+    with ExitStack() as stack:
+        for attempt in range(3):
+            port = loopback_port()
+            config = dict(settings, APP_BASE_URL=f"http://localhost:{port}", API_GATEWAY_PORT=str(port))
+            try:
+                stack.enter_context(service(f"setup-api-{port}", [gateway], directory, config, lambda: fixture_ready(port)))
+            except StartupAddressInUse:
+                if attempt == 2:
+                    raise
+                continue
+            break
+        yield port, config
 
 
 def provision(port, *, origin=None):
@@ -1603,12 +1635,10 @@ def rehearse(gateway, admin, directory, *, verification=None):
         command(pg / "psql", "-Xqw", "-d", "postgres", "-v", "runtime_role=tokencraft_runtime",
                 "-f", FIXTURES / "create-runtime-role.sql", "-f", ROOT / "deploy/postgres/grant-runtime.sql",
                 cwd=directory, env=dict(pg_env, TOKENCRAFT_RUNTIME_APP_PASSWORD=runtime_password))
-        api_port = loopback_port()
         capacity_token = token_hex(32)
         profile, compute = stack.enter_context(compute_profile(directory))
         settings = dict(env, FOUNDATION_ENV="development", TOKENCRAFT_PROCESS_ROLE="api",
             DATABASE_URL=f"postgresql://tokencraft_runtime:{runtime_password}@{HOST}:{db_port}/postgres",
-            APP_BASE_URL=f"http://localhost:{api_port}", API_GATEWAY_PORT=str(api_port),
             COOKIE_DOMAIN="localhost", COOKIE_SECURE="false", SESSION_SECRET=token_hex(32),
             TOKENCRAFT_CAPACITY_TOKEN=capacity_token,
             TOKENCRAFT_CORE_CATALOG=profile["catalog"], TOKENCRAFT_LOCAL_CHAT_BINDINGS=profile["bindings"],
@@ -1620,7 +1650,7 @@ def rehearse(gateway, admin, directory, *, verification=None):
         assert current["database schema"] == current["binary schema"] == empty["binary schema"]
         assert "pending migrations" not in current
         print("PASS startup initializes an empty schema and schema status verifies the ledger with the runtime login")
-        with service("setup-api", [gateway], directory, settings, lambda: ready(api_port)):
+        with setup_api(gateway, directory, settings) as (api_port, settings):
             session, account, project = provision(api_port)
             verify_cache_policy(api_port, session, account, project)
             contract, _ = call(api_port, "/openapi.json", 200)
