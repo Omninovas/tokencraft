@@ -87,6 +87,8 @@ jobs:
           python3 -B scripts/smoke_workflow_contract.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify connector receipt recovery after a worker restart
         run: python3 -B scripts/smoke_connector_recovery.py target/debug/api-gateway target/debug/admin-cli
+      - name: Verify durable connector read backoff
+        run: python3 -B scripts/smoke_connector_read_backoff.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify webhook acknowledgement and lease takeover
         run: python3 -B scripts/smoke_webhook_delivery_restart.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify connector artifact validation and retrieval recovery

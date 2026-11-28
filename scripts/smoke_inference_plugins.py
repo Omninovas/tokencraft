@@ -193,6 +193,11 @@ def verify(gateway, directory, settings, session, account, project):
         assert preferred["selected_offer_id"] == "fal_pixverse_v6"
         second = submit(preferred, "studio_b", "inference-fal")
         check_video(second, "fal", "fal_pixverse_v6")
+        backoffs, _ = call(supplier_port, "/read-backoff", 200)
+        assert set(backoffs) == {"fal_artifact", "kinovi_status"}
+        for operation, timing in backoffs.items():
+            assert timing["retriedAt"] + 50 >= timing["retryAt"], f"{operation} retried before the vendor's hint"
+        print("PASS the fal artifact and Kinovi status delays propagated through their plugins and the gateway")
         assert submit(lowest, "studio_a", "inference-kinovi", expected=200)["id"] == first["id"]
         print("PASS lowest price, provider preference, receipt replay, exact video bytes, and pinned traces")
 

@@ -10,13 +10,27 @@ import { queueServer as kinoviServer } from '../plugins/providers/inference/kino
 import { openRouterProxy } from '../plugins/providers/inference/openrouter/proxy.mjs';
 
 const counts = { fal: 0, kinovi: 0, openrouter: 0, kinovi_throttles: 0 };
+const readBackoffs = {};
 const artifacts = new Map([
   ['/video', { file: 'fixture.mp4', contentType: 'video/mp4' }],
+  ['/fal-backoff-video', { file: 'fixture.mp4', contentType: 'video/mp4' }],
   ['/image', { file: 'fixture.png', contentType: 'image/png' }],
   ['/audio', { file: 'fixture.wav', contentType: 'audio/x-wav' }],
   ['/mesh', { file: 'fixture.glb', contentType: 'model/gltf-binary' }],
   ['/broken-mesh', { file: 'broken.glb', contentType: 'model/gltf-binary' }],
 ]);
+function pauseFirstRead(name, response, status, useDate = false) {
+  const now = Date.now();
+  if (readBackoffs[name]) {
+    readBackoffs[name].retriedAt ??= now;
+    return false;
+  }
+  const retryAt = useDate ? Math.ceil((now + 4_000) / 1_000) * 1_000 : now + 4_000;
+  readBackoffs[name] = { retryAt };
+  response.setHeader('Retry-After', useDate ? new Date(retryAt).toUTCString() : '4');
+  send(response, status, { details: 'synthetic supplier overload' });
+  return true;
+}
 const falModels = new Map([
   ['/fal-ai/flux/dev', {
     statusPath: '/fal-ai/flux', artifact: '/image',
@@ -44,12 +58,14 @@ const supplier = createServer(async (request, response) => {
   try {
     const path = new URL(request.url, supplierOrigin);
     if (path.pathname === '/counts') return send(response, 200, counts);
+    if (path.pathname === '/read-backoff') return send(response, 200, readBackoffs);
     for (const name of ['traceparent', 'tracestate', 'baggage', 'x-tokencraft-upstream-key']) {
       assert.equal(request.headers[name], undefined);
     }
     const artifact = artifacts.get(path.pathname);
     if (artifact && request.method === 'GET') {
       assert.equal(request.headers.authorization, undefined);
+      if (path.pathname === '/fal-backoff-video' && pauseFirstRead('fal_artifact', response, 503, true)) return;
       const body = await readFile(artifact.file);
       return response.writeHead(200, { 'content-type': artifact.contentType }).end(body);
     }
@@ -60,8 +76,9 @@ const supplier = createServer(async (request, response) => {
       assert.equal(typeof prompt, 'string');
       assert.deepEqual(input, { ...submittedModel.input, enable_safety_checker: true });
       const handle = `fal-${++counts.fal}`;
-      const file = submittedModel.artifact === '/mesh' && prompt === 'Corrupt mesh fixture'
-        ? '/broken-mesh' : submittedModel.artifact;
+      let file = submittedModel.artifact;
+      if (file === '/mesh' && prompt === 'Corrupt mesh fixture') file = '/broken-mesh';
+      if (file === '/video' && handle === 'fal-1') file = '/fal-backoff-video';
       falJobs.set(handle, { model: submittedModel, file });
       return send(response, 200, { request_id: handle });
     }
@@ -88,6 +105,7 @@ const supplier = createServer(async (request, response) => {
     }
     if (path.pathname === '/api/v1/jobs/recordInfo') {
       assert.equal(request.headers.authorization, 'Bearer synthetic-kinovi');
+      if (path.searchParams.get('taskId') === 'kinovi-1' && pauseFirstRead('kinovi_status', response, 429)) return;
       return send(response, 200, {
         taskId: path.searchParams.get('taskId'), model: 'seedance-20', status: 'success',
         output: [{ url: supplierOrigin + '/video' }], creditsUsed: 2.17,

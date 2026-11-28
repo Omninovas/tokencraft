@@ -1,4 +1,4 @@
-import { cancelUnusedBody, readJson, submitUpstream, upstream } from './queue.mjs';
+import { cancelUnusedBody, checkReadBackoff, readJson, submitUpstream, upstream } from './queue.mjs';
 
 const model = 'seedance-20';
 
@@ -38,6 +38,7 @@ export function kinovi({ origin, key, artifactOrigins }) {
       const url = new URL('/api/v1/jobs/recordInfo', origin);
       url.searchParams.set('taskId', id);
       const response = await upstream(url, { headers: { authorization: `Bearer ${delegated ?? key}` } });
+      checkReadBackoff(response);
       if (!response.ok) {
         cancelUnusedBody(response);
         throw new Error('Kinovi response unavailable');

@@ -1,9 +1,10 @@
-import { cancelUnusedBody, readJson, submitUpstream, upstream } from './queue.mjs';
+import { cancelUnusedBody, checkReadBackoff, readJson, submitUpstream, upstream } from './queue.mjs';
 import { models } from './models.mjs';
 
 export function fal({ origin, key, artifactOrigins }) {
   const response = async (path, authorization) => {
     const reply = await upstream(new URL(path, origin), { headers: { authorization } });
+    checkReadBackoff(reply);
     if (!reply.ok) {
       cancelUnusedBody(reply);
       throw new Error('fal response unavailable');

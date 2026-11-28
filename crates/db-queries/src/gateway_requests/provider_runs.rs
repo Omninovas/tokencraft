@@ -201,6 +201,7 @@ pub(super) async fn finish_provider_run_in(
                    clock_timestamp() + CASE WHEN $9 THEN interval '24 hours' ELSE interval '1 hour' END) END,
                upstream_handle = coalesce($4::text, upstream_handle), reported_model = $5,
                reported_provider = $6, finish_reason = $7, poll_after = NULL, poll_deadline = NULL,
+               poll_retry_after = NULL,
                queue_state = CASE WHEN accepted_at IS NOT NULL AND $8::text IN ('succeeded', 'failed')
                    THEN 'completed' ELSE queue_state END
              WHERE request_id = $1 RETURNING coalesce(
@@ -261,7 +262,7 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
            RETURNING r.id, expired.queued, expired.acknowledged
          )
          UPDATE gateway_provider_runs p SET request_payload = NULL, lease_until = NULL,
-             poll_after = NULL, poll_deadline = NULL,
+             poll_after = NULL, poll_deadline = NULL, poll_retry_after = NULL,
              error_code = CASE WHEN closed.queued THEN 'queued_payload_expired'
                WHEN closed.acknowledged THEN 'provider_poll_deadline'
                WHEN p.stream_started_at IS NOT NULL THEN 'provider_stream_interrupted'

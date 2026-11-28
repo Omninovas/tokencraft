@@ -130,6 +130,8 @@ Migrations 95 through 97 record each delivery's project from its request or work
 
 Migrations 98 through 100 backfill the source subscription on each delivery and index the schedules of unfinished deliveries. Apply them in the planned cutover window because migration 100 pauses delivery writes while building the indexes. Schema-97 workers can overlap during the rollout. The new workers check the head of the queue first, then use the indexed schedules to skip locked rows within each subscription. Paused receiver URLs can still retire expired, exhausted, and revoked events.
 
+Migration 101 adds a durable connector read delay. Schema-100 processes can overlap during the rollout. Use schema-101 API and worker replicas throughout the cell to preserve these delays across completion notifications and polling.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.

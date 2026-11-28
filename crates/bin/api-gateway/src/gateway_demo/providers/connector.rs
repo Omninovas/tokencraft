@@ -2,7 +2,7 @@ use std::{
     collections::BTreeMap,
     future::Future,
     io::{Cursor, Read},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use anyhow::{ensure, Context};
@@ -15,6 +15,7 @@ use super::super::{
     artifacts::{self, FetchedImage, FetchedMedia},
     catalog::{digest, valid_identifier, Adapter, Catalog},
     quote::Workload,
+    retry_after,
 };
 use super::{
     audio_format, mesh_format,
@@ -441,6 +442,7 @@ impl Connector {
         });
         let Some(reply) = json::<SubmitReply>(request)
             .await
+            .ok()
             .filter(|reply| reply.version == VERSION && reply.request_id == request_id)
         else {
             return Submission::Uncertain("connector_submission_unconfirmed");
@@ -463,12 +465,13 @@ impl Connector {
         }
     }
 
-    pub(super) async fn lookup(&self, request_id: &str, trace_id: Option<&str>) -> Option<String> {
+    pub(super) async fn lookup(&self, request_id: &str, trace_id: Option<&str>) -> Result<String, ReadError> {
         let url = self.endpoint(&["v1", "jobs", "by-request", request_id]);
         let request = attach_provider_trace(self.authorize(self.client.get(url), None), trace_id);
         let reply: LookupReply = json(request).await?;
         (reply.version == VERSION && reply.request_id == request_id && valid_handle(&reply.handle))
             .then_some(reply.handle)
+            .ok_or(ReadError::Unavailable)
     }
 
     pub(super) async fn poll(&self, task: &ClaimedQueuePoll, key: Option<&header::HeaderValue>)
@@ -483,11 +486,10 @@ impl Connector {
             task.trace_id.as_deref(),
         )
         .header("x-tokencraft-provider-charge", "1");
-        let Some(reply) = json::<PollReply>(request)
-            .await
-            .filter(|reply| reply.version == VERSION && reply.handle == handle)
-        else {
-            return Observation::Retry;
+        let reply = match json::<PollReply>(request).await {
+            Ok(reply) if reply.version == VERSION && reply.handle == handle => reply,
+            Err(ReadError::RetryAfter(delay)) => return Observation::RetryAfter(delay),
+            _ => return Observation::Retry,
         };
         match reply.status {
             PollState::Queued => Observation::StillRunning("in_queue"),
@@ -603,7 +605,7 @@ impl Connector {
         .map_err(|_| FetchError::Unavailable)?;
         let (media_type, limit) = spec.contents();
         if response.status() != StatusCode::OK {
-            return Err(FetchError::Unavailable);
+            return Err(overload_delay(&response).map_or(FetchError::Unavailable, FetchError::RetryAfter));
         }
         if !has_media_type(&response, media_type) {
             return Err(FetchError::InvalidArtifact);
@@ -617,6 +619,7 @@ impl Connector {
 
 pub(super) enum FetchError {
     Unavailable,
+    RetryAfter(i32),
     InvalidArtifact,
     CredentialUnavailable,
     Database(sqlx::Error),
@@ -648,12 +651,29 @@ fn has_media_type(response: &reqwest::Response, expected: &str) -> bool {
         .is_some_and(|media_type| media_type.trim().eq_ignore_ascii_case(expected))
 }
 
-async fn json<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Option<T> {
-    let response = request.send().await.ok()?;
-    if response.status() != StatusCode::OK || !has_media_type(&response, "application/json") {
+pub(super) enum ReadError {
+    Unavailable,
+    RetryAfter(i32),
+}
+
+fn overload_delay(response: &reqwest::Response) -> Option<i32> {
+    if !matches!(response.status(), StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE) {
         return None;
     }
-    serde_json::from_slice(&read_body(response, 16 * 1024).await.ok()?).ok()
+    let delay = retry_after::delay_ms(response.headers(), SystemTime::now());
+    (delay > 0).then_some(delay)
+}
+
+async fn json<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, ReadError> {
+    let response = request.send().await.map_err(|_| ReadError::Unavailable)?;
+    if response.status() != StatusCode::OK {
+        return Err(overload_delay(&response).map_or(ReadError::Unavailable, ReadError::RetryAfter));
+    }
+    if !has_media_type(&response, "application/json") {
+        return Err(ReadError::Unavailable);
+    }
+    let bytes = read_body(response, 16 * 1024).await.map_err(|_| ReadError::Unavailable)?;
+    serde_json::from_slice(&bytes).map_err(|_| ReadError::Unavailable)
 }
 
 fn parse_ratio(ratio: &str) -> Option<(u32, u32)> {

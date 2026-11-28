@@ -52,6 +52,7 @@ pub async fn claim_queue_poll(
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
                AND (r.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
                AND p.poll_after <= clock_timestamp()
+               AND (p.poll_retry_after IS NULL OR p.poll_retry_after <= clock_timestamp())
                AND p.poll_deadline > clock_timestamp()
                AND (p.lease_until IS NULL OR p.lease_until <= clock_timestamp())
              ORDER BY coalesce(q.turn, 0), p.poll_after, r.sid
@@ -61,7 +62,8 @@ pub async fn claim_queue_poll(
              SELECT project_id, $2 FROM ready
              ON CONFLICT (project_id, lane) DO UPDATE SET turn = excluded.turn
            )
-           UPDATE gateway_provider_runs p SET lease_until = clock_timestamp() + interval '20 seconds'
+           UPDATE gateway_provider_runs p SET lease_until = clock_timestamp() + interval '20 seconds',
+               poll_retry_after = NULL
            FROM ready WHERE p.request_id = ready.id
            RETURNING p.request_id, ready.adapter AS "adapter!", p.binding_digest, p.upstream_model, p.upstream_handle AS "handle!",
                      ready.output_count AS "expected_outputs!", ready.duration_seconds, ready.image_width,
@@ -108,6 +110,7 @@ pub async fn acknowledge_queue(
              UPDATE gateway_provider_runs p SET upstream_handle = $3, accepted_at = clock_timestamp(),
                  request_payload = NULL, lease_until = NULL,
                  poll_after = clock_timestamp(), poll_deadline = clock_timestamp() + interval '15 minutes',
+                 poll_retry_after = NULL,
                  queue_state = 'in_queue'
              FROM locked WHERE p.request_id = locked.id AND p.lease_until = $2
                AND p.lease_until > clock_timestamp()
@@ -190,8 +193,13 @@ pub async fn renew_publication(
 pub async fn defer_queue_poll(
     pool: &PgPool,
     task: &ClaimedQueuePoll,
-    state: Option<&str>,
+    retry: PollRetry<'_>,
 ) -> sqlx::Result<()> {
+    let (state, delay_ms) = match retry {
+        PollRetry::State(state) => (Some(state), None),
+        PollRetry::Retry => (None, None),
+        PollRetry::RetryAfter(delay_ms) => (None, Some(delay_ms)),
+    };
     sqlx::query!(
         "WITH locked AS (
              SELECT id, uncertain_at FROM gateway_requests WHERE id = $1 AND adapter = $4
@@ -199,13 +207,16 @@ pub async fn defer_queue_poll(
              FOR UPDATE
          )
          UPDATE gateway_provider_runs p SET lease_until = NULL,
-             poll_after = CASE
-                 WHEN p.result_observed_at IS NOT NULL THEN least(p.poll_deadline,
+             poll_after = least(p.poll_deadline, greatest(
+                 CASE WHEN p.result_observed_at IS NOT NULL THEN
                      clock_timestamp() + make_interval(secs =>
-                         least(30, 2 << p.publication_retry_step) * (0.9 + 0.1 * random())))
-                 WHEN $3::text IS NULL THEN clock_timestamp() + interval '2 seconds'
-                 ELSE clock_timestamp() + interval '1 second'
-             END,
+                         least(30, 2 << p.publication_retry_step) * (0.9 + 0.1 * random()))
+                      WHEN $3::text IS NULL THEN clock_timestamp() + interval '2 seconds'
+                      ELSE clock_timestamp() + interval '1 second' END,
+                 statement_timestamp() + $5::integer * interval '1 millisecond'
+             )),
+             poll_retry_after = CASE WHEN $5 IS NOT NULL THEN least(p.poll_deadline,
+                 statement_timestamp() + $5::integer * interval '1 millisecond') END,
              publication_retry_step = CASE WHEN p.result_observed_at IS NOT NULL
                  THEN least(4, p.publication_retry_step + 1)
                  ELSE p.publication_retry_step END,
@@ -218,8 +229,15 @@ pub async fn defer_queue_poll(
         task.lease,
         state,
         task.adapter,
+        delay_ms,
     )
     .execute(pool)
     .await?;
     Ok(())
+}
+
+pub enum PollRetry<'a> {
+    State(&'a str),
+    Retry,
+    RetryAfter(i32),
 }

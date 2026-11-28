@@ -54,7 +54,7 @@ pub async fn receive(pool: &PgPool, request: &GatewayRequestId) -> sqlx::Result<
          )
          UPDATE gateway_provider_runs p SET
              poll_after = CASE WHEN p.poll_after IS NOT NULL AND p.result_observed_at IS NULL
-                 THEN least(p.poll_after, clock_timestamp()) ELSE p.poll_after END,
+                 THEN greatest(least(p.poll_after, clock_timestamp()), p.poll_retry_after) ELSE p.poll_after END,
              request_payload = CASE WHEN suspended.id IS NULL THEN p.request_payload END,
              lease_until = CASE WHEN suspended.id IS NULL THEN p.lease_until END,
              error_code = CASE WHEN suspended.id IS NOT NULL THEN 'connector_submission_unconfirmed' ELSE p.error_code END
@@ -116,6 +116,34 @@ pub async fn claim_lookup(pool: &PgPool, bindings: &[String]) -> sqlx::Result<Op
     .await
 }
 
+/// Preserve the original receipt lookup window and fence the delay by its current lease.
+pub async fn defer_lookup(pool: &PgPool, lookup: &Lookup, delay_ms: i32) -> sqlx::Result<()> {
+    sqlx::query!(
+        "WITH locked AS (
+             SELECT r.id, r.dispatched_at, r.uncertain_at
+             FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+             WHERE r.id = $1 AND r.adapter = 'connector_queue'
+               AND r.uncertain_at IS NOT NULL AND r.dispatched_at IS NOT NULL
+               AND p.binding_digest = $2 AND p.upstream_handle IS NULL
+               AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at, r.content_removed_at) = 0
+             FOR UPDATE OF r
+         )
+         UPDATE gateway_connector_completions c SET next_lookup_at = least(
+             greatest(c.next_lookup_at, statement_timestamp() + $4::integer * interval '1 millisecond'),
+             locked.dispatched_at + interval '15 minutes', locked.uncertain_at + interval '15 minutes'
+         )
+         FROM locked WHERE c.request_id = locked.id AND c.next_lookup_at = $3
+           AND c.next_lookup_at > clock_timestamp()",
+        lookup.request_id,
+        lookup.binding_digest,
+        lookup.lease_until,
+        delay_ms,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// The worker resolved the handle at the original connector, using the request ID.
 pub async fn reconcile(pool: &PgPool, lookup: &Lookup, handle: &str) -> sqlx::Result<()> {
     let result = sqlx::query(
@@ -134,7 +162,8 @@ pub async fn reconcile(pool: &PgPool, lookup: &Lookup, handle: &str) -> sqlx::Re
          ), acknowledged AS (
              UPDATE gateway_provider_runs p SET upstream_handle = $4, accepted_at = clock_timestamp(),
                  request_payload = NULL, lease_until = NULL, error_code = NULL, queue_state = 'in_queue',
-                 poll_after = clock_timestamp(), poll_deadline = clock_timestamp() + interval '15 minutes'
+                 poll_after = clock_timestamp(), poll_deadline = clock_timestamp() + interval '15 minutes',
+                 poll_retry_after = NULL
              FROM eligible WHERE p.request_id = eligible.id RETURNING p.request_id
          ), recovered AS (
              UPDATE gateway_requests r SET uncertain_at = NULL FROM acknowledged

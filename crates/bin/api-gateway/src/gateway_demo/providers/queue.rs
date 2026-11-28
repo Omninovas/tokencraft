@@ -18,6 +18,7 @@ pub(super) enum Observation<T> {
     Rejected(&'static str),
     Uncertain(&'static str),
     Retry,
+    RetryAfter(i32),
 }
 
 pub(super) enum ResponseError {

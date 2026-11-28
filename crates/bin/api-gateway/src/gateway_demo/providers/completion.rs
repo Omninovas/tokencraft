@@ -9,7 +9,7 @@ use db_queries::gateway_requests::connector_completions;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
 
-use super::ProviderRuntime;
+use super::{connector::ReadError, ProviderRuntime};
 use crate::{
     error::{ApiError, ApiResult},
     gateway_demo::{handlers::parse_request_id, RequestErrorResponse},
@@ -90,11 +90,10 @@ pub(super) async fn recover(
     lookup: &connector_completions::Lookup,
 ) -> sqlx::Result<()> {
     if let Some(connector) = runtime.connectors.by_digest(&lookup.binding_digest) {
-        if let Some(handle) = connector
-            .lookup(&lookup.request_id, lookup.trace_id.as_deref())
-            .await
-        {
-            connector_completions::reconcile(pool, lookup, &handle).await?;
+        match connector.lookup(&lookup.request_id, lookup.trace_id.as_deref()).await {
+            Ok(handle) => connector_completions::reconcile(pool, lookup, &handle).await?,
+            Err(ReadError::RetryAfter(delay)) => connector_completions::defer_lookup(pool, lookup, delay).await?,
+            Err(ReadError::Unavailable) => {}
         }
     }
     Ok(())

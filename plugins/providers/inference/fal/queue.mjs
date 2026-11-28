@@ -40,6 +40,26 @@ export function cancelUnusedBody(response) {
   void response.body?.cancel().catch(() => {});
 }
 
+class ReadBackoff extends Error {
+  constructor(status, seconds) {
+    super('upstream read unavailable');
+    this.status = status;
+    this.seconds = seconds;
+  }
+}
+
+export function checkReadBackoff(response) {
+  if (response.status !== 429 && response.status !== 503) return;
+  const header = response.headers.get('retry-after')?.trim();
+  if (!header || header.length > 64) return;
+  const date = new Date(header);
+  const seconds = /^\d+$/.test(header) ? Number(header)
+    : date.toUTCString() === header ? (date.getTime() - Date.now()) / 1_000 : 0;
+  if (!(seconds > 0)) return;
+  cancelUnusedBody(response);
+  throw new ReadBackoff(response.status, Math.min(60, Math.ceil(seconds)));
+}
+
 export async function submitUpstream(url, authorization, body, handle) {
   const response = await upstream(url, {
     method: 'POST',
@@ -266,6 +286,7 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
       return send(response, 502, { error: 'unrecognized artifact origin' });
     }
     const upstreamResponse = await upstream(source);
+    checkReadBackoff(upstreamResponse);
     const mediaType = upstreamResponse.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     const length = upstreamResponse.headers.get('content-length');
     if (!upstreamResponse.ok || !upstreamResponse.body || Number(length) > model.maxBytes
@@ -309,9 +330,12 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
         return await lookup(request, response, match[1], match[2]);
       }
       return send(response, 404, { error: 'unknown endpoint' });
-    } catch {
+    } catch (error) {
       if (response.headersSent) response.destroy();
-      else send(response, 502, { error: 'plugin operation unavailable' });
+      else if (error instanceof ReadBackoff) {
+        response.setHeader('Retry-After', String(error.seconds));
+        send(response, error.status, { error: error.message });
+      } else send(response, 502, { error: 'plugin operation unavailable' });
     }
   });
 }

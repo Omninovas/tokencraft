@@ -537,6 +537,8 @@ async fn observe_queue(
     runtime: &ProviderRuntime,
     mut task: ClaimedQueuePoll,
 ) -> sqlx::Result<()> {
+    use queued_runs::PollRetry;
+
     let id = task.request_id.as_str();
     let Some(connector) = runtime.connectors.by_digest(&task.binding_digest) else {
         return gateway_requests::finish_provider_run(
@@ -582,9 +584,12 @@ async fn observe_queue(
     };
     match result {
         Observation::StillRunning(state) => {
-            queued_runs::defer_queue_poll(pool, &task, Some(state)).await
+            queued_runs::defer_queue_poll(pool, &task, PollRetry::State(state)).await
         }
-        Observation::Retry => queued_runs::defer_queue_poll(pool, &task, None).await,
+        Observation::Retry => queued_runs::defer_queue_poll(pool, &task, PollRetry::Retry).await,
+        Observation::RetryAfter(delay) => {
+            queued_runs::defer_queue_poll(pool, &task, PollRetry::RetryAfter(delay)).await
+        }
         Observation::Rejected(reason) => {
             gateway_requests::finish_provider_run(
                 pool,
@@ -602,7 +607,7 @@ async fn observe_queue(
         }
         Observation::Ready(media) => {
             let Ok(request) = id.parse() else {
-                return queued_runs::defer_queue_poll(pool, &task, Some("completed")).await;
+                return queued_runs::defer_queue_poll(pool, &task, PollRetry::State("completed")).await;
             };
             let prepare = artifacts::prepare(
                 pool, runtime.artifact_storage.as_deref(), &runtime.payloads.media, &request, media,
@@ -632,7 +637,7 @@ async fn observe_queue(
                 Some((runtime.payloads.seal(id, "result", body)?, artifacts))
             });
             let Some((payload, media)) = stored else {
-                return queued_runs::defer_queue_poll(pool, &task, Some("completed")).await;
+                return queued_runs::defer_queue_poll(pool, &task, PollRetry::State("completed")).await;
             };
             gateway_requests::finish_provider_run(
                 pool,
@@ -658,6 +663,7 @@ async fn fetch_observed_result(
 ) -> sqlx::Result<Observation<artifacts::FetchedMedia>> {
     let charge = match status {
         Observation::Ready(charge) => charge,
+        Observation::RetryAfter(delay) => return Ok(Observation::RetryAfter(delay)),
         // The stored terminal observation for this handle allows another retrieval
         // even if the optional status read for a late charge fails.
         _ if task.result_observed => None,
@@ -672,6 +678,7 @@ async fn fetch_observed_result(
     Ok(match fetch.await {
         Ok(media) => Observation::Ready(media),
         Err(FetchError::Unavailable) => Observation::StillRunning("completed"),
+        Err(FetchError::RetryAfter(delay)) => Observation::RetryAfter(delay),
         Err(FetchError::InvalidArtifact) => Observation::Rejected("provider_artifact_invalid"),
         Err(FetchError::CredentialUnavailable) =>
             Observation::Uncertain("provider_credential_unavailable"),
