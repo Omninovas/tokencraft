@@ -36,6 +36,12 @@ class DesignContractTest(unittest.TestCase):
             with self.subTest(reference=key):
                 path = ROOT / source["path"]
                 self.assertTrue(path.is_file(), source["path"])
+                if "symbol" in source:
+                    symbol = source["symbol"]
+                    self.assertRegex(symbol, r"^[a-z_][a-z0-9_]*$")
+                    declaration = rf"(?m)^(?:pub(?:\([^()\n]+\))? )?(?:async )?fn {re.escape(symbol)}\b"
+                    self.assertRegex(path.read_text(encoding="utf-8"), declaration, source["path"])
+                    continue
                 label = source["lineLabel"]
                 if not label:
                     continue
