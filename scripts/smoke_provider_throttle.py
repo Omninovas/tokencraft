@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from postgres_tools import postgres_bin
@@ -25,6 +26,9 @@ class ThrottledConnector(ConnectorHandler):
         with self.server.lock:
             self.server.jobs[request] += 1
             attempt = self.server.jobs[request]
+        if job["input"]["prompt"] == "Healthy follow-on":
+            return self.reply(200, {"version": 1, "request_id": request,
+                                    "outcome": {"status": "accepted", "handle": request}})
         if job["model"] == "callback-image":
             callback = job["completion"]
             call(self.server.gateway_port, callback["path"], 204, method="POST", body={"version": 1},
@@ -86,39 +90,71 @@ def verify(gateway, directory, settings, session, account, project):
                     TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=connector.token)
     settings.pop("TOKENCRAFT_LOCAL_CHAT_BINDINGS", None)
     worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
+    peer_port = loopback_port()
+    peer = dict(worker, API_GATEWAY_PORT=str(peer_port))
 
     with ExitStack() as stack:
         stack.enter_context(serve(connector))
         stack.enter_context(service("throttle-api", [gateway], directory, settings, lambda: ready(port)))
         stack.enter_context(service("throttle-worker", [gateway], directory, worker, lambda: ready(worker_port)))
-        key, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
-                      method="POST", headers=session,
-                      body={"name": "Throttle fixture", "scopes": ["requests:submit", "requests:read"]})
-        auth = {"Authorization": "Bearer " + key["token"]}
+        stack.enter_context(service("throttle-peer", [gateway], directory, peer, lambda: ready(peer_port)))
 
-        def submit(model):
+        def auth_for(project_id):
+            key, _ = call(port, f"/v1/projects/{project_id}/service-principals?account_id={account}", 201,
+                          method="POST", headers=session,
+                          body={"name": "Throttle fixture", "scopes": ["requests:submit", "requests:read"]})
+            return {"Authorization": "Bearer " + key["token"]}
+
+        auth = auth_for(project)
+        sibling, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST",
+                          headers=session, body={"name": "Independent connector scope"})
+        sibling_auth = auth_for(sibling["id"])
+
+        def submit(model, *, key=None, caller=auth, prompt="fixture"):
             return call(port, "/v1/image", (200, 202), method="POST",
-                        headers={**auth, "Idempotency-Key": "throttle-" + model},
-                        body={"model": model, "task": "text_to_image", "prompt": "fixture",
+                        headers={**caller, "Idempotency-Key": key or "throttle-" + model},
+                        body={"model": model, "task": "text_to_image", "prompt": prompt,
                               "count": 1, "aspect_ratio": "1:1"})[0]
 
         receipt = submit("example_image")
         assert connector.started.wait(timeout=8), "Worker did not start the connector submission"
         with hold_provider_run(psql, directory, pg_env, receipt["id"]) as holder:
+            held_at = monotonic()
             connector.release.set()
             eventually(lambda: query(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE :'holder'::integer = ANY(pg_blocking_pids(pid)) "
-                "AND query LIKE '%UPDATE gateway_requests r SET dispatched_at = NULL%')", holder=holder,
+                "AND (query LIKE '%UPDATE gateway_requests r SET dispatched_at = NULL%' "
+                "OR (query LIKE '%FOR UPDATE OF p%' AND query LIKE '%p.request_payload IS NOT NULL%')))", holder=holder,
             ) == "t", "the retry write to wait on the held provider run", timeout=5)
             assert query("SELECT count(*) FROM gateway_queue_cooldowns") == "0", (
                 "Cooldown became visible while the retry was still blocked"
             )
-        eventually(lambda: query(
-            "SELECT EXISTS (SELECT 1 FROM gateway_provider_runs p "
-            "JOIN gateway_queue_cooldowns c USING (upstream_model, binding_digest) "
-            "WHERE p.request_id = :'request' AND jsonb_array_length(p.route_retries) = 1 "
-            "AND c.available_after > statement_timestamp())", request=receipt["id"],
-        ) == "t", "the committed cooldown and retry", timeout=5)
+            same_scope = submit("example_image", key="throttle-follow-on", prompt="Healthy follow-on")
+            sibling_job = submit("example_image", key="throttle-sibling", caller=sibling_auth, prompt="Healthy follow-on")
+            callback = submit("callback_image")
+            wait_for_status(port, sibling_job, sibling_auth, "succeeded", 5)
+            wait_for_status(port, callback, auth, "succeeded", 5)
+            sleep(max(0, held_at + 2.2 - monotonic()))
+            with connector.lock:
+                assert connector.jobs[same_scope["id"]] == 0, "A worker submitted inside the pending cooldown scope"
+            assert query("SELECT dispatched_at IS NULL FROM gateway_requests WHERE id = :'request'",
+                         request=same_scope["id"]) == "t"
+        cooldown_until = ""
+
+        def cooldown_published():
+            nonlocal cooldown_until
+            cooldown_until = query(
+                "SELECT c.available_after::text FROM gateway_provider_runs p "
+                "JOIN gateway_requests r ON r.id = p.request_id "
+                "JOIN gateway_queue_cooldowns c ON c.account_id = r.account_id AND c.project_id = r.project_id "
+                "AND c.upstream_model = p.upstream_model AND c.binding_digest = p.binding_digest "
+                "WHERE p.request_id = :'request' AND jsonb_array_length(p.route_retries) = 1 "
+                "AND c.available_after > statement_timestamp() + interval '1 second'", request=receipt["id"],
+            )
+            return bool(cooldown_until)
+
+        eventually(cooldown_published, "the full committed cooldown and retry", timeout=5)
+        print("PASS a pending cooldown deferred matching work while the sibling project and other model finished")
         wait_for_status(port, receipt, auth, "failed", 8)
         run = json.loads(query(
             "SELECT json_build_object('error', error_code, 'retries', route_retries) "
@@ -130,10 +166,12 @@ def verify(gateway, directory, settings, session, account, project):
                                      "estimated_usd_nanos": price, "delay_ms": 2_000}
         assert connector.jobs[receipt["id"]] == 2
         print("PASS cooldown and retry became visible together; one retry kept the admitted offer and price")
+        wait_for_status(port, same_scope, auth, "succeeded", 8)
+        assert connector.jobs[same_scope["id"]] == 1
+        assert query("SELECT connector_submit_started_at >= :'until'::timestamptz FROM gateway_requests "
+                     "WHERE id = :'request'", request=same_scope["id"], until=cooldown_until) == "t"
 
-        receipt = submit("callback_image")
-        wait_for_status(port, receipt, auth, "succeeded", 8)
-        assert connector.jobs[receipt["id"]] == 1
+        assert connector.jobs[callback["id"]] == 1
         assert query(
             "SELECT count(*) FROM gateway_queue_cooldowns WHERE upstream_model = 'callback-image'"
         ) == "0", "A conflicting throttle response paused a model after its callback was recorded"

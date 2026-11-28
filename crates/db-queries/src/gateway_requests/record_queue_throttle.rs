@@ -18,32 +18,28 @@ pub async fn record_queue_throttle(
     }
 
     // A callback for this request can contradict the pre-acceptance response.
-    let outcome = if connector_completions::received(&mut tx, &run.request_id).await? {
-        RunOutcome::Uncertain("connector_submission_unconfirmed")
-    } else {
-        if !queue_cooldowns::record(&mut tx, run, cooldown_ms).await? {
-            return Ok(());
-        }
-        let rescheduled = match retry_after_ms {
-            Some(delay_ms) => reschedule(&mut tx, run, delay_ms).await?,
-            None => false,
-        };
-        if rescheduled {
-            return tx.commit().await;
-        }
-        RunOutcome::Rejected("provider_rate_limited")
-    };
-    if !finish_provider_run_in(
-        &mut tx,
-        &run.request_id,
-        run.lease,
-        outcome,
-        Default::default(),
-    )
-    .await?
-    {
+    if connector_completions::received(&mut tx, &run.request_id).await? {
+        finish_provider_run_in(
+            &mut tx, &run.request_id, run.lease,
+            RunOutcome::Uncertain("connector_submission_unconfirmed"), Default::default(),
+        ).await?;
+        return tx.commit().await;
+    }
+    if !queue_cooldowns::lock_for_record(&mut tx, run).await? {
         return Ok(());
     }
+    let rescheduled = match retry_after_ms {
+        Some(delay_ms) => reschedule(&mut tx, run, delay_ms).await?,
+        None => false,
+    };
+    if !rescheduled && !finish_provider_run_in(
+        &mut tx, &run.request_id, run.lease,
+        RunOutcome::Rejected("provider_rate_limited"), Default::default(),
+    ).await? {
+        return Ok(());
+    }
+    // Start the delay after any wait to save the lease outcome.
+    queue_cooldowns::record(&mut tx, run, cooldown_ms).await?;
     tx.commit().await
 }
 

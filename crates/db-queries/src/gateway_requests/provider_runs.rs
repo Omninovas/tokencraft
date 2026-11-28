@@ -1,8 +1,8 @@
 use chrono::{DateTime, Utc};
-use ids::{AccountId, GatewayProjectId, GatewayRequestId};
+use ids::GatewayRequestId;
 use sqlx::{PgConnection, PgExecutor, PgPool};
 
-use super::{artifacts, connector_completions, queue_turns::QueueLane, RequestScope};
+use super::{artifacts, connector_completions, RequestScope};
 
 pub struct NewProviderRun<'a> {
     pub request: &'a GatewayRequestId,
@@ -23,96 +23,6 @@ pub async fn create_provider_run<'e, E: PgExecutor<'e>>(
     .execute(exec)
     .await?;
     Ok(())
-}
-
-pub struct ClaimedProviderRun {
-    pub request_id: String,
-    pub trace_id: Option<String>,
-    pub admission_span_id: Option<String>,
-    pub account_id: AccountId,
-    pub project_id: GatewayProjectId,
-    pub provider: String,
-    pub offer_id: String,
-    pub data_requirements: Option<serde_json::Value>,
-    pub adapter: String,
-    pub binding_digest: String,
-    pub upstream_model: String,
-    pub request_payload: Vec<u8>,
-    pub lease: DateTime<Utc>,
-    pub credential_version: Option<i32>,
-}
-
-#[derive(Clone, Copy)]
-pub struct SubmitBindings<'a> {
-    pub local_chat: &'a [String],
-    pub connectors: &'a [String],
-    pub connector_recovery: &'a [String],
-}
-
-pub async fn claim_provider_run(
-    pool: &PgPool,
-    bindings: SubmitBindings<'_>,
-) -> sqlx::Result<Option<ClaimedProviderRun>> {
-    let lane = QueueLane::ProviderSubmit;
-    let Some(mut tx) = lane.begin(pool).await? else {
-        return Ok(None);
-    };
-    let run = sqlx::query_as!(
-        ClaimedProviderRun,
-        r#"WITH ready AS (
-             SELECT r.id FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
-             LEFT JOIN gateway_queue_turns q ON q.project_id = r.project_id AND q.lane = $3
-             WHERE ((r.adapter = 'openai_compatible_chat' AND p.binding_digest = ANY($1::text[]))
-                 OR (r.adapter = 'connector_queue' AND p.binding_digest = ANY($2::text[])))
-               AND r.dispatched_at IS NULL AND r.canceled_at IS NULL AND r.failed_at IS NULL
-               AND r.dispatch_after <= now() AND r.dispatch_after > now() - interval '15 minutes'
-               AND r.created_at > now() - interval '15 minutes'
-               AND p.request_payload IS NOT NULL
-               AND NOT EXISTS (
-                 SELECT 1 FROM gateway_dispatch_controls control WHERE control.account_id = r.account_id
-                   AND (control.pause_all OR r.provider = ANY(control.paused_providers))
-               )
-               AND (r.adapter NOT IN ('fal_queue', 'kinovi_queue', 'connector_queue') OR NOT EXISTS (
-                 SELECT 1 FROM gateway_queue_cooldowns c
-                 WHERE c.account_id = r.account_id AND c.project_id = r.project_id
-                   AND c.binding_digest = p.binding_digest AND c.upstream_model = p.upstream_model
-                   AND c.available_after > now()
-               ))
-             ORDER BY coalesce(q.turn, 0), r.dispatch_after, r.sid
-             LIMIT 1 FOR UPDATE OF r SKIP LOCKED
-           ), started AS (
-             UPDATE gateway_requests r SET dispatched_at = statement_timestamp(),
-                                            guarded_dispatch_at = statement_timestamp()
-             FROM ready WHERE r.id = ready.id
-             RETURNING r.id, r.account_id, r.project_id, r.provider, r.adapter, r.provider_credential_version,
-                       r.trace_id, r.admission_span_id, r.offer_id,
-                       r.quote #> '{routing,data_requirements}' AS data_requirements
-           ), served AS (
-             INSERT INTO gateway_queue_turns (project_id, lane)
-             SELECT project_id, $3 FROM started
-             ON CONFLICT (project_id, lane) DO UPDATE SET turn = excluded.turn
-           )
-           UPDATE gateway_provider_runs p SET lease_until = clock_timestamp() + interval '40 seconds',
-               connector_recovery_enabled = started.adapter = 'connector_queue'
-                   AND p.binding_digest = ANY($4::text[])
-           FROM started WHERE p.request_id = started.id
-           RETURNING p.request_id, started.adapter AS "adapter!", p.binding_digest, p.upstream_model,
-                     started.account_id AS "account_id!: AccountId", started.project_id AS "project_id!: GatewayProjectId",
-                     started.provider AS "provider!",
-                     coalesce(p.route_retries->-1->'decision'->>'next_offer_id', started.offer_id) AS "offer_id!",
-                     started.data_requirements AS "data_requirements?",
-                     started.trace_id AS "trace_id?", started.admission_span_id AS "admission_span_id?",
-                     p.request_payload AS "request_payload!", p.lease_until AS "lease!",
-                     started.provider_credential_version AS "credential_version?""#,
-        bindings.local_chat,
-        bindings.connectors,
-        lane.key(),
-        bindings.connector_recovery,
-    )
-    .fetch_optional(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(run)
 }
 
 pub enum RunOutcome<'a> {
