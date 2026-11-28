@@ -35,48 +35,94 @@ pub async fn claim_queue_poll(
     let Some(mut tx) = lane.begin(pool).await? else {
         return Ok(None);
     };
+    // A small ordered probe lets PostgreSQL use the schedule index even
+    // when it overestimates the number of due rows. If the probe fills,
+    // use the full eligible set to preserve fairness across projects.
     let poll = sqlx::query_as!(
         ClaimedQueuePoll,
-        r#"WITH ready AS (
-             SELECT r.id, r.account_id, r.project_id, r.adapter, r.provider_credential_version,
-                    r.trace_id, r.admission_span_id,
-                    coalesce((r.quote #>> '{input,workload,count}')::smallint, 1::smallint) AS output_count,
-                    (r.quote #>> '{input,workload,duration_seconds}')::smallint AS duration_seconds,
-                    (r.quote #>> '{candidates,0,output_size,width}')::integer AS image_width,
-                    (r.quote #>> '{candidates,0,output_size,height}')::integer AS image_height,
-                    r.quote #> '{input,workload}' AS workload,
-                    r.quote #>> '{candidates,0,applied_aspect_ratio}' AS applied_aspect_ratio
+        r#"WITH prefix AS MATERIALIZED (
+             SELECT p.request_id, p.poll_after, p.recheck_requested_at
+             FROM gateway_provider_runs p
+             WHERE p.binding_digest = ANY($1::text[]) AND p.poll_after IS NOT NULL
+               AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= statement_timestamp()
+               AND p.poll_deadline > statement_timestamp()
+             ORDER BY p.binding_digest, greatest(p.poll_after, p.poll_retry_after, p.lease_until), p.request_id
+             LIMIT 65
+           ), saturated AS MATERIALIZED (
+             SELECT count(*) = 65 AS full_queue FROM prefix
+           ), ranked_prefix AS MATERIALIZED (
+             SELECT p.request_id, p.recheck_requested_at, p.poll_after, r.sid,
+                    coalesce(q.turn, 0) AS turn
+             FROM prefix p
+             CROSS JOIN LATERAL (
+                 SELECT r.project_id, r.sid FROM gateway_requests r
+                 WHERE r.id = p.request_id AND r.adapter = 'connector_queue'
+                   AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
+                   AND (r.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
+                 LIMIT 1
+             ) r
+             LEFT JOIN gateway_queue_turns q ON q.project_id = r.project_id AND q.lane = $2
+             WHERE NOT (SELECT full_queue FROM saturated)
+             ORDER BY coalesce(q.turn, 0), p.poll_after, r.sid
+           ), ready_prefix AS (
+             SELECT candidate.id, candidate.project_id
+             FROM ranked_prefix p
+             CROSS JOIN LATERAL (
+                 SELECT r.id, r.project_id FROM gateway_requests r
+                 WHERE r.id = p.request_id AND r.adapter = 'connector_queue'
+                   AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
+                   AND (r.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
+                 LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+             ) candidate
+             ORDER BY p.turn, p.poll_after, p.sid LIMIT 1
+           ), ready_full AS (
+             SELECT r.id, r.project_id
              FROM gateway_provider_runs p JOIN gateway_requests r ON r.id = p.request_id
              LEFT JOIN gateway_queue_turns q ON q.project_id = r.project_id AND q.lane = $2
-             WHERE r.adapter = 'connector_queue' AND p.binding_digest = ANY($1::text[])
+             WHERE (SELECT full_queue FROM saturated)
+               AND r.adapter = 'connector_queue' AND p.binding_digest = ANY($1::text[])
+               AND p.poll_after IS NOT NULL
+               AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= statement_timestamp()
+               AND p.poll_deadline > statement_timestamp()
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
                AND (r.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
-               AND p.poll_after <= clock_timestamp()
-               AND (p.poll_retry_after IS NULL OR p.poll_retry_after <= clock_timestamp())
-               AND p.poll_deadline > clock_timestamp()
-               AND (p.lease_until IS NULL OR p.lease_until <= clock_timestamp())
              ORDER BY coalesce(q.turn, 0), p.poll_after, r.sid
              LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+           ), ready AS (
+             SELECT id, project_id FROM ready_prefix
+             UNION ALL
+             SELECT id, project_id FROM ready_full
+           ), leased AS (
+             UPDATE gateway_provider_runs p SET lease_until = clock_timestamp() + interval '20 seconds',
+                 poll_retry_after = NULL
+             FROM ready WHERE p.request_id = ready.id AND p.poll_after IS NOT NULL
+               AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= clock_timestamp()
+               AND p.poll_deadline > clock_timestamp()
+             RETURNING p.request_id, p.binding_digest, p.upstream_model, p.upstream_handle, p.lease_until,
+                       p.result_observed_at, ready.project_id
            ), served AS (
              INSERT INTO gateway_queue_turns (project_id, lane)
-             SELECT project_id, $2 FROM ready
+             SELECT project_id, $2 FROM leased
              ON CONFLICT (project_id, lane) DO UPDATE SET turn = excluded.turn
            )
-           UPDATE gateway_provider_runs p SET lease_until = clock_timestamp() + interval '20 seconds',
-               poll_retry_after = NULL
-           FROM ready WHERE p.request_id = ready.id
-           RETURNING p.request_id, ready.adapter AS "adapter!", p.binding_digest, p.upstream_model, p.upstream_handle AS "handle!",
-                     ready.output_count AS "expected_outputs!", ready.duration_seconds, ready.image_width,
-                     ready.image_height, p.lease_until AS "lease!",
-                     ready.workload AS "workload?", ready.applied_aspect_ratio AS "applied_aspect_ratio?",
-                     ready.trace_id AS "trace_id?", ready.admission_span_id AS "admission_span_id?",
-                     ready.provider_credential_version AS "credential_version?",
+           SELECT p.request_id AS "request_id!", r.adapter AS "adapter!", p.binding_digest AS "binding_digest!",
+                     p.upstream_model AS "upstream_model!", p.upstream_handle AS "handle!",
+                     coalesce((r.quote #>> '{input,workload,count}')::smallint, 1::smallint) AS "expected_outputs!",
+                     (r.quote #>> '{input,workload,duration_seconds}')::smallint AS duration_seconds,
+                     (r.quote #>> '{candidates,0,output_size,width}')::integer AS image_width,
+                     (r.quote #>> '{candidates,0,output_size,height}')::integer AS image_height,
+                     p.lease_until AS "lease!",
+                     r.quote #> '{input,workload}' AS "workload?",
+                     r.quote #>> '{candidates,0,applied_aspect_ratio}' AS "applied_aspect_ratio?",
+                     r.trace_id AS "trace_id?", r.admission_span_id AS "admission_span_id?",
+                     r.provider_credential_version AS "credential_version?",
                      (p.result_observed_at IS NOT NULL) AS "result_observed!",
                      (p.result_observed_at IS NOT NULL AND EXISTS (
                          SELECT 1 FROM gateway_usage_observations u
-                         WHERE u.account_id = ready.account_id AND u.request_id = p.request_id
+                         WHERE u.account_id = r.account_id AND u.request_id = p.request_id
                            AND u.attempt_number = 1 AND u.source = 'connector_charge'
-                     )) AS "charge_recorded!""#,
+                     )) AS "charge_recorded!"
+           FROM leased p JOIN gateway_requests r ON r.id = p.request_id"#,
         bindings.connectors,
         lane.key(),
     )

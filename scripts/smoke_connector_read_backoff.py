@@ -56,7 +56,7 @@ class BackoffConnector(ConnectorHandler):
             reads.append(seen)
             late_charge = prompt == "late-charge"
             if (len(reads) == 1 and prompt == operation) or (late_charge and operation == "status" and len(reads) == 2):
-                seconds = 14 if operation == "lookup" else 6
+                seconds = 14 if operation == "lookup" else 8
                 now = time()
                 when = ceil(now + seconds) if operation == "artifact" else now + seconds
                 retry_at = seen + when - now
@@ -140,6 +140,23 @@ def verify(gateway, directory, settings, session, account, project):
         callback = connector.requests[targets["status"]["id"]]["completion"]
         call(api, callback["path"], 204, method="POST", body={"version": 1},
              headers={"Authorization": "Bearer " + callback["token"]})
+        request = targets["status"]["id"]
+        assert command(*psql, "-v", f"request={request}", "-f", sql, cwd=directory, env=pg_env) == "t"
+        sample = directory / "legacy-callback-schedule.sql"
+        sample.write_text("""
+            -- Model an older API moving the normal schedule without changing the backoff.
+            UPDATE gateway_provider_runs SET poll_after = statement_timestamp()
+            WHERE request_id = :'request';
+            SELECT s.eligible
+            FROM gateway_provider_runs p JOIN gateway_requests r ON r.id = p.request_id
+            CROSS JOIN LATERAL public.gateway_provider_work_sample(
+                jsonb_build_object('poll', jsonb_build_array(p.binding_digest)),
+                NULL, r.account_id, r.project_id
+            ) s
+            WHERE p.request_id = :'request' AND s.lane = 'poll';
+        """, encoding="utf-8")
+        assert command(*psql, "-v", f"request={request}", "-f", sample, cwd=directory, env=pg_env) == "0", (
+            "The provider work sampler counted a poll with an active explicit delay")
         with service("read-backoff-replacement", [gateway], directory, worker, lambda: ready(worker_port)):
             for target in targets.values():
                 state = wait_for_status(api, target, auth, "succeeded", 18)
