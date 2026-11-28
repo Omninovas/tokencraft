@@ -456,23 +456,24 @@ def verify_worker_shutdown(gateway, directory, settings, session, account, proje
         first = submit("first")
         assert connector.submission_started.wait(6), "Expected an in-flight provider submission"
         worker.terminate()
-        deadline = monotonic() + 1
+        deadline = monotonic() + 2
         while monotonic() < deadline:
             assert worker.poll() is None, "Worker exited before recording its in-flight provider receipt"
+            # The HTTP listener closes after the shutdown signal stops new claims.
             try:
-                state, _ = call(worker_port, "/ready", (200, 503), timeout=0.3)
-                if not state["ready"]:
-                    break
-            except OSError:
+                call(worker_port, "/ready", (200, 503), timeout=0.3)
+            except ConnectionRefusedError:
                 break
+            except OSError:
+                pass
             sleep(0.04)
         else:
-            raise AssertionError("The draining worker remained ready")
+            raise AssertionError("The draining worker kept its HTTP listener open")
         second = submit("second")
         sleep(0.4)
         assert worker.poll() is None, "Worker exited while its provider call was still held"
         with connector.lock:
-            assert connector.submissions == {first["id"]: 1}
+            assert connector.submissions == {first["id"]: 1}, connector.submissions
         connector.release_submission.set()
         assert worker.wait(timeout=5) == 0
 
