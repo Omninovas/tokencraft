@@ -122,6 +122,10 @@ Migration 89 adds receipt recovery to the version 1 export feed and backfills tr
 
 Migration 90 adds shared webhook receiver delays. Reapply the runtime grants and roll the webhook workers. Schema-89 gateways can overlap during the rollout. Use schema-90 workers throughout the cell to enforce the shared delay across replicas.
 
+### Index project webhook history
+
+Migrations 95 through 97 record each delivery's project from its request or workflow run, backfill existing deliveries, and index project history. Schema-94 gateways can overlap after migration. Apply the migrations in the planned cutover window because migration 97 locks the delivery table while validating the project column and building the index. Existing delivery IDs, event bodies, retry schedules, and attempt records are preserved.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.

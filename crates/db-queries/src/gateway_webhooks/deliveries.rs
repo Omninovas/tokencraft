@@ -1,13 +1,13 @@
 use chrono::{DateTime, Utc};
 use ids::GatewayWebhookDeliveryId;
 use serde::Serialize;
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, QueryBuilder, Transaction};
 
 use crate::gateway_requests::RequestScope;
 
 use super::queue::MAX_ATTEMPTS;
 
-#[derive(Serialize)]
+#[derive(Serialize, sqlx::FromRow)]
 pub struct Delivery {
     pub id: String,
     pub request_id: Option<String>,
@@ -32,30 +32,56 @@ pub async fn deliveries<'e, E: PgExecutor<'e>>(
     before: Option<&GatewayWebhookDeliveryId>,
     limit: i64,
 ) -> sqlx::Result<Vec<Delivery>> {
-    sqlx::query_as!(
-        Delivery,
+    // Scoped index order drives the page. Bound each joined lookup so the
+    // planner can stop at the page limit, even for a generic prepared plan.
+    // The single-element array keeps the project column in the sort prefix.
+    let mut query = QueryBuilder::new(
         "SELECT d.id, d.request_id, d.workflow_run_id, s.id AS subscription_id, d.event_type, d.state,
            d.occurred_at, d.available_at, d.finished_at, d.attempt_count, d.redrive_version, d.last_error,
-           c.available_after AS \"receiver_available_after?\",
+           c.available_after AS receiver_available_after,
            CASE WHEN d.state = 'pending' AND s.revoked_at IS NULL
-                      AND d.attempt_count - d.attempt_baseline < $6
-                      AND greatest(d.available_at, c.available_after, statement_timestamp()) < d.deadline_at
-                THEN greatest(d.available_at, c.available_after) END AS \"next_attempt_at?\"
+                      AND d.attempt_count - d.attempt_baseline < ",
+    );
+    query
+        .push_bind(MAX_ATTEMPTS)
+        .push(
+            " AND greatest(d.available_at, c.available_after, statement_timestamp()) < d.deadline_at
+                THEN greatest(d.available_at, c.available_after) END AS next_attempt_at
          FROM gateway_webhook_deliveries d
-           LEFT JOIN gateway_requests r ON r.id = d.request_id
-           LEFT JOIN workflow_runs w ON w.id = d.workflow_run_id
-           JOIN gateway_webhook_subscriptions s ON s.id = coalesce(r.webhook_subscription_id, w.webhook_subscription_id)
-           LEFT JOIN gateway_webhook_cooldowns c
-             ON d.state = 'pending' AND s.revoked_at IS NULL AND c.available_after > statement_timestamp()
+           JOIN LATERAL (
+             SELECT s.id, s.revoked_at, s.destination_url FROM gateway_webhook_subscriptions s
+             WHERE s.id = coalesce(
+                 (SELECT r.webhook_subscription_id FROM gateway_requests r WHERE r.id = d.request_id),
+                 (SELECT w.webhook_subscription_id FROM workflow_runs w WHERE w.id = d.workflow_run_id)
+             )
+               AND s.project_id = d.project_id AND s.account_id = ",
+        )
+        .push_bind(scope.account.as_str())
+        .push(
+            " LIMIT 1
+           ) s ON true
+           LEFT JOIN LATERAL (
+             SELECT c.available_after FROM gateway_webhook_cooldowns c
+             WHERE d.state = 'pending' AND s.revoked_at IS NULL AND c.available_after > statement_timestamp()
                AND c.receiver_digest = sha256(convert_to(s.destination_url, 'UTF8'))
-         WHERE s.account_id = $1 AND s.project_id = $2 AND ($3::text IS NULL OR d.id = $3)
-           AND ($4::text IS NULL OR d.id < $4)
-         ORDER BY d.id DESC LIMIT $5",
-        scope.account.as_str(), scope.project.as_str(), id.map(GatewayWebhookDeliveryId::as_str),
-        before.map(GatewayWebhookDeliveryId::as_str), limit, MAX_ATTEMPTS,
-    )
-    .fetch_all(exec)
-    .await
+             LIMIT 1
+           ) c ON true
+         WHERE d.project_id = ANY(ARRAY[",
+        )
+        .push_bind(scope.project.as_str())
+        .push("])");
+    if let Some(id) = id {
+        query.push(" AND d.id = ").push_bind(id.as_str());
+    }
+    if let Some(before) = before {
+        query.push(" AND d.id < ").push_bind(before.as_str());
+    }
+    query
+        .push(" ORDER BY d.project_id, d.id DESC LIMIT ")
+        .push_bind(limit)
+        .build_query_as()
+        .fetch_all(exec)
+        .await
 }
 
 #[derive(Serialize)]

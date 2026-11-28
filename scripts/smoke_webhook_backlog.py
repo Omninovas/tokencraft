@@ -121,6 +121,10 @@ def verify(gateway, directory, settings, session, account, project, case):
         destinations = {path: subscription(session, account, project, "slow_" + path[1:])
                         for path in ("/a", "/b")}
         worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
+        db = urlsplit(settings["DATABASE_URL"])
+        sql_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port),
+                       PGUSER=db.username, PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
+        psql = [postgres_bin() / "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1"]
 
         def trace_schedule(owner, org, project_id, request):
             trace, _ = call(api, f"/v1/requests/{request}/trace?account_id={org}&project_id={project_id}",
@@ -128,18 +132,60 @@ def verify(gateway, directory, settings, session, account, project, case):
             event = next(step for step in trace["evidence"]["steps"] if step["id"] == "webhook")
             return {field["label"]: field["value"] for field in event["attributes"]}
 
+        if case == "history":
+            original = enqueue(destinations["/a"])
+            sql = directory / "webhook-history.sql"
+            sql.write_text("""
+                INSERT INTO gateway_requests (
+                    id, account_id, project_id, actor_id, idempotency_digest, intent_digest, model,
+                    offer_id, provider, adapter, quote, estimated_usd_nanos, dispatched_at,
+                    succeeded_at, webhook_subscription_id
+                )
+                SELECT 'req_' || lpad(n::text, 26, '0'), :'account', :'project', 'webhook-history',
+                       lpad(n::text, 64, '0'), repeat('a', 64), 'runtime_image', 'fixture',
+                       'self_hosted', 'connector_queue', '{}', 0, now(), now(), :'subscription'
+                FROM generate_series(1, 52) n;
+                INSERT INTO gateway_webhook_deliveries (id, request_id, event_type, occurred_at, payload)
+                SELECT 'whd_' || substr(id, 5), id, 'request.succeeded', succeeded_at, '{}'
+                FROM gateway_requests
+                WHERE account_id = :'account' AND project_id = :'project' AND actor_id = 'webhook-history';
+            """, encoding="utf-8")
+            command(*psql, "-v", f"account={account}", "-v", f"project={project}",
+                    "-v", f"subscription={destinations['/a'][0]['id']}", "-f", sql, cwd=directory, env=sql_env)
+            requests = {original, *(f"req_{number:026d}" for number in range(1, 53))}
+            for _ in range(4):
+                enqueue(healthy)
+            base = f"/v1/projects/{project}/webhook-deliveries"
+            scope = f"?account_id={account}"
+            sibling, _ = call(api, "/v1/projects" + scope, 201, method="POST", headers=session,
+                              body={"name": "Sibling delivery history"})
+            enqueue(subscription(session, account, sibling["id"], "same_url"))
+            first, _ = call(api, base + scope, 200, headers=session)
+            assert len(first["items"]) == 50 and first["next_before"] == first["items"][-1]["id"]
+            second, _ = call(api, base + scope + f"&before={first['next_before']}", 200, headers=session)
+            assert len(second["items"]) == 3 and second.get("next_before") is None
+            items = first["items"] + second["items"]
+            ids = [item["id"] for item in items]
+            assert ids == sorted(set(ids), reverse=True)
+            assert {item["request_id"] for item in items} == requests
+            assert all(item["state"] == "pending" and item["next_attempt_at"] == item["available_at"]
+                       for item in items)
+            final = items[-1]
+            detail, _ = call(api, base + f"/{final['id']}" + scope, 200, headers=session)
+            assert detail == {"delivery": final, "attempts": []}
+            call(api, f"/v1/projects/{sibling['id']}/webhook-deliveries/{final['id']}" + scope, 404, headers=session)
+            call(api, f"/v1/projects/{healthy_project}/webhook-deliveries/{final['id']}?account_id={healthy_account}",
+                 404, headers=healthy_session)
+            print("PASS project delivery pages preserve scope, order, exclusive cursors, and detail")
+
         if case in ("both", "expired"):
             expired_session, expired_account, expired_project = provision(api)
             expired_target = subscription(expired_session, expired_account, expired_project, "slow_a")
             expired = [enqueue(expired_target) for _ in range(16)]
-            db = urlsplit(settings["DATABASE_URL"])
-            sql_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port),
-                           PGUSER=db.username, PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
             sql = directory / "age-webhook-fixture.sql"
             sql.write_text("UPDATE gateway_webhook_deliveries SET deadline_at = now() - interval '1 second' "
                            "WHERE request_id = ANY (string_to_array(:'expired', ','));")
-            command(postgres_bin() / "psql", "-Xqw", "-v", "ON_ERROR_STOP=1", "-v", "expired=" + ",".join(expired),
-                    "-f", sql, cwd=directory, env=sql_env)
+            command(*psql, "-v", "expired=" + ",".join(expired), "-f", sql, cwd=directory, env=sql_env)
             path = f"/v1/projects/{expired_project}/webhook-deliveries?account_id={expired_account}"
             queued, _ = call(api, path, 200, headers=expired_session)
             assert len(queued["items"]) == len(expired)
@@ -272,10 +318,6 @@ def verify(gateway, directory, settings, session, account, project, case):
             original = enqueue(destinations["/a"])
             slow.retry_after = "5"
             path = f"/v1/projects/{project}/webhook-deliveries?account_id={account}"
-            db = urlsplit(settings["DATABASE_URL"])
-            sql_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port),
-                           PGUSER=db.username, PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
-            psql = [postgres_bin() / "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1"]
             peer_port = loopback_port()
             peer = dict(worker, API_GATEWAY_PORT=str(peer_port))
             with service("webhook-cooldown-writer", [gateway], directory, worker, lambda: ready(worker_port)):
@@ -348,7 +390,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
     parser.add_argument("admin", type=Path)
-    parser.add_argument("--case", choices=("both", "expired", "stall", "cooldown", "overload", "cooldown-concurrent"),
+    parser.add_argument("--case",
+                        choices=("both", "expired", "stall", "cooldown", "overload", "cooldown-concurrent", "history"),
                         default="both")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-webhook-backlog-") as temporary:
