@@ -14,34 +14,64 @@ fi
 : "${TOKENCRAFT_DEMO_PAYLOAD_KEY:?Set an independent 32-byte hex secret}"
 : "${TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE:?Set an independent bearer token}"
 
-export FOUNDATION_ENV=staging COOKIE_SECURE=true TOKENCRAFT_LISTEN_IP=0.0.0.0
+export FOUNDATION_ENV=staging COOKIE_SECURE=true
+export TOKENCRAFT_LISTEN_IP="${TOKENCRAFT_LISTEN_IP:-0.0.0.0}"
 export API_GATEWAY_PORT="${PORT:-10000}"
 bundle_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 export TOKENCRAFT_CORE_CATALOG="$bundle_dir/catalog.json"
 export TOKENCRAFT_CONNECTORS="$bundle_dir/bindings.json"
 
+connector=
+gateway=
+migration=
+state=
+
+stop_child() {
+    local pid=$1 name=$2 grace=$3
+    local deadline=$((SECONDS + grace))
+    if [[ -z "$pid" ]] || ! kill -TERM "$pid" 2>/dev/null; then
+        return 0
+    fi
+    while kill -0 "$pid" 2>/dev/null; do
+        if (( SECONDS >= deadline )); then
+            printf '%s did not stop within %s seconds\n' "$name" "$grace" >&2
+            kill -KILL "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+            return 1
+        fi
+        sleep 0.1
+    done
+    wait "$pid" 2>/dev/null || true
+}
+
+cleanup() {
+    local status=$?
+    trap - EXIT
+    trap '' TERM INT
+    # Keep the connector alive while the gateway drains its in-flight requests.
+    stop_child "$gateway" api-gateway 20 || status=1
+    stop_child "$connector" connector 2 || status=1
+    stop_child "$migration" 'schema initializer' 2 || status=1
+    if [[ -n "$state" ]]; then
+        rm -rf -- "$state"
+    fi
+    exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 0' TERM INT
+
 case "${TOKENCRAFT_RENDER_MIGRATE_ON_START:-false}" in
-    true) admin-cli initialize-demo ;;
+    true)
+        admin-cli initialize-demo &
+        migration=$!
+        wait "$migration"
+        migration=
+        ;;
     false) ;;
     *) echo "Set TOKENCRAFT_RENDER_MIGRATE_ON_START to true or false" >&2; exit 2 ;;
 esac
 
-connector=
-gateway=
-cleanup() {
-    local child
-    for child in "$gateway" "$connector"; do
-        if [[ -n "$child" ]]; then
-            kill "$child" 2>/dev/null || true
-        fi
-    done
-    wait || true
-    rm -rf -- "$state"
-}
-
 state="$(mktemp -d)"
-trap cleanup EXIT
-trap 'exit 0' TERM INT
 (
     # The synthetic connector only needs its own service token.
     while IFS= read -r name; do
@@ -55,4 +85,9 @@ trap 'exit 0' TERM INT
 connector=$!
 api-gateway &
 gateway=$!
-wait -n "$gateway" "$connector"
+if wait -n "$gateway" "$connector"; then
+    echo "A Render demo process stopped unexpectedly" >&2
+    exit 1
+else
+    exit "$?"
+fi

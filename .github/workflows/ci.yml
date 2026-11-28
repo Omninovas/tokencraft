@@ -24,6 +24,8 @@ jobs:
         run: bash .github/scripts/install-postgresql17-ubuntu.sh
       - name: Verify the public hosted release readiness gate
         run: python3 -B -m unittest discover -s scripts -p test_smoke_hosted_console.py
+      - name: Verify Render launcher process supervision
+        run: python3 -B -m unittest discover -s scripts -p test_render_launcher.py
       - name: Install Rust and verify PostgreSQL tools
         run: |
           rustup show

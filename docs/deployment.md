@@ -434,7 +434,7 @@ The [grant script](../deploy/postgres/grant-runtime.sql) grants access to the ow
 
 The Render launcher defaults `TOKENCRAFT_RENDER_MIGRATE_ON_START` to `false`. Apply the image's migrations and runtime grants in a separate step, then start the service with the runtime login. The gateway opens its listener after confirming schema compatibility. Use `/ready` as the Render health check.
 
-The root Dockerfile stamps all three binaries with Render's `RENDER_GIT_COMMIT` build argument. Pass `--build-arg RENDER_GIT_COMMIT="$(git rev-parse HEAD)"` when building that image locally for revision verification. [Render default environment variables](https://render.com/docs/environment-variables)
+The root Dockerfile requires Render's `RENDER_GIT_COMMIT` build argument and stamps all three binaries with it. Pass `--build-arg RENDER_GIT_COMMIT="$(git rev-parse HEAD)"` when building the Render image locally. Set `TOKENCRAFT_LISTEN_IP=127.0.0.1` for a local startup rehearsal. On shutdown, the launcher gives the gateway up to 20 seconds to drain while the example connector remains available. It then stops the connector and removes its temporary state. An unexpected child exit or a forced stop produces a failure status. [Render default environment variables](https://render.com/docs/environment-variables) · [Render graceful shutdown](https://render.com/docs/deploys#graceful-shutdown)
 
 For a new disposable Render demo, set `TOKENCRAFT_RENDER_MIGRATE_ON_START=true`. Startup can initialize an empty `public` schema and can verify an already compatible schema. Upgrading an existing database uses `admin-cli migrate` during the [deployment cutover](#cut-over-without-schema-overlap).
 
