@@ -441,9 +441,12 @@ def rehearse(args, folder, stack):
     assert versions == ",".join(map(str, expected))
     assert psql(payload) == legacy_hex
     if not args.expect_baseline_overlap:
-        old_settings = gateway_config("api", smoke.loopback_port(), "postgres", True)
-        blocked = subprocess.run([args.baseline_gateway], cwd=folder, env=old_settings, capture_output=True, text=True, timeout=15)
-        assert blocked.returncode == 1 and "apply the matching TokenCraft migrations" in blocked.stderr
+        for role in ("api", "worker"):
+            old_settings = gateway_config(role, smoke.loopback_port(), "postgres", True)
+            blocked = subprocess.run([args.baseline_gateway], cwd=folder, env=old_settings,
+                                     capture_output=True, text=True, timeout=15)
+            assert blocked.returncode == 1 and "apply the matching TokenCraft migrations" in blocked.stderr
+        print("PASS the prior API and worker refused the incompatible migrated schema", flush=True)
     print(f"PASS explicit migration and grants reached schema {latest} and preserved the queued native delivery", flush=True)
 
     def replay(port, receipt, headers, body):
