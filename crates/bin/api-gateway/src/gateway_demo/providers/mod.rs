@@ -249,18 +249,17 @@ pub(super) fn spawn(
     if runtime.vault.is_some() {
         let pool = pool.clone();
         let readiness = Arc::clone(&readiness);
-        tokio::spawn(async move {
+        readiness.tasks().spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(30));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                readiness.work_tick(&mut timer).await;
+            while readiness.work_tick(&mut timer).await {
                 if let Err(error) = db_queries::gateway_provider_credentials::clear_retired(&pool).await {
                     log_database_error(&error);
                 }
             }
         });
     }
-    tokio::spawn(worker::run(pool, runtime, catalog, readiness));
+    readiness.tasks().spawn(worker::run(pool, runtime, catalog, readiness));
 }
 
 async fn dispatch(

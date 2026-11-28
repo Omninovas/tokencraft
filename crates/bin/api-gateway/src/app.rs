@@ -1,6 +1,6 @@
 //! Router assembly + server bootstrap. `main.rs` stays thin over [`run`].
 
-use std::net::{Ipv4Addr, SocketAddr};
+use std::{future::IntoFuture, net::{Ipv4Addr, SocketAddr}, time::Duration};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, MatchedPath};
@@ -36,6 +36,7 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
     if scoped { Ipv4Addr::LOCALHOST.into() } else { Ipv4Addr::UNSPECIFIED.into() }
   };
   let demo = gateway_demo::startup_config(&cfg.environment, &cfg.database_url, &cfg.session_secret, role)?;
+  let shutdown = demo.as_ref().map(gateway_demo::DemoConfig::shutdown).unwrap_or_default();
   if demo.is_some() && !is_hosted {
     if role != gateway_demo::ProcessRole::Worker {
       anyhow::ensure!(cfg.session_secret.len() >= 32 && cfg.session_secret != "dev-insecure-session-secret-change-me",
@@ -67,7 +68,7 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
   if let Some(demo) = &demo {
     gateway_demo::spawn_background_tasks(pool.clone(), demo);
     if role == gateway_demo::ProcessRole::Worker {
-      return serve(listener, gateway_demo::probe_router(demo), role).await;
+      return serve(listener, gateway_demo::probe_router(demo), role, shutdown).await;
     }
   }
 
@@ -135,10 +136,15 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
   }
 
   let app = build_router_inner(state, demo);
-  serve(listener, app, role).await
+  serve(listener, app, role, shutdown).await
 }
 
-async fn serve(listener: tokio::net::TcpListener, app: Router, role: gateway_demo::ProcessRole) -> anyhow::Result<()> {
+async fn serve(
+  listener: tokio::net::TcpListener,
+  app: Router,
+  role: gateway_demo::ProcessRole,
+  shutdown: gateway_demo::Shutdown,
+) -> anyhow::Result<()> {
   let app = if let Some(revision) = option_env!("TOKENCRAFT_SOURCE_REVISION").filter(|value| {
     value.len() == 40 && value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
   }) {
@@ -152,9 +158,27 @@ async fn serve(listener: tokio::net::TcpListener, app: Router, role: gateway_dem
   let addr = listener.local_addr()?;
   tracing::info!(?role, "api-gateway listening on http://{addr}");
   // with_connect_info: gives the trace span a peer address even when no proxy header is set.
-  axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
-    .with_graceful_shutdown(shutdown_signal())
-    .await?;
+  let (stop_http, stopped) = tokio::sync::oneshot::channel();
+  let server = axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>())
+    .with_graceful_shutdown(async { let _ = stopped.await; })
+    .into_future();
+  tokio::pin!(server);
+  tokio::select! {
+    result = &mut server => result?,
+    _ = shutdown_signal() => {
+      shutdown.begin();
+      let _ = stop_http.send(());
+      // Leave the hosted launcher time to reap this process before its own deadline.
+      let finished = tokio::time::timeout(Duration::from_secs(18), async {
+        let (result, ()) = tokio::join!(server, shutdown.wait());
+        result
+      }).await;
+      match finished {
+        Ok(result) => result?,
+        Err(_) => anyhow::bail!("gateway shutdown exceeded the drain window"),
+      }
+    }
+  }
   Ok(())
 }
 

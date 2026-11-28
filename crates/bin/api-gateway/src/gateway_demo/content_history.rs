@@ -93,11 +93,10 @@ impl Store {
             let (target, pool, runtime, readiness) = (
                 Arc::clone(target), pool.clone(), Arc::clone(&runtime), Arc::clone(&readiness),
             );
-            tokio::spawn(async move {
+            readiness.tasks().spawn(async move {
                 let mut timer = tokio::time::interval(Duration::from_secs(2));
                 timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    readiness.work_tick(&mut timer).await;
+                while readiness.work_tick(&mut timer).await {
                     if let Err(error) = Self::work(&pool, &runtime, &target).await {
                         tracing::warn!(
                             target = target.id(),

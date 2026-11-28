@@ -109,11 +109,10 @@ pub(crate) async fn enqueue(
 }
 
 pub(super) fn spawn(pool: db::PgPool, store: Arc<Store>, readiness: Arc<Readiness>) {
-    tokio::spawn(async move {
+    readiness.tasks().spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            readiness.work_tick(&mut timer).await;
+        while readiness.work_tick(&mut timer).await {
             if let Err(error) = work(&pool, &store.primary).await {
                 tracing::warn!(sqlstate = ?error.as_database_error().and_then(|e| e.code()),
                     "request content restore deferred");

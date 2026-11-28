@@ -89,11 +89,10 @@ impl BucketStore {
     }
 
     pub(super) fn spawn_cleanup(self: Arc<Self>, pool: db::PgPool, readiness: Arc<Readiness>) {
-        tokio::spawn(async move {
+        readiness.tasks().spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                readiness.work_tick(&mut timer).await;
+            while readiness.work_tick(&mut timer).await {
                 if let Err(error) = self.cleanup(&pool).await {
                     tracing::warn!(sqlstate = ?error.as_database_error().and_then(|e| e.code()),
                         "artifact bucket cleanup deferred");

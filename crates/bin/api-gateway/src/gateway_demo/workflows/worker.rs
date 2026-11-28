@@ -11,9 +11,10 @@ const MAX_CONCURRENT_ADVANCES: usize = 2;
 
 pub(super) fn spawn(runtime: Runtime) {
     let runtime = Arc::new(runtime);
-    tokio::spawn(expire_due_runs(Arc::clone(&runtime)));
-    tokio::spawn(clean_up(Arc::clone(&runtime)));
-    tokio::spawn(run(runtime));
+    let tasks = runtime.readiness.tasks();
+    tasks.spawn(expire_due_runs(Arc::clone(&runtime)));
+    tasks.spawn(clean_up(Arc::clone(&runtime)));
+    tasks.spawn(run(runtime));
 }
 
 async fn run(runtime: Arc<Runtime>) {
@@ -22,8 +23,7 @@ async fn run(runtime: Arc<Runtime>) {
     let mut schedule = tokio::time::interval(Duration::from_millis(300));
     schedule.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
-    loop {
-        runtime.readiness.work_tick(&mut schedule).await;
+    while runtime.readiness.work_tick(&mut schedule).await {
         while let Some(result) = tasks.try_join_next() {
             let category = match result {
                 Ok(Ok(())) => continue,
@@ -35,7 +35,7 @@ async fn run(runtime: Arc<Runtime>) {
         }
 
         for _ in tasks.len()..MAX_CONCURRENT_ADVANCES {
-            if !runtime.readiness.database_schema_ready() {
+            if !runtime.readiness.accepts_work() {
                 break;
             }
             match db::claim_run(&runtime.pool, &tool_pins).await {
@@ -51,13 +51,17 @@ async fn run(runtime: Arc<Runtime>) {
             }
         }
     }
+    while let Some(result) = tasks.join_next().await {
+        if !matches!(result, Ok(Ok(()))) {
+            tracing::warn!("workflow worker deferred a claimed run");
+        }
+    }
 }
 
 async fn expire_due_runs(runtime: Arc<Runtime>) {
     let mut schedule = tokio::time::interval(Duration::from_millis(500));
     schedule.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    loop {
-        runtime.readiness.work_tick(&mut schedule).await;
+    while runtime.readiness.work_tick(&mut schedule).await {
         if db::expire_runs(&runtime.pool).await.is_err() {
             tracing::warn!("workflow deadline processing deferred");
         }
@@ -67,8 +71,7 @@ async fn expire_due_runs(runtime: Arc<Runtime>) {
 async fn clean_up(runtime: Arc<Runtime>) {
     let mut schedule = tokio::time::interval(Duration::from_secs(60));
     schedule.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    loop {
-        runtime.readiness.work_tick(&mut schedule).await;
+    while runtime.readiness.work_tick(&mut schedule).await {
         if db::forget_expired_content(&runtime.pool).await.is_err() {
             tracing::warn!("workflow retention cleanup deferred");
         }

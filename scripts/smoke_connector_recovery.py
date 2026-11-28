@@ -60,6 +60,14 @@ class Connector(BaseHTTPRequestHandler):
             self.server.submissions[request] += 1
             self.server.jobs[request] = job
             self.trace("submit", request)
+        if self.server.release_submission is not None:
+            self.server.submission_started.set()
+            if not self.server.release_submission.wait(timeout=4):
+                self.close_connection = True
+                return
+            self.reply(200, {"version": 1, "request_id": request,
+                             "outcome": {"status": "accepted", "handle": job["input"]["prompt"]}})
+            return
         if job["input"]["prompt"] == "second" and "completion" not in job:
             # The connector persisted the receipt, then the connection closed before acknowledgement.
             self.close_connection = True
@@ -114,7 +122,7 @@ class Connector(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def connector_server(token, *, stall_lookups=False):
+def connector_server(token, *, stall_lookups=False, stall_submission=False):
     with ThreadingHTTPServer((HOST, 0), Connector) as server:
         server.authorization = f"Bearer {token}"
         server.lock = Lock()
@@ -122,6 +130,8 @@ def connector_server(token, *, stall_lookups=False):
         server.traces = []
         server.lookup_started, server.corrected, server.hold_second = Event(), Event(), Event()
         server.release_lookups = Event() if stall_lookups else None
+        server.release_submission = Event() if stall_submission else None
+        server.submission_started = Event()
         server.stalled_lookups = []
         server.images = {"first": square_png((220, 50, 20)), "second": square_png((20, 50, 220))}
         server.charges = {"first": "2.17", "second": "5.21"}
@@ -130,6 +140,8 @@ def connector_server(token, *, stall_lookups=False):
         try:
             yield server
         finally:
+            if server.release_submission is not None:
+                server.release_submission.set()
             if server.release_lookups is not None:
                 server.release_lookups.set()
             server.shutdown()
@@ -415,6 +427,63 @@ def verify_lookup_isolation(gateway, directory, settings, session, account, proj
         print(f"PASS healthy receipt recovered in {recovered_in:.2f}s while two aliases shared three stalled slots")
 
 
+def verify_worker_shutdown(gateway, directory, settings, session, account, project):
+    token = token_hex(32)
+    port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
+    with ExitStack() as stack:
+        connector = stack.enter_context(connector_server(token, stall_submission=True))
+        bindings = directory / "shutdown-connectors.json"
+        bindings.write_text(json.dumps({"version": 1, "bindings": [{
+            "name": "example", "revision": "shutdown-fixture", "origin": f"http://{HOST}:{connector.server_port}/",
+            "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE",
+        }]}))
+        settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(ROOT / "examples/connector/catalog.json"),
+                        TOKENCRAFT_CONNECTORS=str(bindings), TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=token)
+        settings.pop("TOKENCRAFT_LOCAL_CHAT_BINDINGS", None)
+        stack.enter_context(service("shutdown-api", [gateway], directory, settings, lambda: ready(port)))
+        worker_settings = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
+        worker = stack.enter_context(service("draining-worker", [gateway], directory, worker_settings, lambda: ready(worker_port)))
+        stack.callback(connector.release_submission.set)
+        principal, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201, method="POST",
+                            headers=session, body={"name": "Shutdown fixture", "scopes": ["requests:submit", "requests:read"]})
+        auth = {"Authorization": "Bearer " + principal["token"]}
+
+        def submit(label):
+            return call(port, "/v1/image", 202, method="POST", headers={**auth, "Idempotency-Key": token_hex(16)},
+                        body={"model": "example_image", "task": "text_to_image", "prompt": label,
+                              "count": 1, "aspect_ratio": "1:1"})[0]
+
+        first = submit("first")
+        assert connector.submission_started.wait(6), "Expected an in-flight provider submission"
+        worker.terminate()
+        deadline = monotonic() + 1
+        while monotonic() < deadline:
+            assert worker.poll() is None, "Worker exited before recording its in-flight provider receipt"
+            try:
+                state, _ = call(worker_port, "/ready", (200, 503), timeout=0.3)
+                if not state["ready"]:
+                    break
+            except OSError:
+                break
+            sleep(0.04)
+        else:
+            raise AssertionError("The draining worker remained ready")
+        second = submit("second")
+        sleep(0.4)
+        assert worker.poll() is None, "Worker exited while its provider call was still held"
+        with connector.lock:
+            assert connector.submissions == {first["id"]: 1}
+        connector.release_submission.set()
+        assert worker.wait(timeout=5) == 0
+
+        stack.enter_context(service("next-worker", [gateway], directory, worker_settings, lambda: ready(worker_port)))
+        for receipt, label in ((first, "first"), (second, "second")):
+            wait_for_status(port, receipt, auth, "succeeded", 12)
+            assert read_image(port, receipt, auth) == connector.images[label]
+        assert connector.submissions == {first["id"]: 1, second["id"]: 1}
+        print("PASS SIGTERM drained the held provider receipt and left new submissions for the next worker")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
@@ -423,7 +492,7 @@ def main():
     gateway = args.gateway.resolve(strict=True)
     admin = args.admin.resolve(strict=True)
     polling = partial(verify_recovery, webhooks=False, receipt_lookup=True)
-    for verify in (verify_recovery, polling, verify_lookup_isolation):
+    for verify in (verify_worker_shutdown, verify_recovery, polling, verify_lookup_isolation):
         with TemporaryDirectory(prefix="tokencraft-connector-recovery-") as directory:
             rehearse(gateway, admin, Path(directory), verification=verify)
 

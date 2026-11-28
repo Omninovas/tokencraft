@@ -12,6 +12,7 @@ use axum::{
 };
 use enums::MemberRole;
 use serde::Serialize;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 use utoipa::ToSchema;
 
 use super::{process::ProcessRole, projects::OrganizationQuery};
@@ -73,6 +74,24 @@ pub(super) struct Readiness {
     provider_tasks: AtomicUsize,
     artifact: Option<Observation>,
     artifact_backend: &'static str,
+    shutdown: Shutdown,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Shutdown {
+    stop: CancellationToken,
+    tasks: TaskTracker,
+}
+
+impl Shutdown {
+    pub(crate) fn begin(&self) {
+        self.stop.cancel();
+        self.tasks.close();
+    }
+
+    pub(crate) async fn wait(&self) {
+        self.tasks.wait().await;
+    }
 }
 
 impl Readiness {
@@ -86,6 +105,7 @@ impl Readiness {
             provider_tasks: AtomicUsize::new(0),
             artifact: (artifact_backend != "postgresql").then(Observation::new),
             artifact_backend,
+            shutdown: Shutdown::default(),
         }
     }
 
@@ -121,13 +141,33 @@ impl Readiness {
         self.database.status() == CheckStatus::Ready && self.schema.status() == CheckStatus::Ready
     }
 
-    pub(super) async fn work_tick(&self, timer: &mut tokio::time::Interval) {
-        loop {
-            timer.tick().await;
+    pub(super) fn shutdown(&self) -> Shutdown {
+        self.shutdown.clone()
+    }
+
+    pub(super) fn tasks(&self) -> TaskTracker {
+        self.shutdown.tasks.clone()
+    }
+
+    pub(super) fn accepts_work(&self) -> bool {
+        !self.shutdown.stop.is_cancelled() && self.database_schema_ready()
+    }
+
+    pub(super) async fn tick_until_shutdown(&self, timer: &mut tokio::time::Interval) -> bool {
+        tokio::select! {
+            biased;
+            _ = self.shutdown.stop.cancelled() => false,
+            _ = timer.tick() => true,
+        }
+    }
+
+    pub(super) async fn work_tick(&self, timer: &mut tokio::time::Interval) -> bool {
+        while self.tick_until_shutdown(timer).await {
             if self.database_schema_ready() {
-                return;
+                return true;
             }
         }
+        false
     }
 
     pub(super) fn observe_database(self: Arc<Self>, pool: db::PgPool) {
@@ -189,7 +229,8 @@ impl Readiness {
                     CheckStatus::Ready | CheckStatus::NotConfigured | CheckStatus::External
                 )
             })
-            && (!require_artifact_storage || artifact_storage == CheckStatus::Ready);
+            && (!require_artifact_storage || artifact_storage == CheckStatus::Ready)
+            && !self.shutdown.stop.is_cancelled();
         SetupChecks {
             ready,
             database,

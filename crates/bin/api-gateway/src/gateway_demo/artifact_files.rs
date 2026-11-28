@@ -124,8 +124,7 @@ impl FileStore {
         let mut listing = None;
         let mut timer = tokio::time::interval(SWEEP_INTERVAL);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            readiness.work_tick(&mut timer).await;
+        while readiness.work_tick(&mut timer).await {
             if let Err(error) = self.sweep(pool, &mut listing).await {
                 tracing::warn!(error_kind = %error.root_cause(), "artifact file cleanup deferred");
                 listing = None;

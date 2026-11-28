@@ -16,14 +16,13 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(60);
 const OVERLOAD_COOLDOWN_MS: i32 = 2_000;
 
 pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig>, readiness: Arc<Readiness>) {
-    tokio::spawn(async move {
+    readiness.tasks().spawn(async move {
         let mut tasks = tokio::task::JoinSet::new();
         let mut in_flight = HashMap::new();
         let groups = config.destinations_by_origin();
         let mut timer = tokio::time::interval(Duration::from_millis(250));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            timer.tick().await;
+        while readiness.tick_until_shutdown(&mut timer).await {
             while let Some(result) = tasks.try_join_next_with_id() {
                 let task_id = match result {
                     Ok((id, ())) => id,
@@ -35,7 +34,7 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                 in_flight.remove(&task_id);
             }
             for _ in 0..MAX_CLAIMS_PER_TICK {
-                if tasks.len() >= MAX_IN_FLIGHT || !readiness.database_schema_ready() {
+                if tasks.len() >= MAX_IN_FLIGHT || !readiness.accepts_work() {
                     break;
                 }
                 let excluded = saturated_destinations(&groups, &in_flight);
@@ -57,6 +56,11 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                         break;
                     }
                 }
+            }
+        }
+        while let Some(result) = tasks.join_next().await {
+            if result.is_err() {
+                tracing::warn!("webhook task stopped before writing its outcome");
             }
         }
     });

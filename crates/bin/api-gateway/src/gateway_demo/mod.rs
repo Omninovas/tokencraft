@@ -51,6 +51,7 @@ pub(crate) use providers::completion as connector_completion;
 mod quote;
 mod quote_seals;
 mod readiness;
+pub(crate) use readiness::Shutdown;
 mod capacity;
 mod request_capacity;
 mod submission_limits;
@@ -175,6 +176,10 @@ impl ScopedModels {
 }
 
 impl DemoConfig {
+    pub(crate) fn shutdown(&self) -> Shutdown {
+        self.readiness.shutdown()
+    }
+
     pub(crate) fn scoped_models(&self) -> ScopedModels {
         ScopedModels(Arc::clone(&self.catalog))
     }
@@ -453,19 +458,23 @@ pub(crate) fn spawn_background_tasks(pool: db::PgPool, config: &DemoConfig) {
     }
     exports::spawn_publication(pool.clone(), Arc::clone(&config.readiness));
     let readiness = Arc::clone(&config.readiness);
-    tokio::spawn(async move {
+    readiness.tasks().spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_millis(250));
         let mut maintenance = tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             let result = tokio::select! {
-                _ = readiness.work_tick(&mut timer) => {
+                tick = readiness.work_tick(&mut timer) => {
+                    if !tick { break; }
                     let result = advance(&pool).await;
                     readiness.queue_observed(result.is_ok());
                     result
                 },
-                _ = readiness.work_tick(&mut maintenance) => maintain(&pool).await,
+                tick = readiness.work_tick(&mut maintenance) => {
+                    if !tick { break; }
+                    maintain(&pool).await
+                },
             };
             if let Err(err) = result {
                 // The worker reclaims the same durable state on the next tick.

@@ -32,6 +32,8 @@ def terminate(*_):
             return
         time.sleep(0.3)
         (root / 'gateway-drained').write_text(str(not (root / 'connector-stopped').exists()))
+        if (root / 'failed-drain').exists():
+            sys.exit(1)
     elif name == 'tokencraft':
         (root / 'connector-stopped').touch()
     else:
@@ -119,6 +121,16 @@ class RenderLauncherTest(unittest.TestCase):
             _, error = launcher.communicate(timeout=26)
             self.assertEqual(launcher.returncode, 1, error)
             self.assertIn(b"api-gateway did not stop", error)
+            self.assertTrue((root / "connector-stopped").exists())
+
+    def test_gateway_drain_failure_fails_the_launcher(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "failed-drain").touch()
+            launcher = self.start(root)
+            launcher.terminate()
+            _, error = launcher.communicate(timeout=5)
+            self.assertEqual(launcher.returncode, 1, error)
             self.assertTrue((root / "connector-stopped").exists())
 
     def test_shutdown_interrupts_schema_initialization_before_starting_services(self):

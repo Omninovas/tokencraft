@@ -322,11 +322,10 @@ pub(super) fn spawn(pool: db::PgPool, storage: Arc<ArchiveStorage>, readiness: A
     });
     spawn_worker(pool.clone(), storage, Arc::clone(&readiness), Work::Restore);
     if let Some(days) = automatic_after_days {
-        tokio::spawn(async move {
+        readiness.tasks().spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(5));
             tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                readiness.work_tick(&mut tick).await;
+            while readiness.work_tick(&mut tick).await {
                 if let Err(error) = gateway_archive_schedule::queue(&pool, days, PARTITION_EVENTS).await {
                     tracing::warn!(sqlstate = ?error.as_database_error().and_then(|error| error.code()), "archive scheduling database operation failed");
                 }
@@ -336,11 +335,10 @@ pub(super) fn spawn(pool: db::PgPool, storage: Arc<ArchiveStorage>, readiness: A
 }
 
 fn spawn_worker(pool: db::PgPool, storage: Arc<ArchiveStorage>, readiness: Arc<Readiness>, kind: Work) {
-    tokio::spawn(async move {
+    readiness.tasks().spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            readiness.work_tick(&mut tick).await;
+        while readiness.work_tick(&mut tick).await {
             if let Err(error) = work(&pool, &storage, &kind).await {
                 tracing::warn!(sqlstate = ?error.as_database_error().and_then(|error| error.code()), "archive worker database operation failed");
                 tokio::time::sleep(Duration::from_secs(2)).await;

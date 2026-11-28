@@ -13,11 +13,10 @@ use super::{
 };
 
 pub(super) fn spawn(pool: db::PgPool, storage: Arc<ArchiveStorage>, age_days: i32, readiness: Arc<Readiness>) {
-    tokio::spawn(async move {
+    readiness.tasks().spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            readiness.work_tick(&mut tick).await;
+        while readiness.work_tick(&mut tick).await {
             if let Err(error) = work(&pool, &storage, age_days).await {
                 tracing::warn!(
                     sqlstate = ?error.as_database_error().and_then(|error| error.code()),

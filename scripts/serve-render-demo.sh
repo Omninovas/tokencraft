@@ -29,6 +29,7 @@ state=
 stop_child() {
     local pid=$1 name=$2 grace=$3
     local deadline=$((SECONDS + grace))
+    local status=0
     if [[ -z "$pid" ]] || ! kill -TERM "$pid" 2>/dev/null; then
         return 0
     fi
@@ -41,7 +42,11 @@ stop_child() {
         fi
         sleep 0.1
     done
-    wait "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || status=$?
+    if (( status == 143 )); then
+        return 0
+    fi
+    return "$status"
 }
 
 cleanup() {

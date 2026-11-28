@@ -42,8 +42,7 @@ pub(super) async fn run(
     timer.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut next_lane = Lane::Poll;
 
-    loop {
-        timer.tick().await;
+    while readiness.tick_until_shutdown(&mut timer).await {
         while let Some(result) = tasks.try_join_next_with_id() {
             let id = match result {
                 Ok((id, ())) => id,
@@ -61,7 +60,7 @@ pub(super) async fn run(
         }
 
         for _ in tasks.len()..MAX_PROVIDER_TASKS {
-            if !readiness.database_schema_ready() {
+            if !readiness.accepts_work() {
                 break;
             }
             let blocked = slots.blocked_destination();
@@ -74,7 +73,7 @@ pub(super) async fn run(
                 connectors: &connectors,
                 connector_recovery: &recovery,
             };
-            let work = claim_work(&pool, submit, &polling, &lookups, next_lane).await;
+            let work = claim_work(&pool, &readiness, submit, &polling, &lookups, next_lane).await;
             readiness.provider_observed(work.is_ok());
             match work {
                 Ok(Some(work)) => {
@@ -99,6 +98,12 @@ pub(super) async fn run(
                 }
             }
         }
+    }
+    while let Some(result) = tasks.join_next().await {
+        if result.is_err() {
+            tracing::warn!("provider task stopped before recording its result");
+        }
+        readiness.set_provider_tasks(tasks.len());
     }
 }
 
@@ -199,6 +204,7 @@ impl Lane {
 
 async fn claim_work(
     pool: &db::PgPool,
+    readiness: &Readiness,
     submit: SubmitBindings<'_>,
     poll_connectors: &[String],
     lookup_connectors: &[String],
@@ -206,6 +212,9 @@ async fn claim_work(
 ) -> sqlx::Result<Option<Work>> {
     let mut lane = preferred;
     for _ in 0..3 {
+        if !readiness.accepts_work() {
+            return Ok(None);
+        }
         let task = match lane {
             Lane::Poll if !poll_connectors.is_empty() => {
                 queued_runs::claim_queue_poll(pool, PollBindings { connectors: poll_connectors })

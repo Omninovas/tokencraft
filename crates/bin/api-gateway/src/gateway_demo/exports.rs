@@ -47,11 +47,10 @@ pub(super) const SCHEMA_VERSION: u8 = 1;
 pub(super) const MAX_EXPORTS_IN_FLIGHT: usize = 4;
 
 pub(super) fn spawn_publication(pool: db::PgPool, readiness: Arc<Readiness>) {
-    tokio::spawn(async move {
+    readiness.tasks().spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(500));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            readiness.work_tick(&mut tick).await;
+        while readiness.work_tick(&mut tick).await {
             if let Err(error) = gateway_exports::publish(&pool, None).await {
                 tracing::warn!(
                     sqlstate = ?error.as_database_error().and_then(|error| error.code()),
