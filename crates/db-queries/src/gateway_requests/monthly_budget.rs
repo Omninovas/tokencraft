@@ -78,33 +78,38 @@ async fn usage_in_month<'e>(
     limit: Option<i64>,
     month_start: Option<DateTime<Utc>>,
 ) -> sqlx::Result<MonthlyBudget> {
-    // Keep scope equality visible to generic plans on reused connections. The
-    // client and workflow-app branches are disjoint even when their references match.
+    // Keep UTC month bounds in the index conditions of generic prepared plans.
+    // Requests with a workflow budget use its original month instead of their creation date.
     macro_rules! select_usage {
         ($project:literal, $request_attribution:literal, $workflow_attribution:literal) => {
             sqlx::query_as!(
                 MonthlyBudget,
                 r#"WITH calendar AS (
              SELECT coalesce($5::timestamptz, date_trunc('month', now(), 'UTC')) AS start
-           ), period AS (
+           ), period AS NOT MATERIALIZED (
              SELECT start, ((start AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC' AS next_month
              FROM calendar
-           ), request_reservations AS (
-             SELECT GREATEST(r.budget_reserved_usd_nanos, r.estimated_usd_nanos) AS amount
-             FROM gateway_requests r CROSS JOIN period p
+           ), request_amounts AS NOT MATERIALIZED (
+             SELECT r.created_at, r.workflow_budget_month_start, r.client_ref, r.workflow_app_id,
+                    GREATEST(r.budget_reserved_usd_nanos, r.estimated_usd_nanos) AS amount
+             FROM gateway_requests r
              WHERE r.account_id = $1 AND "# + $project + r#"
                AND (r.canceled_at IS NULL OR r.dispatched_at IS NOT NULL)
-               AND ((r.workflow_budget_month_start IS NULL AND r.created_at >= p.start AND r.created_at < p.next_month)
-                    OR r.workflow_budget_month_start = p.start)
+           ), request_reservations AS (
+             SELECT r.amount FROM request_amounts r CROSS JOIN period p
+             WHERE r.workflow_budget_month_start IS NULL AND r.created_at >= p.start AND r.created_at < p.next_month
                AND "# + $request_attribution + r#"
              UNION ALL
-             SELECT GREATEST(r.budget_reserved_usd_nanos, r.estimated_usd_nanos) AS amount
-             FROM gateway_requests r CROSS JOIN period p
-             WHERE r.account_id = $1 AND "# + $project + r#"
-               AND (r.canceled_at IS NULL OR r.dispatched_at IS NOT NULL)
-               AND ((r.workflow_budget_month_start IS NULL AND r.created_at >= p.start AND r.created_at < p.next_month)
-                    OR r.workflow_budget_month_start = p.start)
-               AND r.workflow_app_id = $4 AND r.client_ref IS DISTINCT FROM $4
+             SELECT r.amount FROM request_amounts r CROSS JOIN period p
+             WHERE r.workflow_budget_month_start = p.start AND "# + $request_attribution + r#"
+             UNION ALL
+             SELECT r.amount FROM request_amounts r CROSS JOIN period p
+             WHERE r.workflow_budget_month_start IS NULL AND r.created_at >= p.start AND r.created_at < p.next_month
+               AND $4::text IS NOT NULL AND r.workflow_app_id = $4 AND r.client_ref IS DISTINCT FROM $4
+             UNION ALL
+             SELECT r.amount FROM request_amounts r CROSS JOIN period p
+             WHERE r.workflow_budget_month_start = p.start
+               AND $4::text IS NOT NULL AND r.workflow_app_id = $4 AND r.client_ref IS DISTINCT FROM $4
            ), amounts AS (
              SELECT COALESCE(SUM(r.amount), 0) AS total
              FROM request_reservations r
