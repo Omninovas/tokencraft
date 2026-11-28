@@ -1,7 +1,7 @@
 pub(super) mod ndjson;
 mod page;
 
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use axum::{
     Extension, Json,
@@ -27,6 +27,7 @@ use super::{
     archive_blobs::ArchiveStorage,
     archive_events,
     handlers::single_header,
+    readiness::Readiness,
     requests::valid_idempotency_key,
 };
 use crate::{
@@ -44,6 +45,23 @@ pub(crate) const EXPORT_CLIENT_HEADER: &str = "x-tokencraft-client-ref";
 pub(crate) const EXPORT_VERSION_HEADER: &str = "x-tokencraft-schema-version";
 pub(super) const SCHEMA_VERSION: u8 = 1;
 pub(super) const MAX_EXPORTS_IN_FLIGHT: usize = 4;
+
+pub(super) fn spawn_publication(pool: db::PgPool, readiness: Arc<Readiness>) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(500));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            readiness.work_tick(&mut tick).await;
+            if let Err(error) = gateway_exports::publish(&pool, None).await {
+                tracing::warn!(
+                    sqlstate = ?error.as_database_error().and_then(|error| error.code()),
+                    "gateway export publication failed"
+                );
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+    });
+}
 
 #[derive(Clone)]
 pub(super) struct Capacity(Arc<Semaphore>);

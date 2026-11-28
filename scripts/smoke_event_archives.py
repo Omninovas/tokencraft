@@ -269,6 +269,54 @@ def verify_later_cold_archive(port, project, auth, bucket, first, second, third)
     print("PASS failed and stalled lookahead return verified pages and retry from the same cursor")
 
 
+def verify_export_publication(port, session, account, directory, psql, pg_env, query):
+    projects = []
+    for label in ("busy", "snapshot", "background"):
+        project, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST", headers=session,
+                          body={"name": f"Publication {label} fixture"})
+        projects.append(project["id"])
+        query("INSERT INTO gateway_export_events (account_id, project_id, request_id, event_type, occurred_at, data) "
+              "VALUES (:'account', :'project', :'request', 'request.accepted', now(), '{}');",
+              account=account, project=project["id"], request=label)
+    busy, snapshot_project, background = projects
+
+    def read(project, after=None, limit=500):
+        params = {"account_id": account, "project_id": project, "limit": limit}
+        if after:
+            params["after"] = after
+        body, headers = call(port, "/v1/exports/events?" + urlencode(params), 200, headers=session)
+        return list(map(json.loads, body.splitlines())), headers
+
+    with subprocess.Popen([psql, "-XqwAt", "-v", "ON_ERROR_STOP=1", "-v", f"project={busy}"],
+                          cwd=directory, env=pg_env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        try:
+            holder.stdin.write("BEGIN;\nSELECT publish_gateway_export_events(1000, :'project');\n")
+            holder.stdin.flush()
+            assert holder.stdout.readline().strip() == "1"
+            query("INSERT INTO gateway_export_events (account_id, project_id, request_id, event_type, occurred_at, data) "
+                  "VALUES (:'account', :'project', 'later', 'request.accepted', now(), '{}');",
+                  account=account, project=busy)
+            snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=session,
+                               body={"account_id": account, "project_id": snapshot_project})
+            assert not snapshot["pending_at_creation"], "Another project blocked snapshot publication"
+            assert [row["request_id"] for row in read(snapshot_project)[0]] == ["snapshot"]
+            assert query("SELECT publish_gateway_export_events(1000, NULL);") == "1"
+            assert [row["request_id"] for row in read(background)[0]] == ["background"]
+            events, headers = read(busy)
+            assert events == [] and headers["X-TokenCraft-Publication-Pending"] == "true"
+        finally:
+            holder.stdin.close()
+            holder.wait(timeout=5)
+
+    assert query("SELECT publish_gateway_export_events(1000, :'project');", project=busy) == "2"
+    first, headers = read(busy, limit=1)
+    second, last = read(busy, after=headers["X-TokenCraft-Next-After"])
+    assert [row["request_id"] for row in first + second] == ["busy", "later"]
+    assert last["X-TokenCraft-Publication-Pending"] == "false"
+    assert query("SELECT watermark FROM gateway_export_heads WHERE project_id = :'project';", project=busy) == "2"
+    print("PASS snapshots and background publication advanced independent projects while a publisher held its transaction")
+
+
 def verify_snapshot_receipts(port, scope, reader, other_reader, cursor, advance_fixture_clock):
     path = "/v1/exports"
     headers = {**reader, "Idempotency-Key": token_hex(16)}
@@ -413,6 +461,7 @@ def verify(gateway, directory, settings, session, account, project):
             "ACCESS_KEY": "fixture-access", "SECRET_KEY": bucket.secret, "AUTO_RESTORE": "1",
         }.items()})
         stack.enter_context(service("archive-api", [gateway], directory, settings, lambda: ready(port)))
+        verify_export_publication(port, session, account, directory, psql, pg_env, advance_fixture_clock)
         worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
         workers = stack.enter_context(ExitStack())
         workers.enter_context(service("archive-worker", [gateway], directory, worker, lambda: ready(worker_port)))

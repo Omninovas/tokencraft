@@ -451,6 +451,7 @@ pub(crate) fn spawn_background_tasks(pool: db::PgPool, config: &DemoConfig) {
     if let Some(storage) = &config.archives {
         archives::spawn(pool.clone(), Arc::clone(storage), Arc::clone(&config.readiness));
     }
+    exports::spawn_publication(pool.clone(), Arc::clone(&config.readiness));
     let readiness = Arc::clone(&config.readiness);
     tokio::spawn(async move {
         let mut timer = tokio::time::interval(Duration::from_millis(250));
@@ -483,7 +484,6 @@ async fn maintain(pool: &db::PgPool) -> sqlx::Result<()> {
     db_queries::gateway_webhooks::cooldowns::purge_expired(pool).await?;
     db_queries::gateway_requests::artifacts::purge_expired(pool).await?;
     db_queries::gateway_requests::chat_streams::purge_expired(pool).await?;
-    db_queries::gateway_exports::publish(pool, None).await?;
     Ok(())
 }
 

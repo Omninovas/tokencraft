@@ -21,6 +21,7 @@ pub async fn queue(pool: &PgPool, age_days: i32, partition_size: i64) -> sqlx::R
             SELECT h.account_id, h.project_id, coalesce(latest.through_seq, 0) AS after_seq,
                    least(h.watermark, coalesce(latest.through_seq, 0) + $2) AS edge
             FROM gateway_export_heads h
+            JOIN gateway_projects p ON p.id = h.project_id AND p.account_id = h.account_id
             LEFT JOIN LATERAL (
                 SELECT a.through_seq, a.stored_at FROM gateway_archives a
                 WHERE a.account_id = h.account_id AND a.project_id = h.project_id AND a.automatic
@@ -33,7 +34,7 @@ pub async fn queue(pool: &PgPool, age_days: i32, partition_size: i64) -> sqlx::R
             WHERE (latest.through_seq IS NULL OR latest.stored_at IS NOT NULL)
                 AND next_event.occurred_at < cutoff.at
             ORDER BY next_event.occurred_at, h.project_id
-            LIMIT 1 FOR UPDATE OF h SKIP LOCKED
+            LIMIT 1 FOR NO KEY UPDATE OF p SKIP LOCKED
          )
          SELECT r.account_id, r.project_id, r.after_seq AS "after_seq!",
                 coalesce((

@@ -57,6 +57,8 @@ Gateways that support keyed creation return `creation_receipts: true` when listi
 
 For the feed, pass the `project_id` and optional `client_ref` and `after`. Validate `X-TokenCraft-Content-Sha256` against the exact NDJSON bytes and verify the effective project, client scope, and event schema version. Persist `X-TokenCraft-Next-After` together with the page data. Continue paging while `X-TokenCraft-Has-More` is true. Use the last cursor for this same feed and follow publication order, which can differ from an event's occurrence time. The OpenAPI specification documents the full response headers.
 
+Publication advances each project's cursor independently. If the feed reports `X-TokenCraft-Publication-Pending: true`, poll again from the last committed cursor to pick up events as they become visible.
+
 ## Reconcile costs
 
 The reporting SQL installs indexes for scoped request lifecycle and cost lookups. Run it as the destination table owner. On an existing destination, PostgreSQL holds a write lock on the events table while it builds the indexes, so use a quiet sync window for a large table. Rerun the reporting SQL to add the lifecycle view to an existing importer database.
