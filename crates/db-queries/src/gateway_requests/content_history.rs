@@ -90,7 +90,7 @@ pub async fn claim_archive(
            JOIN gateway_requests r ON r.id = c.request_id
            JOIN gateway_provider_runs p ON p.request_id = r.id
            WHERE c.target = $1 AND c.input IS NOT NULL AND c.digest IS NULL
-             AND r.content_removed_at IS NULL
+             AND c.purged_at IS NULL AND r.content_removed_at IS NULL
              AND c.archive_at <= statement_timestamp() AND c.expires_at > statement_timestamp()
              AND (c.retry_at IS NULL OR c.retry_at <= statement_timestamp())
            ORDER BY c.archive_at, c.request_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"#,
