@@ -158,6 +158,8 @@ pub async fn finish(pool: &PgPool, claim: &Claim, result: DeliveryResult) -> sql
     let error = (outcome != "delivered").then_some(outcome);
     let retry_delay = delay.filter(|_| claim.tries_in_cycle < MAX_ATTEMPTS);
     let mut tx = pool.begin().await?;
+    // Expiry allows another claim. The attempt number fences this result only
+    // once a replacement claims the delivery or the row becomes terminal.
     let result = sqlx::query!(
         "UPDATE gateway_webhook_deliveries
          SET state = CASE WHEN $3::text IS NULL THEN 'delivered'
@@ -166,7 +168,7 @@ pub async fn finish(pool: &PgPool, claim: &Claim, result: DeliveryResult) -> sql
                  least(deadline_at, clock_timestamp() + $4 * interval '1 millisecond') ELSE available_at END,
              finished_at = CASE WHEN $4 IS NULL THEN clock_timestamp() ELSE NULL END,
              last_error = $3
-         WHERE id = $1 AND attempt_count = $2 AND state = 'sending' AND available_at > clock_timestamp()",
+         WHERE id = $1 AND attempt_count = $2 AND state = 'sending'",
         claim.id, claim.attempt, error, retry_delay,
     )
     .execute(&mut *tx)

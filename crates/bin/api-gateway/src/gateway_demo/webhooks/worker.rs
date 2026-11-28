@@ -102,7 +102,7 @@ async fn deliver(pool: db::PgPool, config: Arc<WebhookConfig>, claim: Claim) {
             ),
             Ok(false) => tracing::debug!(
                 attempt = claim.attempt,
-                "webhook result ignored after lease expired"
+                "webhook result ignored after the claim was resolved or replaced"
             ),
             Err(error) => log_database_error(&error),
         }
