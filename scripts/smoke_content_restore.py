@@ -109,7 +109,8 @@ def verify(gateway, directory, settings, session, account, project):
         settings.pop("TOKENCRAFT_LOCAL_CHAT_BINDINGS", None)
         stack.enter_context(service("restore-api", [gateway], directory, settings, lambda: ready(port)))
         worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
-        stack.enter_context(service("restore-worker", [gateway], directory, worker, lambda: ready(worker_port)))
+        archive_worker = stack.enter_context(
+            service("restore-worker", [gateway], directory, worker, lambda: ready(worker_port)))
         db = urlsplit(settings["DATABASE_URL"])
         db_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
                       PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
@@ -253,6 +254,40 @@ def verify(gateway, directory, settings, session, account, project):
         file, _ = call(port, primary_history + "/artifacts/0", 200, headers=auth)
         assert file == connector.audio
         print("PASS the previous filesystem target archived and purged content while primary storage was stalled")
+
+        # Hold both storage reads while the metadata expires. Stop cleanup to verify that
+        # the read endpoints independently enforce expiry while ciphertext still exists.
+        archive_worker.terminate()
+        assert archive_worker.wait(timeout=8) == 0
+        object_prefix = f"/fixture-bucket/tokencraft-content/v1/{primary_id}"
+        bucket.release_get.clear()
+        with ThreadPoolExecutor(max_workers=2) as requests:
+            bucket.entered.clear()
+            bucket.hold_get = object_prefix + "-0.tcm"
+            artifact = requests.submit(call, port, primary_history + "/artifacts/0", 404, headers=auth)
+            try:
+                assert bucket.entered.wait(4), "the artifact request did not reach storage"
+                bucket.entered.clear()
+                bucket.hold_get = object_prefix + ".tch"
+                manifest = requests.submit(call, port, primary_history + "/retrieve", 404, method="POST", headers=auth)
+                assert bucket.entered.wait(4), "the manifest request did not reach storage"
+                query(primary_id, """
+                    UPDATE gateway_content_history
+                    SET archive_at = least(archive_at, now() - interval '2 seconds'),
+                        expires_at = now() - interval '1 second'
+                    WHERE request_id = :'request';
+                """)
+                expired, _ = call(port, primary_history, 200, headers=auth)
+                assert expired["phase"] == "expired" and {"input", "result"}.isdisjoint(expired)
+            finally:
+                bucket.release_get.set()
+            for pending in (artifact, manifest):
+                denied, headers = pending.result(timeout=5)
+                assert denied["error"]["code"] == "not_found"
+                assert "no-store" in headers["Cache-Control"]
+        with bucket.lock:
+            assert all(object_prefix + suffix in bucket.objects for suffix in (".tch", "-0.tcm"))
+        print("PASS in-flight archive reads refused expired content while both objects still existed")
 
 
 def main():

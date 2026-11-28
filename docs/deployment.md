@@ -140,6 +140,8 @@ Migrations 105 and 106 index the original recovery window for unacknowledged con
 
 Migrations 107 through 109 schedule cleanup only for terminal, unsuccessful chat streams with stored deltas. Migrations 107 and 108 take short locks on the provider-run and request tables respectively. Migration 109 pauses provider-run writes during backfill and indexing while allowing reads. Schema-106 workers can overlap throughout the rollout.
 
+Migrations 110 and 111 index content archive, expiry, and physical removal schedules. Migration 110 locks the content-history table to add the purge request timestamp. Migration 111 pauses writes to that table during backfill and indexing while allowing reads. Schema-109 workers can overlap during the rollout.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.

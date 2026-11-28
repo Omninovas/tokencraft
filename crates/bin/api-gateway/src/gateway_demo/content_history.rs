@@ -114,7 +114,7 @@ impl Store {
         runtime: &ProviderRuntime,
         target: &Target,
     ) -> sqlx::Result<()> {
-        let mut tx = pool.begin().await?;
+        let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
         if let Some(job) = records::claim_purge(&mut tx, target.id()).await? {
             let deleted = if let Ok(id) = request_id(&job.request_id) {
                 let mut names = vec![format!("{id}.tch")];

@@ -82,18 +82,36 @@ pub async fn claim_archive(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
 ) -> sqlx::Result<Option<DueArchive>> {
+    let request = sqlx::query_scalar!(
+        "SELECT c.request_id FROM gateway_content_history c
+         CROSS JOIN LATERAL (
+           SELECT r.id FROM gateway_requests r WHERE r.id = c.request_id AND r.content_removed_at IS NULL
+           LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+         ) locked
+         WHERE c.target = $1 AND c.archive_at IS NOT NULL AND c.input IS NOT NULL AND c.digest IS NULL
+           AND c.purged_at IS NULL AND c.purge_requested_at IS NULL
+           AND greatest(c.archive_at, c.retry_at) <= statement_timestamp() AND c.expires_at > statement_timestamp()
+         ORDER BY greatest(c.archive_at, c.retry_at), c.request_id LIMIT 1",
+        target,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(request) = request else { return Ok(None) };
+
+    // A prior worker may have sealed or deferred this job before we got the request lock.
+    // Read it by primary key before checking the current schedule.
     sqlx::query_as!(
         DueArchive,
         r#"SELECT c.request_id, c.input AS "input!", p.response_payload AS "output?",
                   (r.adapter = 'connector_queue') AS "media!"
-           FROM gateway_content_history c
+           FROM (SELECT * FROM gateway_content_history WHERE request_id = $1 LIMIT 1) c
            JOIN gateway_requests r ON r.id = c.request_id
-           JOIN gateway_provider_runs p ON p.request_id = r.id
-           WHERE c.target = $1 AND c.input IS NOT NULL AND c.digest IS NULL
-             AND c.purged_at IS NULL AND r.content_removed_at IS NULL
-             AND c.archive_at <= statement_timestamp() AND c.expires_at > statement_timestamp()
-             AND (c.retry_at IS NULL OR c.retry_at <= statement_timestamp())
-           ORDER BY c.archive_at, c.request_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"#,
+           JOIN gateway_provider_runs p ON p.request_id = c.request_id
+           WHERE c.target = $2 AND c.archive_at IS NOT NULL
+             AND c.input IS NOT NULL AND c.digest IS NULL AND c.purged_at IS NULL
+             AND c.purge_requested_at IS NULL AND r.content_removed_at IS NULL
+             AND greatest(c.archive_at, c.retry_at) <= statement_timestamp() AND c.expires_at > statement_timestamp()"#,
+        request,
         target,
     )
     .fetch_optional(&mut **tx)
@@ -130,9 +148,12 @@ pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     let ids = sqlx::query_scalar!(
         "SELECT c.request_id FROM gateway_content_history c
-         JOIN gateway_requests r ON r.id = c.request_id
-         WHERE c.purged_at IS NULL AND c.expires_at <= statement_timestamp() AND r.content_removed_at IS NULL
-         ORDER BY c.expires_at, c.request_id LIMIT 64 FOR UPDATE OF r SKIP LOCKED",
+         CROSS JOIN LATERAL (
+           SELECT r.id FROM gateway_requests r WHERE r.id = c.request_id AND r.content_removed_at IS NULL
+           LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+         ) locked
+         WHERE c.purged_at IS NULL AND c.purge_requested_at IS NULL AND c.expires_at <= statement_timestamp()
+         ORDER BY c.expires_at, c.request_id LIMIT 64",
     ).fetch_all(&mut *tx).await?;
     if !ids.is_empty() {
         remove_locked_content(&mut tx, &ids).await?;
@@ -149,20 +170,40 @@ pub async fn claim_purge(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
 ) -> sqlx::Result<Option<DuePurge>> {
+    let request = sqlx::query_scalar!(
+        "SELECT c.request_id FROM gateway_content_history c
+         CROSS JOIN LATERAL (
+           SELECT r.id FROM gateway_requests r WHERE r.id = c.request_id AND r.content_removed_at IS NOT NULL
+           LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+         ) locked
+         WHERE c.target = $1 AND c.purged_at IS NULL AND c.input IS NULL AND c.purge_requested_at IS NOT NULL
+           AND greatest(c.purge_requested_at, c.retry_at) <= statement_timestamp()
+         ORDER BY greatest(c.purge_requested_at, c.retry_at), c.request_id LIMIT 1",
+        target,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(request) = request else { return Ok(None) };
+
     sqlx::query_as!(
         DuePurge,
-        r#"SELECT c.request_id, (r.adapter = 'connector_queue') AS "media!" FROM gateway_content_history c
-         JOIN gateway_requests r ON r.id = c.request_id
-         WHERE c.target = $1 AND c.purged_at IS NULL AND c.input IS NULL AND r.content_removed_at IS NOT NULL
-           AND (c.retry_at IS NULL OR c.retry_at <= statement_timestamp())
-         ORDER BY c.request_id LIMIT 1 FOR UPDATE OF r SKIP LOCKED"#,
+        r#"SELECT c.request_id, (r.adapter = 'connector_queue') AS "media!"
+           FROM (SELECT * FROM gateway_content_history WHERE request_id = $1 LIMIT 1) c
+           JOIN gateway_requests r ON r.id = c.request_id
+           WHERE c.target = $2 AND c.purged_at IS NULL AND c.input IS NULL
+             AND c.purge_requested_at IS NOT NULL AND r.content_removed_at IS NOT NULL
+             AND greatest(c.purge_requested_at, c.retry_at) <= statement_timestamp()"#,
+        request,
         target,
-    ).fetch_optional(&mut **tx).await
+    )
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 pub async fn purged(tx: &mut Transaction<'_, Postgres>, id: &str) -> sqlx::Result<()> {
     sqlx::query!(
-        "UPDATE gateway_content_history SET digest = NULL, purged_at = statement_timestamp(), retry_at = NULL WHERE request_id = $1", id,
+        "UPDATE gateway_content_history SET digest = NULL, purged_at = statement_timestamp(), retry_at = NULL,
+             purge_requested_at = NULL WHERE request_id = $1", id,
     ).execute(&mut **tx).await?;
     Ok(())
 }
