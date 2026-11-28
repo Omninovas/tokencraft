@@ -1,4 +1,4 @@
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use super::cooldowns;
 
@@ -23,11 +23,16 @@ pub struct Claim {
 pub enum ClaimOutcome {
     Claimed(Claim),
     Closed,
+    Deferred(String),
     Idle,
 }
 
-pub async fn claim(pool: &PgPool, excluded_destinations: &[String]) -> sqlx::Result<ClaimOutcome> {
-    let mut tx = pool.begin().await?;
+pub async fn claim(
+    pool: &PgPool,
+    excluded_destinations: &[String],
+    deferred_receivers: &[String],
+) -> sqlx::Result<ClaimOutcome> {
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     // Use a stable cutoff so the due index can skip future retries. Holding the
     // subscription lock through commit orders new leases with revocation and rotation.
     let ready = sqlx::query!(
@@ -43,6 +48,7 @@ pub async fn claim(pool: &PgPool, excluded_destinations: &[String]) -> sqlx::Res
            JOIN gateway_webhook_subscriptions s ON s.id = coalesce(r.webhook_subscription_id, w.webhook_subscription_id)
          WHERE d.state IN ('pending', 'sending') AND d.available_at <= statement_timestamp()
            AND s.destination_id <> ALL($1::text[])
+           AND s.destination_url <> ALL($3::text[])
            AND (s.revoked_at IS NOT NULL OR d.deadline_at <= statement_timestamp()
                 OR d.attempt_count - d.attempt_baseline >= $2
                 OR NOT EXISTS (
@@ -52,7 +58,7 @@ pub async fn claim(pool: &PgPool, excluded_destinations: &[String]) -> sqlx::Res
                 ))
          ORDER BY d.available_at, d.id LIMIT 1
          FOR UPDATE OF d SKIP LOCKED FOR SHARE OF s SKIP LOCKED",
-        excluded_destinations, MAX_ATTEMPTS,
+        excluded_destinations, MAX_ATTEMPTS, deferred_receivers,
     )
     .fetch_optional(&mut *tx)
     .await?;
@@ -60,16 +66,6 @@ pub async fn claim(pool: &PgPool, excluded_destinations: &[String]) -> sqlx::Res
         tx.commit().await?;
         return Ok(ClaimOutcome::Idle);
     };
-
-    if ready.state == "sending" {
-        sqlx::query!(
-            "UPDATE gateway_webhook_attempts SET finished_at = clock_timestamp(), outcome = 'lease_expired'
-             WHERE delivery_id = $1 AND number = $2 AND finished_at IS NULL",
-            ready.id, ready.attempt_count,
-        )
-        .execute(&mut *tx)
-        .await?;
-    }
 
     let tries = ready.attempt_count - ready.attempt_baseline;
     let stop_reason = if ready.revoked_at.is_some() {
@@ -81,7 +77,7 @@ pub async fn claim(pool: &PgPool, excluded_destinations: &[String]) -> sqlx::Res
     } else {
         None
     };
-    if let Some(reason) = stop_reason {
+    let attempt = if let Some(reason) = stop_reason {
         sqlx::query!(
             "UPDATE gateway_webhook_deliveries SET state = 'dead', finished_at = clock_timestamp(), last_error = $2
              WHERE id = $1",
@@ -89,28 +85,28 @@ pub async fn claim(pool: &PgPool, excluded_destinations: &[String]) -> sqlx::Res
         )
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
-        return Ok(ClaimOutcome::Closed);
-    }
+        None
+    } else {
+        let Some(attempt) = lease(&mut tx, &ready.id, &ready.destination_url).await? else {
+            tx.commit().await?;
+            return Ok(ClaimOutcome::Deferred(ready.destination_url));
+        };
+        Some(attempt)
+    };
 
-    let attempt = ready.attempt_count + 1;
-    sqlx::query!(
-        "UPDATE gateway_webhook_deliveries SET state = 'sending', attempt_count = $2,
-           available_at = clock_timestamp() + interval '30 seconds'
-         WHERE id = $1",
-        ready.id,
-        attempt,
-    )
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query!(
-        "INSERT INTO gateway_webhook_attempts (delivery_id, number) VALUES ($1, $2)",
-        ready.id,
-        attempt,
-    )
-    .execute(&mut *tx)
-    .await?;
+    if ready.state == "sending" {
+        sqlx::query!(
+            "UPDATE gateway_webhook_attempts SET finished_at = clock_timestamp(), outcome = 'lease_expired'
+             WHERE delivery_id = $1 AND number = $2 AND finished_at IS NULL",
+            ready.id, ready.attempt_count,
+        )
+        .execute(&mut *tx)
+        .await?;
+    }
     tx.commit().await?;
+    let Some(attempt) = attempt else {
+        return Ok(ClaimOutcome::Closed);
+    };
 
     Ok(ClaimOutcome::Claimed(Claim {
         id: ready.id,
@@ -127,6 +123,33 @@ pub async fn claim(pool: &PgPool, excluded_destinations: &[String]) -> sqlx::Res
         attempt,
         tries_in_cycle: tries + 1,
     }))
+}
+
+async fn lease(
+    tx: &mut Transaction<'_, Postgres>,
+    delivery: &str,
+    destination_url: &str,
+) -> sqlx::Result<Option<i32>> {
+    if !cooldowns::try_lock_for_claim(tx, destination_url).await? {
+        return Ok(None);
+    }
+    // Read the cooldown with a fresh snapshot under the same lock as its writer.
+    sqlx::query_scalar!(
+        "WITH leased AS (
+           UPDATE gateway_webhook_deliveries SET state = 'sending', attempt_count = attempt_count + 1,
+             available_at = clock_timestamp() + interval '30 seconds'
+           WHERE id = $1 AND NOT EXISTS (
+             SELECT 1 FROM gateway_webhook_cooldowns
+             WHERE receiver_digest = sha256(convert_to($2, 'UTF8')) AND available_after > statement_timestamp()
+           )
+           RETURNING id, attempt_count
+         )
+         INSERT INTO gateway_webhook_attempts (delivery_id, number) SELECT id, attempt_count FROM leased
+         RETURNING number",
+        delivery, destination_url,
+    )
+    .fetch_optional(&mut **tx)
+    .await
 }
 
 pub enum DeliveryResult {
@@ -157,7 +180,7 @@ pub async fn finish(pool: &PgPool, claim: &Claim, result: DeliveryResult) -> sql
     };
     let error = (outcome != "delivered").then_some(outcome);
     let retry_delay = delay.filter(|_| claim.tries_in_cycle < MAX_ATTEMPTS);
-    let mut tx = pool.begin().await?;
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     // Expiry allows another claim. The attempt number fences this result only
     // once a replacement claims the delivery or the row becomes terminal.
     let result = sqlx::query!(

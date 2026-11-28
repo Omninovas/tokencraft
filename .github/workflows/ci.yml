@@ -135,6 +135,7 @@ jobs:
           python3 -B scripts/smoke_webhook_backlog.py target/debug/api-gateway target/debug/admin-cli
           python3 -B scripts/smoke_webhook_backlog.py target/debug/api-gateway target/debug/admin-cli --case cooldown
           python3 -B scripts/smoke_webhook_backlog.py target/debug/api-gateway target/debug/admin-cli --case overload
+          python3 -B scripts/smoke_webhook_backlog.py target/debug/api-gateway target/debug/admin-cli --case cooldown-concurrent
           python3 -B scripts/smoke_webhook_recovery.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify webhook creation and signing key recovery
         run: python3 -B scripts/smoke_webhook_rotation.py target/debug/api-gateway target/debug/admin-cli

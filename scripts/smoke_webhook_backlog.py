@@ -11,6 +11,8 @@ import json
 from pathlib import Path
 from queue import Empty, Queue
 from secrets import token_hex
+from select import select
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from time import monotonic, time
@@ -265,12 +267,89 @@ def verify(gateway, directory, settings, session, account, project, case):
                 eventually(schedules_cleared, "completed deliveries with no pending schedules")
             print("PASS receiver delay survived worker replacement, held its alias, and preserved signed event replay")
 
+        if case == "cooldown-concurrent":
+            alias = subscription(session, account, project, "same_url")
+            original = enqueue(destinations["/a"])
+            slow.retry_after = "5"
+            path = f"/v1/projects/{project}/webhook-deliveries?account_id={account}"
+            db = urlsplit(settings["DATABASE_URL"])
+            sql_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port),
+                           PGUSER=db.username, PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
+            psql = [postgres_bin() / "psql", "-XAtqw", "-v", "ON_ERROR_STOP=1"]
+            peer_port = loopback_port()
+            peer = dict(worker, API_GATEWAY_PORT=str(peer_port))
+            with service("webhook-cooldown-writer", [gateway], directory, worker, lambda: ready(worker_port)):
+                signed = verify_event(slow.received.get(timeout=3), destinations["/a"][0], project, original)
+                with subprocess.Popen([*psql, "-v", f"receiver={slow.url('/a')}"], env=sql_env,
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as blocker:
+                    try:
+                        # The uncommitted row stalls the real worker's cooldown upsert without being visible to readers.
+                        blocker.stdin.write("BEGIN;\n"
+                                            "INSERT INTO gateway_webhook_cooldowns (receiver_digest, available_after) "
+                                            "VALUES (sha256(convert_to(:'receiver', 'UTF8')), clock_timestamp());\n"
+                                            "SELECT pg_backend_pid();\n")
+                        blocker.stdin.flush()
+                        assert select([blocker.stdout], [], [], 3)[0], "the fixture did not insert its row"
+                        blocker_pid = int(blocker.stdout.readline())
+                        slow.release.set()
+
+                        def cooldown_blocked():
+                            query = ("SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                                     f"WHERE {blocker_pid} = ANY (pg_blocking_pids(pid)) "
+                                     "AND query LIKE 'INSERT INTO gateway_webhook_cooldowns%')")
+                            return command(*psql, "-c", query, cwd=directory, env=sql_env) == "t"
+
+                        eventually(cooldown_blocked, "the live cooldown write blocking on the fixture", timeout=3)
+                        slow.slow = False
+                        queued = {enqueue(destinations["/a"]): destinations["/a"][0], enqueue(alias): alias[0]}
+                        independent = enqueue(destinations["/b"])
+                        healthy_request = enqueue(healthy)
+                        with service("webhook-concurrent-peer", [gateway], directory, peer, lambda: ready(peer_port)):
+                            sample = slow.received.get(timeout=3)
+                            assert sample[0] == "/b", "a worker leased an event during the receiver cooldown write"
+                            verify_event(sample, destinations["/b"][0], project, independent)
+                            verify_event(fast.received.get(timeout=3), healthy[0], healthy_project, healthy_request)
+                            rows, _ = call(api, path, 200, headers=session)
+                            pending = {row["request_id"]: row["attempt_count"] for row in rows["items"]
+                                       if row["request_id"] in queued}
+                            assert pending == dict.fromkeys(queued, 0)
+                            blocker.stdin.write("ROLLBACK;\n\\q\n")
+                            blocker.stdin.flush()
+                            assert blocker.wait(timeout=3) == 0
+
+                            def shared_delay():
+                                rows, _ = call(api, path, 200, headers=session)
+                                waits = [row["receiver_available_after"] for row in rows["items"]
+                                         if row["request_id"] in (original, *queued)]
+                                return len(waits) == 3 and None not in waits and len(set(waits)) == 1
+
+                            eventually(shared_delay, "the committed delay on all receiver aliases", timeout=3)
+                            try:
+                                slow.received.get(timeout=0.5)
+                            except Empty:
+                                pass
+                            else:
+                                raise AssertionError("a receiver alias received work during the committed cooldown")
+                            remaining = {original: destinations["/a"][0], **queued}
+                            for _ in range(len(remaining)):
+                                sample = slow.received.get(timeout=7)
+                                assert sample[0] == "/a"
+                                request = json.loads(sample[2])["data"]["request_id"]
+                                event = verify_event(sample, remaining.pop(request), project, request)
+                                if request == original:
+                                    assert event == signed
+                    finally:
+                        if blocker.poll() is None:
+                            blocker.terminate()
+            print("PASS a concurrent cooldown write deferred both aliases while unrelated receivers stayed available")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
     parser.add_argument("admin", type=Path)
-    parser.add_argument("--case", choices=("both", "expired", "stall", "cooldown", "overload"), default="both")
+    parser.add_argument("--case", choices=("both", "expired", "stall", "cooldown", "overload", "cooldown-concurrent"),
+                        default="both")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-webhook-backlog-") as temporary:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary),

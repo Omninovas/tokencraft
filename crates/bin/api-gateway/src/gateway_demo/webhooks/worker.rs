@@ -33,12 +33,13 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                 };
                 in_flight.remove(&task_id);
             }
+            let mut deferred_receivers = Vec::new();
             for _ in 0..MAX_CLAIMS_PER_TICK {
                 if tasks.len() >= MAX_IN_FLIGHT || !readiness.accepts_work() {
                     break;
                 }
                 let excluded = saturated_destinations(&groups, &in_flight);
-                match gateway_webhooks::claim(&pool, excluded).await {
+                match gateway_webhooks::claim(&pool, excluded, &deferred_receivers).await {
                     Ok(ClaimOutcome::Claimed(claim)) => {
                         let origin = config
                             .matches_destination(&claim.destination_id, &claim.destination_url)
@@ -49,6 +50,7 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                         }
                     }
                     Ok(ClaimOutcome::Closed) => continue,
+                    Ok(ClaimOutcome::Deferred(receiver)) => deferred_receivers.push(receiver),
                     Ok(ClaimOutcome::Idle) => break,
                     Err(error) => {
                         log_database_error(&error);
