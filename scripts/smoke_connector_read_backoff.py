@@ -90,7 +90,13 @@ def verify(gateway, directory, settings, session, account, project):
         "name": "example", "revision": "read-backoff", "origin": f"http://{HOST}:{connector.server_port}/",
         "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE", "completion_webhooks": True,
     }]}))
-    settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(ROOT / "examples/connector/catalog.json"),
+    catalog = directory / "read-backoff-catalog.json"
+    catalog_data = json.loads((ROOT / "examples/connector/catalog.json").read_text())
+    offer = catalog_data["offers"][0]
+    catalog_data["offers"].append({**offer, "id": "free_fixture_image", "model": "free_fixture_image",
+                                   "pricing": {**offer["pricing"], "usd_nanos_per_image": 0}})
+    catalog.write_text(json.dumps(catalog_data), encoding="utf-8")
+    settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(catalog),
                     TOKENCRAFT_CONNECTORS=str(bindings), TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=connector.token)
     settings.pop("TOKENCRAFT_LOCAL_CHAT_BINDINGS", None)
     worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
@@ -107,13 +113,14 @@ def verify(gateway, directory, settings, session, account, project):
         stack.enter_context(serve(connector))
         stack.enter_context(service("read-backoff-api", [gateway], directory, settings, lambda: ready(api)))
         key, _ = call(api, f"/v1/projects/{project}/service-principals?account_id={account}", 201, method="POST",
-                      headers=session, body={"name": "Read backoff", "scopes": ["requests:submit", "requests:read"]})
+                      headers=session, body={"name": "Read backoff",
+                                             "scopes": ["requests:submit", "requests:read", "requests:cancel"]})
         auth = {"Authorization": "Bearer " + key["token"]}
 
-        def submit(prompt):
+        def submit(prompt, model="example_image"):
             receipt, _ = call(api, "/v1/image", 202, method="POST",
                               headers={**auth, "Idempotency-Key": token_hex(16)},
-                              body={"model": "example_image", "task": "text_to_image", "prompt": prompt,
+                              body={"model": model, "task": "text_to_image", "prompt": prompt,
                                     "count": 1, "aspect_ratio": "1:1"})
             return receipt
 
@@ -168,6 +175,22 @@ def verify(gateway, directory, settings, session, account, project):
                 assert len(connector.reads[targets[operation]["id"], operation]) == 2
             late_charge = targets["late-charge"]["id"]
             assert len(connector.reads[late_charge, "status"]) == 3 and len(connector.reads[late_charge, "artifact"]) == 2
+            free = submit("status", model="free_fixture_image")
+            request = free["id"]
+            eventually(lambda: command(*psql, "-v", f"request={request}", "-f", sql, cwd=directory,
+                                       env=pg_env) == "t", "the free accepted job's poll delay", timeout=4)
+            canceled, _ = call(api, free["status_url"] + "/cancel", 200, method="POST", headers=auth, body={})
+            assert canceled["status"] == "canceled"
+            retained = directory / "canceled-provider-schedule.sql"
+            retained.write_text("""
+                SELECT upstream_handle = :'request' AND accepted_at IS NOT NULL
+                    AND num_nonnulls(request_payload, lease_until, poll_after, poll_deadline, poll_retry_after) = 0
+                FROM gateway_provider_runs WHERE request_id = :'request';
+            """, encoding="utf-8")
+            assert command(*psql, "-v", f"request={request}", "-f", retained, cwd=directory, env=pg_env) == "t", (
+                "Canceling an accepted free request left its provider schedule active")
+            assert len(connector.reads[request, "status"]) == 1
+        print("PASS cancellation cleared the accepted free job's schedule and retained its provider handle")
         print("PASS status, artifact, and receipt reads honored Retry-After across callback and worker restart")
 
 

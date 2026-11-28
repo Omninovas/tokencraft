@@ -152,44 +152,63 @@ pub(super) async fn finish_provider_run_in(
 }
 
 pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    let expired = sqlx::query_file_scalar!("src/gateway_requests/select_provider_expiries.sql")
+        .fetch_all(&mut *tx)
+        .await?;
+    if expired.is_empty() {
+        return tx.commit().await;
+    }
+
+    // Recheck deadlines after taking the request locks. A worker may have
+    // renewed a lease or acknowledged a job during the indexed scan.
     sqlx::query!(
-        "WITH expired AS (
-           SELECT r.id, r.dispatched_at IS NULL AS queued, p.accepted_at IS NOT NULL AS acknowledged
+        "WITH current AS MATERIALIZED (
+           SELECT r.id, r.dispatched_at IS NULL AS queued, p.accepted_at IS NOT NULL AS acknowledged,
+                  r.canceled_at IS NOT NULL AS canceled
            FROM gateway_provider_runs p JOIN gateway_requests r ON r.id = p.request_id
-           WHERE num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
-             AND (r.uncertain_at IS NULL OR (p.recheck_requested_at IS NOT NULL AND p.poll_deadline IS NOT NULL))
-             AND ((p.lease_until <= clock_timestamp() AND p.accepted_at IS NULL)
-                OR p.poll_deadline <= clock_timestamp()
-                OR (r.dispatched_at IS NULL AND p.request_payload IS NOT NULL
-                    AND LEAST(r.created_at, r.dispatch_after) <= clock_timestamp() - interval '15 minutes'))
-           ORDER BY coalesce(p.poll_deadline, p.lease_until, r.dispatch_after)
-           LIMIT 32 FOR UPDATE OF r SKIP LOCKED
+           WHERE r.id = ANY($1::text[]) AND (
+             r.canceled_at IS NOT NULL OR (
+               num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
+               AND (r.uncertain_at IS NULL OR (p.recheck_requested_at IS NOT NULL AND p.poll_deadline IS NOT NULL))
+               AND (least(p.poll_deadline, CASE WHEN p.accepted_at IS NULL THEN p.lease_until END)
+                        <= statement_timestamp()
+                    OR (r.dispatched_at IS NULL AND p.request_payload IS NOT NULL
+                        AND least(r.created_at, r.dispatch_after) <= statement_timestamp() - interval '15 minutes'))
+             )
+           )
          ), closed AS (
            UPDATE gateway_requests r SET
-               failed_at = CASE WHEN expired.queued THEN clock_timestamp() END,
-               uncertain_at = CASE WHEN NOT expired.queued THEN coalesce(r.uncertain_at, clock_timestamp()) END
-           FROM expired WHERE r.id = expired.id
-           RETURNING r.id, expired.queued, expired.acknowledged
+               failed_at = CASE WHEN current.queued THEN clock_timestamp() END,
+               uncertain_at = CASE WHEN NOT current.queued THEN coalesce(r.uncertain_at, clock_timestamp()) END
+           FROM current WHERE r.id = current.id AND NOT current.canceled
+           RETURNING r.id
          )
          UPDATE gateway_provider_runs p SET request_payload = NULL, lease_until = NULL,
              poll_after = NULL, poll_deadline = NULL, poll_retry_after = NULL,
-             error_code = CASE WHEN closed.queued THEN 'queued_payload_expired'
-               WHEN closed.acknowledged THEN 'provider_poll_deadline'
+             error_code = CASE WHEN current.canceled THEN p.error_code
+               WHEN current.queued THEN 'queued_payload_expired'
+               WHEN current.acknowledged THEN 'provider_poll_deadline'
                WHEN p.stream_started_at IS NOT NULL THEN 'provider_stream_interrupted'
                ELSE 'submission_interrupted' END
-         FROM closed WHERE p.request_id = closed.id",
+         FROM current LEFT JOIN closed ON closed.id = current.id
+         WHERE p.request_id = current.id AND (current.canceled OR closed.id IS NOT NULL)",
+        &expired,
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    tx.commit().await
 }
 
-pub async fn clear_provider_input<'e, E: PgExecutor<'e>>(
+pub async fn clear_canceled_provider_work<'e, E: PgExecutor<'e>>(
     exec: E,
     request: &GatewayRequestId,
 ) -> sqlx::Result<()> {
     sqlx::query!(
-        "UPDATE gateway_provider_runs SET request_payload = NULL WHERE request_id = $1 AND request_payload IS NOT NULL",
+        "UPDATE gateway_provider_runs SET request_payload = NULL, lease_until = NULL,
+             poll_after = NULL, poll_deadline = NULL, poll_retry_after = NULL
+         WHERE request_id = $1
+           AND num_nonnulls(request_payload, lease_until, poll_after, poll_deadline, poll_retry_after) > 0",
         request.as_str(),
     )
     .execute(exec)

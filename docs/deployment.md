@@ -134,6 +134,8 @@ Migration 101 adds a durable connector read delay. Schema-100 processes can over
 
 Migration 102 indexes the first time a connector job can be polled, including active leases and retry delays. The Operations sampler uses the same schedule as the worker. The index build pauses writes to the provider-run table. Schema-101 workers can overlap after migration.
 
+Migrations 103 and 104 index active and queued provider expiry. Each index pauses writes to its own table while it builds. Schema-102 workers can overlap after migration. The updated worker clears remaining schedules for canceled jobs as their deadlines pass, and the updated API clears them when it cancels the request.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.
