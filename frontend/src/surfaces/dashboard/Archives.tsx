@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Button, Card } from "@/components/ui";
-import { ApiError } from "@/lib/api";
+import { ApiError, isDefiniteClientRejection } from "@/lib/api";
+import { NdjsonVerificationError, verifyNdjson } from "@/lib/artifacts";
+import { scheduleDeadline } from "@/lib/deadline";
 import { downloadBlob } from "@/lib/download";
 import { errorMessage, gatewayRequest, gatewayResponse, type ProjectScope } from "@/lib/gateway";
 
@@ -36,6 +38,9 @@ type Archive = {
 type Page = { archives: Archive[]; next_before: string | null };
 const active = new Set<Status>(["queued", "sealing", "restore_queued", "restoring"]);
 const canRestore = new Set<Status>(["stored", "restore_failed"]);
+const statusTimeoutMs = 10_000;
+const downloadTimeoutMs = 60_000;
+const retryPollMs = 15_000;
 const archiveErrors: Readonly<Record<string, string>> = {
   archive_retrieval_timed_out: "Check the retrieval in your storage console, then use Restore archive to check again.",
   archive_retrieval_rejected: "Object storage declined the retrieval. Check the bucket’s restore permissions.",
@@ -50,56 +55,116 @@ export function Archives({ scope, exportId }: { scope: ProjectScope; exportId?: 
   const [enabled, setEnabled] = useState<boolean>();
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState("");
+  const [reconciling, setReconciling] = useState(false);
+  const [listIssue, setListIssue] = useState("");
+  const [actionIssue, setActionIssue] = useState("");
   const action = useRef<AbortController | null>(null);
+  const listRequest = useRef<AbortController | null>(null);
+  const readAfter = useRef(0);
 
   useEffect(() => () => action.current?.abort(), []);
   useEffect(() => {
     const request = new AbortController();
+    listRequest.current = request;
     const params = new URLSearchParams(scope);
     if (before) params.set("before", before);
-    let timer: number | undefined;
+    const now = () => performance.now();
+    let cancelTimer: (() => void) | undefined;
+    function schedule(delay: number) {
+      cancelTimer?.();
+      cancelTimer = scheduleDeadline(now() + delay, () => void load(), now);
+    }
     async function load() {
+      if (request.signal.aborted) return;
+      const waiting = readAfter.current - now();
+      if (waiting > 0) {
+        schedule(waiting);
+        return;
+      }
+      const deadline = AbortSignal.timeout(statusTimeoutMs);
+      const signal = AbortSignal.any([request.signal, deadline]);
       try {
-        const next = await gatewayRequest<Page>(`/v1/archives?${params}`, { signal: request.signal });
+        const next = await gatewayRequest<Page>(`/v1/archives?${params}`, { signal, cache: "no-store" });
         if (request.signal.aborted) return;
+        signal.throwIfAborted();
         setPage(next);
         setEnabled(true);
+        setListIssue("");
+        setReconciling(false);
         if (next.archives.some((archive) => active.has(archive.state))) {
-          timer = window.setTimeout(() => void load(), 800);
+          schedule(800);
         } else {
           const now = Date.now();
           const changes = next.archives.flatMap((archive) => [archive.restored_until, archive.automatic_retry_at])
             .map((time) => time ? Date.parse(time) : 0).filter((time) => time > now);
           const untilChange = Math.min(...changes) - now + 250;
-          const untilRetrievalCheck = next.archives.some((archive) => archive.state === "retrieving") ? 15_000 : Infinity;
+          const untilRetrievalCheck = next.archives.some((archive) => archive.state === "retrieving") ? retryPollMs : Infinity;
           const delay = Math.min(untilChange, untilRetrievalCheck);
-          if (Number.isFinite(delay)) timer = window.setTimeout(() => void load(), Math.max(800, delay));
+          if (Number.isFinite(delay)) schedule(Math.max(800, delay));
         }
       } catch (error) {
         if (request.signal.aborted) return;
-        if (error instanceof ApiError && error.status === 404) setEnabled(false);
-        else { setEnabled(true); setIssue(errorMessage(error)); }
+        if (error instanceof ApiError && [401, 403, 404].includes(error.status)) {
+          action.current?.abort();
+          action.current = null;
+          setBusy(false);
+          setPage(undefined);
+          setReconciling(false);
+          setEnabled(error.status !== 404);
+          setListIssue(errorMessage(error));
+          return;
+        }
+        setEnabled(true);
+        setListIssue(deadline.aborted ? "Reading archive status timed out." : errorMessage(error));
+        if (isDefiniteClientRejection(error, signal) && error.status !== 429) return;
+        const retryAfter = error instanceof ApiError ? error.retryAfterMs ?? 0 : 0;
+        readAfter.current = now() + retryAfter;
+        schedule(Math.max(retryPollMs, retryAfter));
       }
     }
     void load();
-    return () => { request.abort(); window.clearTimeout(timer); };
+    return () => {
+      request.abort();
+      cancelTimer?.();
+      if (listRequest.current === request) listRequest.current = null;
+    };
   }, [scope, before, refresh]);
 
-  async function run(operation: (signal: AbortSignal) => Promise<void>) {
-    if (action.current) return;
+  function reload() {
+    listRequest.current?.abort();
+    setRefresh((value) => value + 1);
+  }
+
+  async function run(operation: (signal: AbortSignal) => Promise<void>, kind: "update" | "download" = "update") {
+    if (action.current || (kind === "update" && reconciling)) return;
     const request = new AbortController();
+    const deadline = AbortSignal.timeout(kind === "download" ? downloadTimeoutMs : statusTimeoutMs);
+    const signal = AbortSignal.any([request.signal, deadline]);
     action.current = request;
     setBusy(true);
-    setIssue("");
+    setActionIssue("");
     try {
-      await operation(request.signal);
-      if (!request.signal.aborted) setRefresh((value) => value + 1);
+      await operation(signal);
+      signal.throwIfAborted();
+      reload();
     } catch (error) {
-      if (!request.signal.aborted) setIssue(errorMessage(error));
+      if (request.signal.aborted) return;
+      if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+        setPage(undefined);
+        setActionIssue(errorMessage(error));
+        reload();
+      } else if (kind === "update" && !isDefiniteClientRejection(error, signal)) {
+        setActionIssue("The archive action could not be confirmed.");
+        setReconciling(true);
+        reload();
+      } else if (error instanceof NdjsonVerificationError) setActionIssue(error.message);
+      else if (deadline.aborted) setActionIssue("The archive download timed out. Try again.");
+      else setActionIssue(errorMessage(error));
     } finally {
-      action.current = null;
-      if (!request.signal.aborted) setBusy(false);
+      if (action.current === request) {
+        action.current = null;
+        setBusy(false);
+      }
     }
   }
 
@@ -109,7 +174,11 @@ export function Archives({ scope, exportId }: { scope: ProjectScope; exportId?: 
         method: "POST", headers: { "Content-Type": "application/json" }, signal,
         body: JSON.stringify({ ...scope, export_id: id, after }),
       });
-      if (!signal.aborted) setBefore(undefined);
+      signal.throwIfAborted();
+      if (before) {
+        setPage(undefined);
+        setBefore(undefined);
+      }
     });
   }
 
@@ -124,15 +193,27 @@ export function Archives({ scope, exportId }: { scope: ProjectScope; exportId?: 
     });
   }
 
-  function download(id: string) {
+  function download(archive: Archive) {
     void run(async (signal) => {
-      const response = await gatewayResponse(`/v1/archives/${encodeURIComponent(id)}/data?${new URLSearchParams(scope)}`, { signal });
-      const blob = await response.blob();
-      if (!signal.aborted) downloadBlob(blob, `tokencraft-${id}.ndjson`);
-    });
+      const response = await gatewayResponse(
+        `/v1/archives/${encodeURIComponent(archive.id)}/data?${new URLSearchParams(scope)}`,
+        { signal, cache: "no-store", redirect: "error" },
+      );
+      const { blob } = await verifyNdjson(response, signal, archive.content_sha256);
+      signal.throwIfAborted();
+      downloadBlob(blob, `tokencraft-${archive.id}.ndjson`);
+    }, "download");
   }
 
-  if (!enabled) return null;
+  function changePage(next?: string) {
+    listRequest.current?.abort();
+    setPage(undefined);
+    setListIssue("");
+    setBefore(next);
+  }
+
+  if (enabled === false) return null;
+  const changingArchive = busy || reconciling;
   return (
     <Card className="space-y-3 p-4 sm:p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -140,9 +221,13 @@ export function Archives({ scope, exportId }: { scope: ProjectScope; exportId?: 
           <h2 className="font-display text-xl font-semibold">Archives</h2>
           <p className="mt-1 text-sm text-muted">Seal export events for storage and restore a verified NDJSON download when needed.</p>
         </div>
-        {exportId && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => queue(exportId)}>Archive selected export</Button>}
+        {exportId && <Button type="button" size="sm" variant="outline" disabled={!page || changingArchive}
+          onClick={() => queue(exportId)}>Archive selected export</Button>}
       </div>
-      {issue && <p className="text-sm text-rose-600 dark:text-rose-300" role="alert">{issue}</p>}
+      {listIssue && <p className="text-sm text-rose-600 dark:text-rose-300" role="alert">{listIssue}</p>}
+      {actionIssue && <p className="text-sm text-rose-600 dark:text-rose-300" role="alert">{actionIssue}</p>}
+      {reconciling && <p role="status" className="text-sm text-muted">Checking the current archive status…</p>}
+      {!page && !listIssue && <p role="status" className="text-sm text-muted">Loading archives…</p>}
       {page?.archives.length === 0 && <p className="text-sm text-muted">Open an export to create its first archive.</p>}
       <ul className="divide-y divide-border">
         {page?.archives.map((archive) => {
@@ -168,11 +253,11 @@ export function Archives({ scope, exportId }: { scope: ProjectScope; exportId?: 
                   <p className="mt-1 text-xs text-muted" role="status">{needsRetrieval ? "Retrieval required" : statusLabels[state]}</p>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  {canRestore.has(state) && <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => restore(archive.id)}>Restore archive</Button>}
-                  {canRetrieve && <Button type="button" size="sm" disabled={busy} onClick={() => restore(archive.id, true)}>Request cold retrieval</Button>}
-                  {state === "available" && <Button type="button" size="sm" disabled={busy} onClick={() => download(archive.id)}>Download restored NDJSON</Button>}
+                  {canRestore.has(state) && <Button type="button" size="sm" variant="outline" disabled={changingArchive} onClick={() => restore(archive.id)}>Restore archive</Button>}
+                  {canRetrieve && <Button type="button" size="sm" disabled={changingArchive} onClick={() => restore(archive.id, true)}>Request cold retrieval</Button>}
+                  {state === "available" && <Button type="button" size="sm" disabled={busy} onClick={() => download(archive)}>Download restored NDJSON</Button>}
                   {archive.has_more && archive.last_event_id && archive.export_id === exportId &&
-                    <Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => queue(archive.export_id, archive.last_event_id ?? undefined)}>Archive next partition</Button>}
+                    <Button type="button" size="sm" variant="outline" disabled={changingArchive} onClick={() => queue(archive.export_id, archive.last_event_id ?? undefined)}>Archive next partition</Button>}
                 </div>
               </div>
               {notice && <p className="text-sm text-muted">{notice}</p>}
@@ -192,9 +277,12 @@ export function Archives({ scope, exportId }: { scope: ProjectScope; exportId?: 
         })}
       </ul>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" size="sm" variant="outline" onClick={() => { setIssue(""); setRefresh((value) => value + 1); }}>Refresh archives</Button>
-        {before && <Button type="button" size="sm" variant="outline" onClick={() => setBefore(undefined)}>Newest archives</Button>}
-        {page?.next_before && <Button type="button" size="sm" variant="outline" onClick={() => setBefore(page.next_before ?? undefined)}>Older archives</Button>}
+        <Button type="button" size="sm" variant="outline" onClick={() => {
+          setListIssue(""); setActionIssue(""); reload();
+        }}>Refresh archives</Button>
+        {before && <Button type="button" size="sm" variant="outline" onClick={() => changePage()}>Newest archives</Button>}
+        {page?.next_before && <Button type="button" size="sm" variant="outline"
+          onClick={() => changePage(page.next_before ?? undefined)}>Older archives</Button>}
       </div>
     </Card>
   );

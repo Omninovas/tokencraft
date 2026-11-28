@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
-import { readArtifact } from "../frontend/src/lib/artifacts.ts";
+import { NdjsonVerificationError, readArtifact, verifyNdjson } from "../frontend/src/lib/artifacts.ts";
 
 const path = "/v1/requests/req_fixture/content/artifacts/0?account_id=acct_fixture&project_id=proj_fixture";
 const fixtureUrl = "https://gateway.example" + path;
@@ -17,6 +17,33 @@ const contentHeaders = {
 };
 const busy = (hint, status = 503) => new Response("busy", {
   status, headers: hint === undefined ? {} : { "Retry-After": hint },
+});
+
+const eventBody = '{"event_type":"request.accepted"}\n';
+const eventDigest = (value) => createHash("sha256").update(value).digest("hex");
+const eventResponse = (body, checksum = eventDigest(body), mime = "application/x-ndjson") => new Response(body, {
+  headers: { "Content-Type": mime, "X-TokenCraft-Content-Sha256": checksum },
+});
+
+test("verifies archive and snapshot NDJSON, including an empty snapshot page", async () => {
+  const { signal } = new AbortController();
+  const restored = await verifyNdjson(eventResponse(eventBody), signal, eventDigest(eventBody));
+  assert.equal(await restored.blob.text(), eventBody);
+  assert.equal(restored.sha256, eventDigest(eventBody));
+  assert.equal(restored.blob.type, "application/x-ndjson");
+  const empty = await verifyNdjson(eventResponse(""), signal);
+  assert.equal(empty.blob.size, 0);
+  assert.equal(empty.sha256, eventDigest(""));
+});
+
+test("rejects bad event digests, contradictory archive manifests and oversized pages", async () => {
+  const { signal } = new AbortController();
+  await assert.rejects(verifyNdjson(eventResponse(eventBody, eventDigest("")), signal), NdjsonVerificationError);
+  await assert.rejects(verifyNdjson(eventResponse(eventBody), signal, eventDigest("")), NdjsonVerificationError);
+  await assert.rejects(verifyNdjson(eventResponse(eventBody), signal, null), NdjsonVerificationError);
+  await assert.rejects(verifyNdjson(eventResponse(eventBody, undefined, "text/html"), signal), NdjsonVerificationError);
+  const tooLarge = new Uint8Array(8 * 1024 * 1024 + 1);
+  await assert.rejects(verifyNdjson(eventResponse(tooLarge), signal), NdjsonVerificationError);
 });
 
 test("recovers a scoped transfer interrupted after a valid busy response", { timeout: 5_000 }, async (t) => {

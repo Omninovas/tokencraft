@@ -6,6 +6,8 @@ export type ArtifactRetryReason = "busy" | "interrupted";
 const maxAttempts = 3;
 const transferTimeoutMs = 60_000;
 const maxRetryDelayMs = 5_000;
+const sha256Header = "X-TokenCraft-Content-Sha256";
+const ndjsonType = "application/x-ndjson";
 
 class InterruptedTransfer extends Error {
   constructor(cause: unknown) {
@@ -110,7 +112,7 @@ async function verifyArtifact(
   const limit = (reference ? 8 : 32) * 1024 * 1024;
   const invalid = () => new Error("This output failed verification. Try downloading it again.");
   const mime = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
-  const sha256 = response.headers.get("X-TokenCraft-Content-Sha256");
+  const sha256 = response.headers.get(sha256Header);
   // Fetch exposes decoded bytes. The HTTP length can describe a compressed representation.
   const expected = reference?.byte_length;
   if (!response.body || !mime || (expectedType && mime !== expectedType)
@@ -121,9 +123,49 @@ async function verifyArtifact(
     throw invalid();
   }
 
-  const maximum = expected ?? limit;
+  const decoded = await readVerifiedBody(response.body, signal, sha256, expected ?? limit, invalid, expected);
+  if (!decoded.byteLength) throw invalid();
+  return new Blob([decoded], { type: Object.hasOwn(extensions, mime) ? mime : "application/octet-stream" });
+}
+
+export class NdjsonVerificationError extends Error {
+  constructor() {
+    super("The event data failed verification. Try again.");
+  }
+}
+
+export async function verifyNdjson(response: Response, signal: AbortSignal, expectedSha256?: string | null) {
+  const invalid = () => new NdjsonVerificationError();
+  const mime = response.headers.get("Content-Type")?.split(";", 1)[0].trim().toLowerCase();
+  const sha256 = response.headers.get(sha256Header);
+  if (response.status !== 200 || !response.body || mime !== ndjsonType
+      || !sha256 || !/^[0-9a-f]{64}$/.test(sha256)
+      || (expectedSha256 !== undefined && sha256 !== expectedSha256)) {
+    void response.body?.cancel().catch(() => {});
+    throw invalid();
+  }
+  try {
+    // The gateway's export page and archive partition limit is 8 MiB of decoded data.
+    const decoded = await readVerifiedBody(response.body, signal, sha256, 8 * 1024 * 1024, invalid);
+    return { blob: new Blob([decoded], { type: ndjsonType }), sha256 };
+  } catch (error) {
+    signal.throwIfAborted();
+    if (error instanceof InterruptedTransfer) throw invalid();
+    throw error;
+  }
+}
+
+async function readVerifiedBody(
+  body: ReadableStream<Uint8Array>,
+  signal: AbortSignal,
+  sha256: string,
+  maximum: number,
+  invalid: () => Error,
+  expected?: number,
+) {
+  signal.throwIfAborted();
   let bytes = new Uint8Array(expected ?? 0);
-  const reader = response.body.getReader();
+  const reader = body.getReader();
   let used = 0;
   try {
     for (;;) {
@@ -147,11 +189,11 @@ async function verifyArtifact(
   } finally {
     reader.releaseLock();
   }
-  if (!used || (expected !== undefined && expected !== used)) throw invalid();
+  if (expected !== undefined && expected !== used) throw invalid();
   signal.throwIfAborted();
   const decoded = bytes.subarray(0, used);
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", decoded));
   signal.throwIfAborted();
   if (Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("") !== sha256) throw invalid();
-  return new Blob([decoded], { type: Object.hasOwn(extensions, mime) ? mime : "application/octet-stream" });
+  return decoded;
 }

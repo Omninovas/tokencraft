@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Button, Card, Input } from "@/components/ui";
+import { NdjsonVerificationError, verifyNdjson } from "@/lib/artifacts";
 import { errorMessage, gatewayRequest, gatewayResponse, type ProjectScope } from "@/lib/gateway";
 import { downloadBlob } from "@/lib/download";
 import { ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
@@ -126,22 +127,28 @@ function ExportData({ scope, snapshot }: { scope: ProjectScope; snapshot: Export
 
   useEffect(() => {
     const request = new AbortController();
+    const deadline = AbortSignal.timeout(60_000);
+    const signal = AbortSignal.any([request.signal, deadline]);
     const params = new URLSearchParams(scope);
     if (after) params.set("after", after);
     async function open() {
       try {
-        const response = await gatewayResponse(`/v1/exports/${encodeURIComponent(snapshot.id)}/data?${params}`, { signal: request.signal });
-        const blob = await response.blob();
+        const response = await gatewayResponse(`/v1/exports/${encodeURIComponent(snapshot.id)}/data?${params}`,
+          { signal, cache: "no-store", redirect: "error" });
+        const { blob, sha256 } = await verifyNdjson(response, signal);
         const rows = (await blob.text()).split("\n").filter(Boolean).length;
-        if (request.signal.aborted) return;
+        signal.throwIfAborted();
         setResponse({
-          index, blob, rows,
-          sha256: response.headers.get("X-TokenCraft-Content-Sha256") ?? "",
+          index, blob, rows, sha256,
           nextAfter: response.headers.get("X-TokenCraft-Next-After"),
           hasMore: response.headers.get("X-TokenCraft-Has-More") === "true",
         });
       } catch (error) {
-        if (!request.signal.aborted) setIssue(errorMessage(error));
+        if (request.signal.aborted) return;
+        setResponse(undefined);
+        if (deadline.aborted) setIssue("Loading the export page timed out.");
+        else if (error instanceof NdjsonVerificationError) setIssue(error.message);
+        else setIssue(errorMessage(error));
       }
     }
     void open();

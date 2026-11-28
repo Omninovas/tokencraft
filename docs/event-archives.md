@@ -18,6 +18,8 @@ Run `bash examples/connector/smoke.sh` against a disposable dev state. It genera
 
 For scoped reads and restore, sessions supply `account_id` and `project_id` in the query. A project key needs `exports:read`. A client-bound key can access archives sealed for that client. Automatic project-wide partitions require project-wide access to the archive itself. Each seal holds up to 8 MiB of uncompressed NDJSON and ends at a complete event. If a manual seal receipt has `has_more: true`, queue the next seal from the same export with `after` set to that receipt’s `last_event_id`. Restoring a partition makes its events available for export without dispatching historical requests.
 
+The console checks the NDJSON response checksum and the restored archive's recorded checksum before saving a file. It verifies snapshot pages before displaying their event counts or offering a download.
+
 Each API replica reserves two slots for restored archive downloads and holds a slot while it is serving the response bytes. If both slots are busy, the download returns `503 export_capacity` with `Retry-After: 2`. Retry the same archive during its restore window. The live feed and snapshot pages use their own export slots.
 
 ## Configure a deployment
