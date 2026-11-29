@@ -30,6 +30,7 @@ pub enum ClaimOutcome {
 
 pub async fn claim(
     pool: &PgPool,
+    registry: &serde_json::Value,
     excluded_destinations: &[String],
     deferred_receivers: &[String],
 ) -> sqlx::Result<ClaimOutcome> {
@@ -42,6 +43,7 @@ pub async fn claim(
         MAX_ATTEMPTS,
         deferred_receivers,
         CLAIM_LOOKAHEAD,
+        registry,
     )
     .fetch_optional(&mut *tx)
     .await?;

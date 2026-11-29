@@ -13,11 +13,11 @@ WITH RECURSIVE due_head AS MATERIALIZED (
           AND s.destination_id <> ALL($1::text[]) AND s.destination_url <> ALL($3::text[])
           AND (s.revoked_at IS NOT NULL OR d.deadline_at <= statement_timestamp()
                OR d.attempt_count - d.attempt_baseline >= $2
-               OR NOT EXISTS (
+               OR (($5::jsonb ->> s.destination_id) = s.destination_url AND NOT EXISTS (
                     SELECT 1 FROM gateway_webhook_cooldowns c
                     WHERE c.receiver_digest = sha256(convert_to(s.destination_url, 'UTF8'))
                       AND c.available_after > statement_timestamp()
-               ))
+               )))
         LIMIT 1 FOR UPDATE OF d SKIP LOCKED FOR SHARE OF s SKIP LOCKED
     ) ready
     ORDER BY h.available_at, h.id LIMIT 1
@@ -41,28 +41,33 @@ WITH RECURSIVE due_head AS MATERIALIZED (
         ORDER BY d.subscription_id LIMIT 1
     ) next
 ), lanes AS MATERIALIZED (
-    SELECT s.id, s.revoked_at IS NULL AND EXISTS (
-        SELECT 1 FROM gateway_webhook_cooldowns c
-        WHERE c.receiver_digest = sha256(convert_to(s.destination_url, 'UTF8'))
-          AND c.available_after > statement_timestamp()
-    ) AS cooled
+    -- A worker with a different registry can close terminal deliveries, but
+    -- only a worker with the saved ID and URL can lease an attempt.
+    SELECT s.id, s.revoked_at IS NULL AND (
+        ($5::jsonb ->> s.destination_id) IS DISTINCT FROM s.destination_url
+        OR EXISTS (
+            SELECT 1 FROM gateway_webhook_cooldowns c
+            WHERE c.receiver_digest = sha256(convert_to(s.destination_url, 'UTF8'))
+              AND c.available_after > statement_timestamp()
+        )
+    ) AS close_only
     FROM active_subscriptions a JOIN gateway_webhook_subscriptions s ON s.id = a.subscription_id
     WHERE s.destination_id <> ALL($1::text[]) AND s.destination_url <> ALL($3::text[])
 ), ranked_lanes AS MATERIALIZED (
     -- Find each lane's first visible row without taking locks. Visit lanes in
     -- that order so a claim need not lock candidates in unrelated lanes.
-    SELECT l.id AS subscription_id, l.cooled, head.id, head.available_at
+    SELECT l.id AS subscription_id, l.close_only, head.id, head.available_at
     FROM lanes l
     CROSS JOIN LATERAL (
         (SELECT d.id, d.available_at
          FROM gateway_webhook_deliveries d
          WHERE d.state IN ('pending', 'sending') AND d.subscription_id = ANY(ARRAY[l.id])
-           AND d.available_at <= statement_timestamp() AND NOT l.cooled
+           AND d.available_at <= statement_timestamp() AND NOT l.close_only
          ORDER BY d.subscription_id, d.available_at, d.id LIMIT 1)
         UNION ALL
         (SELECT d.id, d.available_at
          FROM gateway_webhook_deliveries d
-         WHERE d.state IN ('pending', 'sending') AND d.subscription_id = l.id AND l.cooled
+         WHERE d.state IN ('pending', 'sending') AND d.subscription_id = l.id AND l.close_only
            AND public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline)
                <= statement_timestamp()
          ORDER BY public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline),
@@ -82,13 +87,13 @@ WITH RECURSIVE due_head AS MATERIALIZED (
         SELECT d.id
         FROM gateway_webhook_deliveries d
         WHERE d.state IN ('pending', 'sending') AND d.subscription_id = ANY(ARRAY[subscription.id])
-          AND d.available_at <= statement_timestamp() AND NOT l.cooled
+          AND d.available_at <= statement_timestamp() AND NOT l.close_only
         ORDER BY d.subscription_id, d.available_at, d.id LIMIT 1 FOR UPDATE OF d SKIP LOCKED
     ) due ON true
     LEFT JOIN LATERAL (
         SELECT d.id
         FROM gateway_webhook_deliveries d
-        WHERE d.state IN ('pending', 'sending') AND d.subscription_id = subscription.id AND l.cooled
+        WHERE d.state IN ('pending', 'sending') AND d.subscription_id = subscription.id AND l.close_only
           AND public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline)
               <= statement_timestamp()
         ORDER BY public.gateway_webhook_close_at(d.available_at, d.deadline_at, d.attempt_count - d.attempt_baseline),
@@ -119,10 +124,10 @@ CROSS JOIN LATERAL (
       AND s.destination_id <> ALL($1::text[]) AND s.destination_url <> ALL($3::text[])
       AND (s.revoked_at IS NOT NULL OR d.deadline_at <= statement_timestamp()
            OR d.attempt_count - d.attempt_baseline >= $2
-           OR NOT EXISTS (
+           OR (($5::jsonb ->> s.destination_id) = s.destination_url AND NOT EXISTS (
                 SELECT 1 FROM gateway_webhook_cooldowns c
                 WHERE c.receiver_digest = sha256(convert_to(s.destination_url, 'UTF8'))
                   AND c.available_after > statement_timestamp()
-           ))
+           )))
     LIMIT 1 FOR UPDATE OF d SKIP LOCKED FOR SHARE OF s SKIP LOCKED
 ) claim

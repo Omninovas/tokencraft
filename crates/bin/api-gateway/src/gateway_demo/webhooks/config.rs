@@ -93,6 +93,12 @@ impl WebhookConfig {
         self.destinations.keys().map(String::as_str)
     }
 
+    pub(super) fn destination_registry(&self) -> serde_json::Value {
+        serde_json::Value::Object(self.destinations.iter().map(|(id, url)| {
+            (id.clone(), serde_json::Value::from(url.as_str()))
+        }).collect())
+    }
+
     pub(super) fn destinations_by_origin(&self) -> HashMap<String, Vec<String>> {
         let mut groups = HashMap::<String, Vec<String>>::new();
         for (id, url) in &self.destinations {

@@ -20,6 +20,7 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
         let mut tasks = tokio::task::JoinSet::new();
         let mut in_flight = HashMap::new();
         let groups = config.destinations_by_origin();
+        let registry = config.destination_registry();
         let mut timer = tokio::time::interval(Duration::from_millis(250));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while readiness.tick_until_shutdown(&mut timer).await {
@@ -39,7 +40,7 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                     break;
                 }
                 let excluded = saturated_destinations(&groups, &in_flight);
-                match gateway_webhooks::claim(&pool, excluded, &deferred_receivers).await {
+                match gateway_webhooks::claim(&pool, &registry, excluded, &deferred_receivers).await {
                     Ok(ClaimOutcome::Claimed(claim)) => {
                         let origin = config
                             .matches_destination(&claim.destination_id, &claim.destination_url)

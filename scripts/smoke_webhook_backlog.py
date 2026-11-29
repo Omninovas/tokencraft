@@ -132,6 +132,55 @@ def verify(gateway, directory, settings, session, account, project, case):
             event = next(step for step in trace["evidence"]["steps"] if step["id"] == "webhook")
             return {field["label"]: field["value"] for field in event["attributes"]}
 
+        if case == "registry":
+            slow.slow = False
+            old_registry = directory / "older-webhook-routes.json"
+            old_registry.write_text(json.dumps({"destinations": {
+                "slow_a": slow.url("/outdated"), "same_url": slow.url("/a"), "fast": fast.url("/events"),
+            }}))
+            stale = dict(worker, TOKENCRAFT_DEMO_WEBHOOK_CONFIG=str(old_registry))
+            pending = {enqueue(destinations[path]): path for path in ("/a",) * 8 + ("/b",)}
+            expired = enqueue(destinations["/b"])
+            sql = directory / "expire-unmatched-webhook.sql"
+            sql.write_text("UPDATE gateway_webhook_deliveries SET deadline_at = now() - interval '1 second' "
+                           "WHERE request_id = :'request';")
+            command(*psql, "-v", f"request={expired}", "-f", sql, cwd=directory, env=sql_env)
+            healthy_request = enqueue(healthy)
+            path = f"/v1/projects/{project}/webhook-deliveries?account_id={account}"
+
+            def deliveries():
+                rows, _ = call(api, path, 200, headers=session)
+                return {row["request_id"]: row for row in rows["items"]}
+
+            with service("webhook-stale-registry", [gateway], directory, stale, lambda: ready(worker_port)):
+                verify_event(fast.received.get(timeout=5), healthy[0], healthy_project, healthy_request)
+                eventually(lambda: deliveries()[expired]["state"] == "dead", "unmatched event expiration", timeout=5)
+                rows = deliveries()
+                assert rows[expired]["last_error"] == "retry_window_expired" and rows[expired]["attempt_count"] == 0
+                assert all(rows[request]["state"] == "pending" and rows[request]["attempt_count"] == 0
+                           for request in pending), "The stale worker consumed an unmatched delivery"
+                assert slow.received.empty(), "An unmatched destination got a webhook"
+
+                peer_port = loopback_port()
+                peer = dict(worker, API_GATEWAY_PORT=str(peer_port))
+                with service("webhook-current-registry", [gateway], directory, peer, lambda: ready(peer_port)):
+                    received = set()
+                    for _ in pending:
+                        sample = slow.received.get(timeout=5)
+                        request = json.loads(sample[2])["data"]["request_id"]
+                        assert request not in received and sample[0] == pending[request]
+                        verify_event(sample, destinations[pending[request]][0], project, request)
+                        received.add(request)
+
+                    def settled():
+                        rows = deliveries()
+                        return all(rows[request]["state"] == "delivered" and rows[request]["attempt_count"] == 1
+                                   for request in pending)
+
+                    eventually(settled, "the current worker to settle all compatible deliveries", timeout=5)
+                    assert slow.received.empty()
+            print("PASS a stale registry preserved unmatched events and a matching worker delivered each signed event once")
+
         if case == "history":
             original = enqueue(destinations["/a"])
             sql = directory / "webhook-history.sql"
@@ -500,7 +549,7 @@ def main():
     parser.add_argument("admin", type=Path)
     parser.add_argument("--case", default="both",
                         choices=("both", "expired", "stall", "cooldown", "overload",
-                                 "cooldown-concurrent", "cooldown-backlog", "locked-head", "history"))
+                                 "cooldown-concurrent", "cooldown-backlog", "locked-head", "history", "registry"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-webhook-backlog-") as temporary:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary),
