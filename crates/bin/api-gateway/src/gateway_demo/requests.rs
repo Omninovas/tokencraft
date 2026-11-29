@@ -422,6 +422,14 @@ async fn submit_inner(
         actor_id: &access.actor_id,
         idempotency_digest: &idempotency_digest,
     };
+    if let QuoteSelection::ImageEdit { source, .. } = &request.selection {
+        // An exact replay matches the validated source digest in the committed intent.
+        // Decode a new source outside the transaction so admission locks stay short.
+        if let Some(accepted) = replay(pool, key, &intent).await? {
+            return Ok((accepted, true));
+        }
+        source.validate_png().await?;
+    }
     // Admission limits use fresh reads after acquiring their locks.
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
@@ -588,7 +596,7 @@ async fn submit_inner(
         return Err(ApiError::Conflict("the selected connector cannot use a workflow frame".into()));
     }
     let attachment = match &mut request.selection {
-        QuoteSelection::ImageEdit { source, .. } => source.png.take().map(|png| ("source-image", png)),
+        QuoteSelection::ImageEdit { source, .. } => source.png.take().map(|png| ("source-image", png.into())),
         _ => workflow.and_then(|(_, _, frame)| frame).map(|png| ("workflow-frame", png)),
     };
     let staged_image = attachment.map(|(purpose, png)| {

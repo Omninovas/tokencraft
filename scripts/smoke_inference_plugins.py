@@ -167,6 +167,14 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     call(port, f"{path}?account_id={account}&project_id={sibling['id']}", 409, method="POST", body=accepted,
          headers={**session, "Idempotency-Key": "studio-image-edit-test", "x-tokencraft-client-ref": "studio_a"})
 
+    malformed = b"synthetic non-image attachment"
+    malformed_intent = {**intent, "source_sha256": sha256(malformed).hexdigest()}
+    malformed_quote, _ = call(port, path, 200, method="POST",
+                              body={**malformed_intent, "dry_run": True}, headers=headers)
+    call(port, path, 400, method="POST", headers=submit_headers, body={
+        **malformed_intent, "quote_id": malformed_quote["id"], "source_image_base64": b64encode(malformed).decode(),
+    })
+
     receipt, headers = call(port, path, 202, method="POST", body=accepted, headers=submit_headers)
     replay, _ = call(port, path, 200, method="POST", body=accepted, headers=submit_headers)
     assert receipt == replay and receipt["status_url"] == headers["Location"]
@@ -190,6 +198,8 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
         SELECT NOT EXISTS (SELECT 1 FROM gateway_provider_workflow_frames WHERE request_id = '{request_id}')
     """, cwd=directory, env=pg_env)
     assert removed == "t", "The source attachment should be removed after provider acknowledgement"
+    replay, _ = call(port, path, 200, method="POST", body=accepted, headers=submit_headers)
+    assert replay == receipt
     status_url = receipt["status_url"]
     result, _ = call(port, status_url + "/result", 200, headers=shared)
     output, = result["result"]["images"]

@@ -17,7 +17,7 @@ use super::catalog::Provider;
 use super::catalog_refresh::CatalogStore;
 use super::data_handling::DataRequirements;
 use super::handlers::{idempotency_key, receipt, single_header};
-use super::image_edits::{self, ImageEditRequest};
+use super::image_edits;
 use super::providers::ProviderRuntime;
 use super::quote::{QuoteInput, Workload};
 use super::requests::{self, AdmissionInput, QuoteSelection};
@@ -262,20 +262,21 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
     if editing {
         access.for_client(single_header(&parts.headers, CLIENT_REF)?)?;
     }
+    let edit_slot = editing.then(image_edits::reserve_slot).transpose()?;
     let limit = if editing { image_edits::MAX_BODY_BYTES } else { 8192 };
     let invalid = || ApiError::BadRequest("invalid media request body or upload size".into());
     let body = tokio::time::timeout(std::time::Duration::from_secs(30), to_bytes(body, limit))
         .await.map_err(|_| invalid())?.map_err(|_| invalid())?;
-    let (mut admission, dry_run) = if editing {
-        serde_json::from_slice::<ImageEditRequest>(&body).map_err(|_| invalid())?
-            .into_admission(&parts.headers).await?
+    let (mut admission, dry_run, _edit_slot) = if let Some(slot) = edit_slot {
+        let (admission, dry_run, slot) = image_edits::parse(body, parts.headers.clone(), slot).await?;
+        (admission, dry_run, Some(slot))
     } else {
         let body: MediaRequest = serde_json::from_slice(&body).map_err(|_| invalid())?;
         let dry_run = body.dry_run;
         if dry_run && body.quote_id.is_some() {
             return Err(ApiError::BadRequest("omit quote_id when previewing a media request".into()));
         }
-        (body.into_admission(path, &parts.headers)?, dry_run)
+        (body.into_admission(path, &parts.headers)?, dry_run, None)
     };
     let pool = &gateway.app.pool;
     if dry_run {

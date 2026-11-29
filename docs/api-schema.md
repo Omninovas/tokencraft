@@ -86,7 +86,7 @@ Preview `POST /v1/image/edits` with this shape. Replace the example digest with 
 
 Submit to the same path with the quoted `input`, the same prompt and `source_sha256`, `quote_id` set to the preview's `id`, and `source_image_base64` containing standard base64 of the PNG. Omit `dry_run` and supply `Idempotency-Key`. The source limit is 2 MiB before base64 encoding. The quote binds the source digest and the account, project, and client scope. Send the same `X-TokenCraft-Client-Ref` on both calls when attributing a shared key to a client.
 
-TokenCraft encrypts the source with the admitted request and passes the bytes to the selected connector for execution. Poll the receipt's `status_url` with `requests:read`. A repeat submission with the same key and intent recovers the receipt. A changed source, client, or quote requires a fresh preview before a new admission.
+TokenCraft encrypts the source with the admitted request and passes the bytes to the selected connector for execution. Poll the receipt's `status_url` with `requests:read`. A repeat submission with the same key and intent verifies the source digest and recovers the receipt. If the gateway returns `503 image_processing_capacity`, retry the original request with the same key after the `Retry-After` interval. A changed source, client, or quote requires a fresh preview before a new admission.
 
 ## Maintain the reference
 

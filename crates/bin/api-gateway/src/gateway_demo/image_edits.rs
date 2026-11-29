@@ -1,6 +1,7 @@
 use axum::{body::Bytes, http::HeaderMap};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
+use tokio::sync::{Semaphore, SemaphorePermit};
 use utoipa::ToSchema;
 
 use super::{
@@ -19,7 +20,34 @@ use crate::{
 };
 
 pub(super) const PATH: &str = "/v1/image/edits";
-pub(super) const MAX_BODY_BYTES: usize = artifacts::MAX_BYTES.div_ceil(3) * 4 + 8192;
+// Leave room for JSON escaping of the prompt as well as the routing fields.
+pub(super) const MAX_BODY_BYTES: usize = artifacts::MAX_BYTES.div_ceil(3) * 4 + 32 * 1024;
+const MAX_IN_FLIGHT: usize = 8;
+static EDIT_SLOTS: Semaphore = Semaphore::const_new(MAX_IN_FLIGHT);
+pub(super) type EditSlot = SemaphorePermit<'static>;
+
+pub(super) fn reserve_slot() -> ApiResult<EditSlot> {
+    EDIT_SLOTS
+        .try_acquire()
+        .map_err(|_| ApiError::ImageCapacity)
+}
+
+pub(super) async fn parse(
+    body: Bytes,
+    headers: HeaderMap,
+    slot: EditSlot,
+) -> ApiResult<(AdmissionInput, bool, EditSlot)> {
+    // The blocking task owns the slot until it returns, even if the caller disconnects.
+    tokio::task::spawn_blocking(move || {
+        let request: ImageEditRequest = serde_json::from_slice(&body).map_err(|_| {
+            ApiError::BadRequest("invalid media request body or upload size".into())
+        })?;
+        let (admission, dry_run) = request.into_admission(&headers)?;
+        Ok((admission, dry_run, slot))
+    })
+    .await
+    .map_err(|error| ApiError::Internal(format!("image edit input worker failed: {error}")))?
+}
 
 #[derive(Serialize, ToSchema)]
 #[serde(untagged)]
@@ -72,7 +100,7 @@ pub(crate) struct ImageEditRequest {
 
 pub(super) struct Source {
     pub(super) sha256: String,
-    pub(super) png: Option<Vec<u8>>,
+    pub(super) png: Option<Bytes>,
 }
 
 impl Source {
@@ -83,13 +111,17 @@ impl Source {
         );
         quote.image_edit = true;
     }
+
+    pub(super) async fn validate_png(&self) -> ApiResult<()> {
+        let bytes = self.png.clone().ok_or_else(|| {
+            ApiError::BadRequest("image edit admission requires a source PNG".into())
+        })?;
+        image_input::process(bytes, Some(artifacts::PNG.into()), |_, _| Ok(())).await
+    }
 }
 
 impl ImageEditRequest {
-    pub(super) async fn into_admission(
-        mut self,
-        headers: &HeaderMap,
-    ) -> ApiResult<(AdmissionInput, bool)> {
+    fn into_admission(mut self, headers: &HeaderMap) -> ApiResult<(AdmissionInput, bool)> {
         if !matches!(self.input.workload, Workload::Image { count: 1..=4, .. }) {
             return Err(ApiError::BadRequest(
                 "image edits require an image workload with one to four outputs".into(),
@@ -132,7 +164,9 @@ impl ImageEditRequest {
                     "omit quote_id and image bytes in a preview".into(),
                 ))
             }
-            (false, Some(id), Some(encoded)) if super::quote_seals::is_sealed(id) => {
+            (false, Some(id), Some(encoded))
+                if super::quote_seals::is_sealed(id) && super::quote_seals::valid_id(id) =>
+            {
                 let bytes = STANDARD
                     .decode(encoded)
                     .ok()
@@ -145,10 +179,7 @@ impl ImageEditRequest {
                         "source_sha256 does not match the image bytes".into(),
                     ));
                 }
-                let bytes = Bytes::from(bytes);
-                image_input::process(bytes.clone(), Some(artifacts::PNG.into()), |_, _| Ok(()))
-                    .await?;
-                Some(bytes.into())
+                Some(Bytes::from(bytes))
             }
             (false, _, _) => {
                 return Err(ApiError::BadRequest(
@@ -181,5 +212,26 @@ impl ImageEditRequest {
             },
             self.dry_run,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_slots_limit_buffered_requests_and_return_on_drop() {
+        let mut slots = (0..MAX_IN_FLIGHT)
+            .map(|_| reserve_slot().unwrap())
+            .collect::<Vec<_>>();
+        let error = reserve_slot().unwrap_err();
+        let response = axum::response::IntoResponse::into_response(error);
+        assert_eq!(
+            response.status(),
+            axum::http::StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(response.headers()["retry-after"], "2");
+        slots.pop();
+        assert!(reserve_slot().is_ok());
     }
 }
