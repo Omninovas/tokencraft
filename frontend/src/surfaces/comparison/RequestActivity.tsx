@@ -59,7 +59,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
   const [runError, setRunError] = useState("");
   const [canceling, setCanceling] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
-  const lastStatus = useRef<{ id: string; status: Trace["status"] } | null>(null);
+  const lastHistoryObservation = useRef<{ target: string; state: string; refreshRequested: boolean } | undefined>(undefined);
   const submission = useModelSubmission(scope, (id, recovered) => {
     if (promptMode && !recovered) setPrompt("");
     openRequest(id);
@@ -71,15 +71,20 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
 
   useEffect(() => () => inFlight.current?.abort(), []);
 
-  const status = trace?.id === requestId ? trace.status : undefined;
+  const target = JSON.stringify([scope.account_id, scope.project_id, requestId]);
+  const observedState = trace?.id === requestId ? `${trace.status}/${trace.cost_state}` : undefined;
+  const listedRequest = history?.requests.find((row) => row.id === requestId);
+  const listedState = listedRequest && `${listedRequest.status}/${listedRequest.cost_state}`;
   useEffect(() => {
-    if (requestId && status) {
-      if (lastStatus.current?.id === requestId && requestIsActive(lastStatus.current.status) && !requestIsActive(status)) {
-        refreshHistory();
-      }
-      lastStatus.current = { id: requestId, status };
-    }
-  }, [requestId, status, refreshHistory]);
+    if (!observedState) return;
+    const previous = lastHistoryObservation.current?.target === target ? lastHistoryObservation.current : undefined;
+    const refreshRequested = previous?.state === observedState && previous.refreshRequested;
+    const changed = previous !== undefined && previous.state !== observedState;
+    const staleRow = listedState !== undefined && listedState !== observedState;
+    const refresh = !refreshRequested && (changed || staleRow);
+    lastHistoryObservation.current = { target, state: observedState, refreshRequested: refreshRequested || refresh };
+    if (refresh) refreshHistory();
+  }, [target, observedState, listedState, refreshHistory]);
 
   function openRequest(id: string) {
     if (id === requestId) {
@@ -299,8 +304,7 @@ function TraceDetail({ trace, scope, showWorkflow, canceling, onCancel, canManag
         <ProviderRecheckControls scope={scope} requestId={trace.id} recheck={trace.recheck}
           canSchedule={canManageRequests} onRefresh={onRefresh} />
       )}
-      <RequestWaterfall scope={scope} requestId={trace.id}
-        contentRemovedAt={trace.content_removed_at} canAnalyze={onCancel !== undefined} />
+      <RequestWaterfall scope={scope} requestId={trace.id} request={trace} canAnalyze={onCancel !== undefined} />
       <dl className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-surface2/70 p-4 text-xs">
         <div><dt className="text-muted">Model</dt><dd className="mt-1 font-medium">{trace.model}</dd></div>
         <div><dt className="text-muted">Client reference</dt><dd className="mt-1 break-all font-mono">{trace.client_ref ?? "—"}</dd></div>

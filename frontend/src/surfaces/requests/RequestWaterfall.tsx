@@ -6,7 +6,7 @@ import {
 import { Button } from "@/components/ui";
 import type { ProjectScope } from "@/lib/gateway";
 import {
-  comparisonApi, errorMessage, type EvidenceStep, type EvidenceTone, type TraceAnalysis, type TraceSnapshot,
+  comparisonApi, errorMessage, type EvidenceStep, type EvidenceTone, type Trace, type TraceAnalysis, type TraceSnapshot,
 } from "@/surfaces/comparison/api";
 import { ProviderPathPanel } from "@/surfaces/comparison/ProviderPathPanel";
 import { RoutePreviewPanel } from "@/surfaces/comparison/RoutePreviewPanel";
@@ -83,13 +83,15 @@ function summaryChange(before: TraceSnapshot["evidence"], after: TraceSnapshot["
   if (retry) return { message: "Routing · Retry recorded for " + retry.offer_id + ".", stepId: retry.step_id };
 }
 
-export function RequestWaterfall({ scope, requestId, canAnalyze, contentRemovedAt }: {
+export function RequestWaterfall({ scope, requestId, canAnalyze, request }: {
   scope: ProjectScope;
   requestId: string;
   canAnalyze: boolean;
-  contentRemovedAt?: string;
+  request?: Pick<Trace, "status" | "cost_state" | "recheck" | "content_removed_at">;
 }) {
-  const { data: snapshot, error, retrying, loading, refresh } = useRequestEvidence(scope, requestId, contentRemovedAt);
+  const contentRemovedAt = request?.content_removed_at;
+  const refreshKey = [request?.status, request?.cost_state, request?.recheck?.state].join("/");
+  const { data: snapshot, error, retrying, loading, refresh } = useRequestEvidence(scope, requestId, contentRemovedAt, refreshKey);
 
   return (
     <section className="tc-request-debugger" aria-label="Request waterfall">

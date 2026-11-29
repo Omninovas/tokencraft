@@ -43,13 +43,13 @@ export function useRequestStatus(scope: ProjectScope, id: string | null) {
   return useRequestListener<Trace>(scope, id, readStatus);
 }
 
-export function useRequestEvidence(scope: ProjectScope, id: string, version?: string) {
-  return useRequestListener<TraceSnapshot>(scope, id, readEvidence, version);
+export function useRequestEvidence(scope: ProjectScope, id: string, version?: string, refreshKey?: string) {
+  return useRequestListener<TraceSnapshot>(scope, id, readEvidence, version, refreshKey);
 }
 
 function useRequestListener<T>(
   scope: ProjectScope, id: string | null, read: ReadRequest<T>,
-  version?: string,
+  version?: string, refreshKey?: string,
 ) {
   const { account_id, project_id } = scope;
   const target = JSON.stringify([account_id, project_id, id]);
@@ -144,7 +144,7 @@ function useRequestListener<T>(
       document.removeEventListener("visibilitychange", resume);
       window.removeEventListener("online", resume);
     };
-  }, [account_id, project_id, id, key, target, read, revision]);
+  }, [account_id, project_id, id, key, target, read, revision, refreshKey]);
 
   return {
     ...current,

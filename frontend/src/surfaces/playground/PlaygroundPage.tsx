@@ -304,7 +304,7 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
                 </Link>
               </div>
             </div>
-            <RequestWaterfall scope={scope} requestId={requestId} canAnalyze={canSubmit} contentRemovedAt={trace?.content_removed_at} />
+            <RequestWaterfall scope={scope} requestId={requestId} canAnalyze={canSubmit} request={trace} />
           </div>
         )}
       </div>
