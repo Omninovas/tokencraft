@@ -257,6 +257,7 @@ async fn data(
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    request_headers: HeaderMap,
 ) -> ApiResult<(HeaderMap, Bytes)> {
     let access = access::resolve(&state, caller, query, Permission::ReadExports).await?;
     let id = parse_id(&raw, "archive_id")?;
@@ -271,7 +272,7 @@ async fn data(
         .ok_or_else(|| ApiError::Internal("archive is missing integrity metadata".into()))?;
     let checksum = expected.content_sha256.clone();
     let permit = capacity.acquire()?;
-    let body = storage.read(expected).await.map_err(|code| {
+    let body = storage.read(expected.clone()).await.map_err(|code| {
         if code == COLD_OBJECT {
             ApiError::Conflict(
                 "retrieve the cold object in storage before downloading this archive".into(),
@@ -279,8 +280,17 @@ async fn data(
         } else {
             ApiError::Internal(code.into())
         }
-    })?;
-    if until <= chrono::Utc::now() {
+    });
+    let scope = RequestScope {
+        client_ref: archive.client_ref.as_deref(),
+        ..scope
+    };
+    exports::confirm_scope(&state, request_headers, scope).await?;
+    let current = scoped_archive(&state.pool, scope, &id).await?;
+    if until <= chrono::Utc::now() || current.state != "available"
+        || current.restored_until.is_none()
+        || Expected::from_manifest(scope.account, &current).as_ref() != Some(&expected)
+    {
         return Err(unavailable());
     }
     let mut headers = HeaderMap::new();
@@ -297,7 +307,7 @@ async fn data(
         exports::SHA256_HEADER,
         HeaderValue::from_str(&checksum).expect("verified SHA-256 hex is header-safe"),
     );
-    Ok((headers, response_bytes::from_vec(body, permit)))
+    Ok((headers, response_bytes::from_vec(body?, permit)))
 }
 
 async fn scoped_archive(

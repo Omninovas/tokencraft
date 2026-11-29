@@ -292,6 +292,7 @@ pub(super) async fn data(
     caller: GatewayCaller,
     Query(query): Query<DataQuery>,
     Path(raw): Path<String>,
+    request_headers: HeaderMap,
 ) -> ApiResult<(HeaderMap, Bytes)> {
     let access = access::resolve(
         &state,
@@ -312,8 +313,19 @@ pub(super) async fn data(
     let events = gateway_exports::events(&state.pool, scope, &snapshot, after, limit as i64 + 1)
         .await?
         .ok_or_else(missing_cursor)?;
-    let (mut headers, body) =
-        encode_page(&state.pool, storage.as_ref(), scope, events, limit, permit).await?;
+    let scope = RequestScope {
+        client_ref: snapshot.client_ref.as_deref(),
+        ..scope
+    };
+    let encoded = encode_page(&state.pool, storage.as_ref(), scope, events, limit, permit).await;
+    confirm_scope(&state, request_headers, scope).await?;
+    let current = scoped_snapshot(&state.pool, scope, &id).await?;
+    if current.client_ref != snapshot.client_ref
+        || current.after_seq != snapshot.after_seq || current.through_seq != snapshot.through_seq
+    {
+        return Err(ApiError::NotFound("export snapshot is unavailable".into()));
+    }
+    let (mut headers, body) = encoded?;
     headers.insert(
         CONTENT_DISPOSITION,
         HeaderValue::from_str(&format!("attachment; filename=\"tokencraft-{id}.ndjson\""))
@@ -365,6 +377,7 @@ pub(super) async fn feed(
     Extension(capacity): Extension<Capacity>,
     caller: GatewayCaller,
     Query(query): Query<FeedQuery>,
+    request_headers: HeaderMap,
 ) -> ApiResult<(HeaderMap, Bytes)> {
     let access = access::resolve(
         &state,
@@ -383,8 +396,9 @@ pub(super) async fn feed(
     let page = gateway_exports::feed_page(&state.pool, scope, after, limit as i64 + 1)
         .await?
         .ok_or_else(|| ApiError::NotFound("event cursor unavailable for this feed".into()))?;
-    let (mut headers, body) =
-        encode_page(&state.pool, storage.as_ref(), scope, page.events, limit, permit).await?;
+    let encoded = encode_page(&state.pool, storage.as_ref(), scope, page.events, limit, permit).await;
+    confirm_scope(&state, request_headers, scope).await?;
+    let (mut headers, body) = encoded?;
     headers.insert(FEED_AS_OF_HEADER, header_value(&page.as_of.to_rfc3339()));
     headers.insert(
         PUBLICATION_PENDING_HEADER,
@@ -400,6 +414,20 @@ pub(super) async fn feed(
         header_value(&SCHEMA_VERSION.to_string()),
     );
     Ok((headers, body))
+}
+
+/// A page can span several clients. The refreshed caller must still cover
+/// the entire scope used to build it.
+pub(super) async fn confirm_scope(
+    state: &AppState, headers: HeaderMap, scope: RequestScope<'_>,
+) -> ApiResult<()> {
+    let current = access::ReadRecheck { state, headers }
+        .authorize(scope, Permission::ReadExports)
+        .await?;
+    if current.for_client(scope.client_ref)?.client_ref != scope.client_ref {
+        return Err(ApiError::NotFound("export scope is unavailable".into()));
+    }
+    Ok(())
 }
 
 fn page_limit(limit: Option<u16>) -> ApiResult<usize> {

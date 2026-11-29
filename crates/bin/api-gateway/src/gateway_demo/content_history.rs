@@ -433,7 +433,8 @@ async fn read(
             .ok_or_else(not_found)?;
         let store = runtime.content_archive.as_ref().ok_or_else(unavailable)?;
         let bytes = store.read(&row.target, format!("{id}.tch"), MAX_BUNDLE).await;
-        let access = access::ReadRecheck { state: &state, headers }.authorize(access.scope()).await?;
+        let access = access::ReadRecheck { state: &state, headers }
+            .authorize(access.scope(), Permission::ReadRequests).await?;
         let current = records::read(&state.pool, access.scope(), &id, false)
             .await?
             .ok_or_else(not_found)?;

@@ -359,7 +359,7 @@ async fn read_download(
         });
     // Confirm current access and retention after the storage read.
     let renewed = match recheck {
-        Some(check) => Some(check.authorize(scope).await?),
+        Some(check) => Some(check.authorize(scope, Permission::ReadRequests).await?),
         None => None,
     };
     let current_scope = renewed.as_ref().map_or(scope, access::Access::scope);
@@ -449,7 +449,8 @@ pub(crate) async fn download_archived(
             )
             .ok_or_else(invalid)
         });
-    let access = access::ReadRecheck { state: &state, headers }.authorize(access.scope()).await?;
+    let access = access::ReadRecheck { state: &state, headers }
+        .authorize(access.scope(), Permission::ReadRequests).await?;
     let current = db_artifacts::read_archived(&state.pool, access.scope(), &request, slot)
         .await?.ok_or_else(missing)?;
     if current.target != record.target || current.archive_sha256 != record.archive_sha256

@@ -67,6 +67,74 @@ class ColdArchiveHandler(BucketHandler):
 
 
 @contextmanager
+def hold_export_reads(port, bucket, object_path, paths, auth):
+    release = Event()
+    with bucket.lock:
+        bucket.read_faults[object_path] = release
+        before = bucket.read_paths.count(object_path)
+    with ThreadPoolExecutor(max_workers=len(paths)) as readers:
+        try:
+            pending = [
+                readers.submit(call, port, path, status, headers=auth, timeout=8, max_bytes=MAX_ARCHIVE_BYTES)
+                for path, status in paths
+            ]
+            eventually(lambda: bucket.read_paths.count(object_path) >= before + len(paths),
+                       "the scoped exports to reach storage", timeout=5)
+            yield pending
+        finally:
+            with bucket.lock:
+                bucket.read_faults.pop(object_path)
+            release.set()
+
+
+def assert_export_errors(pending, codes):
+    for request, code in zip(pending, codes, strict=True):
+        denied, headers = request.result(timeout=5)
+        assert denied["error"]["code"] == code
+        assert "no-store" in headers["Cache-Control"]
+        assert "X-TokenCraft-Next-After" not in headers and "X-TokenCraft-Content-Sha256" not in headers
+
+
+def verify_export_delivery(port, account, project, session, reader, bucket, archive, advance_clock,
+                           expected_project, expected_client):
+    body = {"project_id": project, "client_ref": "studio-first"}
+    snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=reader, body=body)
+    page = f"/v1/exports/{snapshot['id']}/data"
+    feed = "/v1/exports/events?" + urlencode({"project_id": project})
+    download = f"/v1/archives/{archive}/data"
+    with bucket.lock:
+        object_path, = (path for path in bucket.objects if archive in path)
+
+    prefix = f"/v1/projects/{project}"
+    query = "?" + urlencode({"account_id": account})
+    credential, _ = call(port, prefix + "/service-principals" + query, 201, method="POST",
+                         headers=session, body={"name": "Export delivery fixture", "scopes": ["exports:read"]})
+    auth = {"Authorization": "Bearer " + credential["token"]}
+    with hold_export_reads(port, bucket, object_path, [(path, 401) for path in (page, feed, download)], auth) as pending:
+        call(port, prefix + f"/keys/{credential['id']}" + query, 204, method="DELETE", headers=session)
+    assert_export_errors(pending, ["unauthorized"] * 3)
+    for path, expected in ((page, expected_client), (feed, expected_project), (download, expected_project)):
+        result, headers = call(port, path, 200, headers=reader, max_bytes=MAX_ARCHIVE_BYTES)
+        assert result == expected and headers["X-TokenCraft-Content-Sha256"] == sha256(expected).hexdigest()
+    print("PASS revoked export credentials received private denials while authorized readers kept the same bytes")
+
+    manifest, _ = call(port, f"/v1/archives/{archive}", 200, headers=reader)
+    try:
+        with hold_export_reads(port, bucket, object_path, [(page, 404), (download, 409)], reader) as pending:
+            advance_clock("""
+                UPDATE gateway_export_snapshots
+                SET created_at = now() - interval '2 days', expires_at = now() - interval '1 day'
+                WHERE id = :'snapshot';
+                UPDATE gateway_archives SET restored_until = now() - interval '1 second' WHERE id = :'archive';
+            """, snapshot=snapshot["id"], archive=archive)
+        assert_export_errors(pending, ["not_found", "conflict"])
+    finally:
+        advance_clock("UPDATE gateway_archives SET restored_until = :'until'::timestamptz WHERE id = :'archive';",
+                      until=manifest["restored_until"], archive=archive)
+    print("PASS snapshot and restore-window expiration stopped pending downloads without advancing a cursor")
+
+
+@contextmanager
 def slow_download(port, path, auth):
     with socket.socket() as connection:
         connection.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 16 * 1024)
@@ -635,6 +703,8 @@ def verify(gateway, directory, settings, session, account, project):
         assert len(bucket.restore_requests) == 1
         assert connector.jobs == {identifier: 1 for identifier in receipts}
         print("PASS the administrator's retrieval superseded in-flight verification and the original cursor resumed")
+        verify_export_delivery(port, account, project, session, project_reader, bucket, archive_id,
+                               advance_fixture_clock, expected_project, expected)
         next_key = token_hex(32)
         read_keys = "TOKENCRAFT_DEMO_ARCHIVE_READ_KEYS"
         write_key = "TOKENCRAFT_DEMO_ARCHIVE_KEY"

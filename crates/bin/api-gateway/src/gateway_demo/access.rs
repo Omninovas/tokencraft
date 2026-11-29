@@ -147,7 +147,7 @@ pub(super) struct ReadRecheck<'a> {
 }
 
 impl ReadRecheck<'_> {
-    pub async fn authorize(self, initial: RequestScope<'_>) -> ApiResult<Access> {
+    pub async fn authorize(self, initial: RequestScope<'_>, permission: Permission) -> ApiResult<Access> {
         let (mut parts, ()) = Request::new(()).into_parts();
         parts.headers = self.headers;
         let caller = GatewayCaller::from_request_parts(&mut parts, self.state).await?;
@@ -156,7 +156,7 @@ impl ReadRecheck<'_> {
             account_id: Some(initial.account.as_str().to_owned()),
             project_id: Some(initial.project.as_str().to_owned()),
         };
-        resolve(self.state, caller, scope, Permission::ReadRequests).await
+        resolve(self.state, caller, scope, permission).await
     }
 }
 

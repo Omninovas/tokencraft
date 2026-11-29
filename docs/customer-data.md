@@ -42,6 +42,8 @@ Creating snapshots, polling the live feed, and downloading snapshot pages share 
 
 Live feed and snapshot pages contain up to 8 MiB of complete NDJSON records, including line endings. Byte limits can shorten a page before the requested event count. Follow `X-TokenCraft-Has-More` and resume at `X-TokenCraft-Next-After`, which identifies the last complete event in the page. The PostgreSQL importer accepts this limit for both live and restored history.
 
+The gateway rechecks export permission and client scope before returning a page or archive download. If a snapshot expires during a read, continue from the last committed cursor with a new snapshot.
+
 To implement another destination, use the same contract.
 
 | Operation | Endpoint |

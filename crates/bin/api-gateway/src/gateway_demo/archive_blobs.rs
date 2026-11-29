@@ -42,7 +42,7 @@ enum Backend<'a> {
     S3(&'a ArchiveBucket),
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct ObjectKey {
     pub id: GatewayArchiveId,
     pub account_id: String,
@@ -69,6 +69,7 @@ impl ObjectKey {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct Expected {
     pub key: ObjectKey,
     pub schema_version: i32,
