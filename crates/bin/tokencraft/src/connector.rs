@@ -1,4 +1,6 @@
-use std::{ffi::OsString, fs, io::ErrorKind, net::Ipv4Addr, path::PathBuf, sync::Arc};
+mod jobs;
+
+use std::{ffi::OsString, net::Ipv4Addr, path::PathBuf, sync::Arc};
 
 use anyhow::{ensure, Context, Result};
 use axum::{
@@ -13,9 +15,8 @@ use provider_mapping::{Direction, Mapping, Registry, Status};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::sync::Mutex;
 
-use crate::state::{private_dir, write_private};
+use jobs::JobStore;
 
 const PROVIDER: &str = "self_hosted";
 const MODEL: &str = "example-image";
@@ -23,32 +24,41 @@ const EXAMPLE_MAPPING: &[u8] =
     include_bytes!("../../../../examples/mapping/example-image.map.json");
 
 pub(crate) fn serve_example(mut args: impl Iterator<Item = OsString>) -> Result<()> {
-    let directory = PathBuf::from(args.next().context("Usage: tokencraft example-connector STATE_DIR")?);
-    ensure!(args.next().is_none(), "Usage: tokencraft example-connector STATE_DIR");
+    const USAGE: &str = "Usage: tokencraft example-connector STATE_DIR|--postgres";
+    let storage = args.next().context(USAGE)?;
+    ensure!(args.next().is_none(), "{USAGE}");
     let token = std::env::var("TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE")
         .context("set TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE for the example connector")?;
     ensure!(token.len() >= 32, "the example connector requires a strong bearer token");
-    private_dir(&directory)?;
-    let app = router(directory, &token)?;
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
         .block_on(async {
+            let jobs = if storage == "--postgres" {
+                let url = std::env::var("TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL")
+                    .context("set TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL for the example connector")?;
+                JobStore::postgres(&url).await?
+            } else {
+                JobStore::files(storage.into())?
+            };
             let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 4019)).await?;
-            axum::serve(listener, app).await?;
+            axum::serve(listener, connector_router(jobs, &token)?).await?;
             Ok(())
         })
 }
 
 pub(crate) fn router(directory: PathBuf, token: &str) -> Result<Router> {
+    connector_router(JobStore::files(directory)?, token)
+}
+
+fn connector_router(jobs: JobStore, token: &str) -> Result<Router> {
     let registry = Registry::builtin()?;
     let mapping = mapping(&registry)?;
     let fixture = Arc::new(Fixture {
-        directory,
+        jobs,
         registry,
         mapping,
         authorization: Sha256::digest(format!("Bearer {token}").as_bytes()).into(),
-        submissions: Mutex::new(()),
     });
     Ok(Router::new()
         .route("/v1/jobs", post(submit))
@@ -71,11 +81,10 @@ fn mapping(registry: &Registry) -> Result<Mapping> {
 }
 
 struct Fixture {
-    directory: PathBuf,
+    jobs: JobStore,
     registry: Registry,
     mapping: Mapping,
     authorization: [u8; 32],
-    submissions: Mutex<()>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -168,8 +177,7 @@ async fn submit(
         return StatusCode::BAD_REQUEST.into_response();
     }
 
-    let _lock = fixture.submissions.lock().await;
-    let outcome = fixture.record(&submission).unwrap_or(Outcome::Uncertain);
+    let outcome = fixture.record(&submission).await.unwrap_or(Outcome::Uncertain);
     Json(SubmissionReply {
         version: 1,
         request_id: submission.request_id,
@@ -186,7 +194,7 @@ async fn poll(
     if !fixture.authorized(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    match fixture.find(&handle) {
+    match fixture.find(&handle).await {
         Ok(Some(_)) => Json(PollReply {
             version: 1,
             handle,
@@ -206,7 +214,7 @@ async fn artifact(
     if !fixture.authorized(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    let job = match fixture.find(&handle) {
+    let job = match fixture.find(&handle).await {
         Ok(Some(job)) if slot < job.count => job,
         Ok(_) => return StatusCode::NOT_FOUND.into_response(),
         Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -226,7 +234,7 @@ impl Fixture {
         bool::from(self.authorization.ct_eq(&digest))
     }
 
-    fn record(&self, submission: &Submission) -> Result<Outcome> {
+    async fn record(&self, submission: &Submission) -> Result<Outcome> {
         let Ok(payload) = self.mapping.apply(
             &self.registry,
             PROVIDER,
@@ -247,25 +255,17 @@ impl Fixture {
             count: input.outputs,
             shape: input.layout,
         };
-        match self.find(&handle)? {
-            Some(existing) if existing.digest != job.digest => return Ok(Outcome::Uncertain),
-            Some(_) => {}
-            None => write_private(&self.directory.join(&handle), &serde_json::to_vec(&job)?)?,
+        if !self.jobs.accept(&handle, &job).await? {
+            return Ok(Outcome::Uncertain);
         }
         Ok(Outcome::Accepted { handle })
     }
 
-    fn find(&self, handle: &str) -> Result<Option<Job>> {
+    async fn find(&self, handle: &str) -> Result<Option<Job>> {
         if handle.len() != 64 || !handle.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(None);
         }
-        match fs::read(self.directory.join(handle)) {
-            Ok(contents) => Ok(Some(
-                serde_json::from_slice(&contents).context("invalid fixture job")?,
-            )),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error).context("read fixture job"),
-        }
+        self.jobs.find(handle).await
     }
 }
 
@@ -289,9 +289,10 @@ fn png(shape: Shape, handle: &str, slot: u8) -> image::ImageResult<Vec<u8>> {
 mod tests {
     use super::*;
     use crate::state::{private_dir, random_secret};
+    use std::fs;
 
-    #[test]
-    fn fixture_keeps_handle_and_png_across_restart() {
+    #[tokio::test]
+    async fn fixture_keeps_handle_and_png_across_restart() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
             fn drop(&mut self) {
@@ -305,11 +306,10 @@ mod tests {
             let registry = Registry::builtin().unwrap();
             let mapping = mapping(&registry).unwrap();
             Fixture {
-                directory: scratch.0.clone(),
+                jobs: JobStore::files(scratch.0.clone()).unwrap(),
                 registry,
                 mapping,
                 authorization: [0; 32],
-                submissions: Mutex::new(()),
             }
         };
         let mut request: Submission = serde_json::from_str(
@@ -319,20 +319,20 @@ mod tests {
         }"#,
         )
         .unwrap();
-        let first = reopen().record(&request).unwrap();
-        assert_eq!(reopen().record(&request).unwrap(), first);
+        let first = reopen().record(&request).await.unwrap();
+        assert_eq!(reopen().record(&request).await.unwrap(), first);
         let Outcome::Accepted { handle } = first else {
             panic!("expected a fixture handle");
         };
         let fixture = reopen();
-        let job = fixture.find(&handle).unwrap().unwrap();
+        let job = fixture.find(&handle).await.unwrap().unwrap();
         assert_eq!(job.count, 2);
-        assert!(fixture.find("../../dev-keys.json").unwrap().is_none());
+        assert!(fixture.find("../../dev-keys.json").await.unwrap().is_none());
         let bytes = png(job.shape, &handle, 0).unwrap();
         let result = image::load_from_memory(&bytes).unwrap();
         assert_eq!((result.width(), result.height()), (64, 48));
         let ImageInput::Image { count, .. } = &mut request.input;
         *count = 3;
-        assert_eq!(fixture.record(&request).unwrap(), Outcome::Uncertain);
+        assert_eq!(fixture.record(&request).await.unwrap(), Outcome::Uncertain);
     }
 }

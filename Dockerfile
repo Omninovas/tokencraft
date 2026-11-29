@@ -34,5 +34,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 COPY --from=build /src/target/release/admin-cli /src/target/release/api-gateway /src/target/release/tokencraft /usr/local/bin/
 COPY examples/connector/catalog.json examples/connector/bindings.json /opt/tokencraft/
 COPY scripts/serve-render-demo.sh /opt/tokencraft/
+COPY deploy/postgres/grant-example-connector.sql /opt/tokencraft/
 USER tokencraft
 CMD ["/bin/bash", "/opt/tokencraft/serve-render-demo.sh"]

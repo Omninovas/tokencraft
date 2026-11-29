@@ -76,16 +76,25 @@ case "${TOKENCRAFT_RENDER_MIGRATE_ON_START:-false}" in
     *) echo "Set TOKENCRAFT_RENDER_MIGRATE_ON_START to true or false" >&2; exit 2 ;;
 esac
 
-state="$(mktemp -d)"
+if [[ -n "${TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL:-}" ]]; then
+    if [[ "$TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL" == "$DATABASE_URL" ]]; then
+        echo "Use a separate PostgreSQL login for the example connector" >&2
+        exit 2
+    fi
+    connector_storage=--postgres
+else
+    state="$(mktemp -d)"
+    connector_storage="$state"
+fi
 (
-    # The synthetic connector only needs its own service token.
+    # Forward only the connector's own credentials.
     while IFS= read -r name; do
         case "$name" in
-            PATH|TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE) ;;
+            PATH|TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE|TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL) ;;
             *) export -n "$name" ;;
         esac
     done < <(compgen -e)
-    exec tokencraft example-connector "$state"
+    exec tokencraft example-connector "$connector_storage"
 ) &
 connector=$!
 api-gateway &

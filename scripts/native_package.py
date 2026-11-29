@@ -70,7 +70,7 @@ SUPPORT_FILES = (
     "examples/postgres/grant_sync_role.sql", "examples/postgres/smoke.py",
     "frontend/public/design/index.html", "sdk/rust/README.md", "sdk/typescript/README.md",
     "scripts/smoke_hosted_console.sh", "scripts/smoke_authenticated_gateway.py",
-    "deploy/postgres/grant-runtime.sql", "deploy/haproxy/cell-api.cfg",
+    "deploy/postgres/grant-runtime.sql", "deploy/postgres/grant-example-connector.sql", "deploy/haproxy/cell-api.cfg",
     "deploy/autoscaling/collect.py", "deploy/autoscaling/controller.py", "deploy/autoscaling/signals.sql",
     "plugins/providers/README.md", f"{INFERENCE}/README.md", "plugins/providers/compute/README.md",
     "plugins/providers/compute/examples/two-target-chat/catalog.json",

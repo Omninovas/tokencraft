@@ -198,7 +198,7 @@ Use the same image with `--entrypoint admin-cli` and the argument `migrate` as a
 
 The **Container smoke** workflow builds both targets on pull requests, pushes to `main`, version tags, and manual runs. It verifies that the Docker context contains the native package inputs and checks the Linux image architecture, source revision, release profile, and matching package versions. A version tag must match the package version, for example `v0.1.0`. The workflow applies migrations with the gateway image and starts two API replicas and a separate worker using restricted PostgreSQL credentials. The private capacity probe verifies all three process identities and roles. The workflow checks that the replicas share the organization quota, accepted requests replay across replicas, and the worker completes the original request and records its usage once. It also exercises the demo's bundled connector and persistence across container recreation. The optional mount serves a launcher console built from the same revision. The smoke check verifies the API port, entry script, release manifest, public catalog, and OpenAPI document. Version tags and manual runs reload the archived gateway image and verify its image ID before upload. In the extracted CI artifact, run `sha256sum -c SHA256SUMS`, then load the tarball with `docker load -i tokencraft-gateway-0.1.0-linux-amd64.tar.gz` using the file's actual version.
 
-On pushes to `main` and pull requests, the Render build runs alongside the gateway and demo checks. It starts the Render image with a restricted PostgreSQL login over verified TLS, verifies a synthetic request, and checks that a clean restart preserves the result, trace, and artifact bytes. Use the result of the entire workflow for release verification. Each pushed Git revision on `main` has its own concurrency group, so a newer push can start its checks while an earlier revision is still running. On tags and manual runs, the Render rehearsal must pass before the workflow creates and uploads the archive.
+On pushes to `main` and pull requests, the Render build runs alongside the gateway and demo checks. It starts the Render image with separate restricted PostgreSQL logins over verified TLS. It verifies a synthetic request and checks that a restart preserves the gateway result, trace, and artifact bytes. It also retrieves an accepted connector job directly after restart, without submitting it again. Use the result of the entire workflow for release verification. Each pushed Git revision on `main` has its own concurrency group, so a newer push can start its checks while an earlier revision is still running. On tags and manual runs, the Render rehearsal must pass before the workflow creates and uploads the archive.
 
 ## Refresh reviewed rates
 
@@ -469,9 +469,20 @@ The [grant script](../deploy/postgres/grant-runtime.sql) grants access to the ow
 
 The Render launcher defaults `TOKENCRAFT_RENDER_MIGRATE_ON_START` to `false`. Apply the image's migrations and runtime grants in a separate step, then start the service with the runtime login. The gateway opens its listener after confirming schema compatibility. Use `/ready` as the Render health check.
 
-The root Dockerfile requires Render's `RENDER_GIT_COMMIT` build argument and stamps all three binaries with it. Pass `--build-arg RENDER_GIT_COMMIT="$(git rev-parse HEAD)"` when building the Render image locally. Set `TOKENCRAFT_LISTEN_IP=127.0.0.1` for a local startup rehearsal. On shutdown, the launcher gives the gateway up to 20 seconds to drain while the example connector remains available. It then stops the connector and removes its temporary state. An unexpected child exit or a forced stop produces a failure status. [Render default environment variables](https://render.com/docs/environment-variables) · [Render graceful shutdown](https://render.com/docs/deploys#graceful-shutdown)
+The root Dockerfile requires Render's `RENDER_GIT_COMMIT` build argument and stamps all three binaries with it. Pass `--build-arg RENDER_GIT_COMMIT="$(git rev-parse HEAD)"` when building the Render image locally. Set `TOKENCRAFT_LISTEN_IP=127.0.0.1` for a local startup rehearsal. On shutdown, the launcher gives the gateway up to 20 seconds to drain while the example connector remains available. It then stops the connector and removes any temporary state directory. An unexpected child exit or a forced stop produces a failure status. [Render default environment variables](https://render.com/docs/environment-variables) · [Render graceful shutdown](https://render.com/docs/deploys#graceful-shutdown)
 
 For a new disposable Render demo, set `TOKENCRAFT_RENDER_MIGRATE_ON_START=true`. Startup can initialize an empty `public` schema and can verify an already compatible schema. Upgrading an existing database uses `admin-cli migrate` during the [deployment cutover](#cut-over-without-schema-overlap).
+
+For a Render demo that needs to recover accepted connector jobs after restart, use the PostgreSQL receipt store. Create a dedicated, unprivileged login with its own credential. As the database owner, apply [grant-example-connector.sql](../deploy/postgres/grant-example-connector.sql), also available at `/opt/tokencraft/grant-example-connector.sql` in the Render image.
+
+```sh
+psql -X "service=tokencraft_migration" -v connector_role=tokencraft_example \
+  -f deploy/postgres/grant-example-connector.sql
+```
+
+Set `TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL` to the new login's TLS URL with `sslmode=verify-full`. The launcher passes that URL and the connector service token to the connector. The table contains request digests, image shape, and output count. Back up `tokencraft_example.jobs` along with the gateway state and reapply the grant script after restoring it. The connector regenerates the same image bytes from those receipts.
+
+Keep the variable unset for disposable demos backed by temporary files. Before changing the store of a running demo, pause new admissions and let accepted connector jobs finish with their existing store.
 
 ## Shared artifact storage
 

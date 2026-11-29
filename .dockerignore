@@ -35,6 +35,7 @@
 !deploy/monitoring/web/index.html
 !deploy/monitoring/web/tokencraft-mark.png
 !deploy/postgres/grant-runtime.sql
+!deploy/postgres/grant-example-connector.sql
 !docs/README.md
 !docs/api-contracts.md
 !docs/api-schema.md

@@ -25,6 +25,7 @@ name = executable.name
 root = executable.parent.parent
 if name == 'tokencraft':
     (root / 'connector-environment').write_text('\n'.join(os.environ.keys()))
+    (root / 'connector-arguments').write_text('\n'.join(sys.argv[1:]))
 
 def terminate(*_):
     if name == 'api-gateway':
@@ -49,7 +50,7 @@ while True:
 
 
 class RenderLauncherTest(unittest.TestCase):
-    def start(self, root, *, initialize=False):
+    def start(self, root, *, initialize=False, durable_connector=False):
         launcher = root / "serve-render-demo.sh"
         shutil.copy2(ROOT / "scripts/serve-render-demo.sh", launcher)
         binaries = root / "bin"
@@ -71,6 +72,8 @@ class RenderLauncherTest(unittest.TestCase):
             environment["BASH_ENV"] = os.environ["BASH_ENV"]
         if initialize:
             environment["TOKENCRAFT_RENDER_MIGRATE_ON_START"] = "true"
+        if durable_connector:
+            environment["TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL"] = "postgresql://connector.example.invalid"
         launcher = subprocess.Popen(["bash", launcher], cwd=root, env=environment,
                                     start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.addCleanup(self.reap, launcher)
@@ -101,7 +104,23 @@ class RenderLauncherTest(unittest.TestCase):
             self.assertTrue((root / "connector-stopped").exists())
             names = set((root / "connector-environment").read_text().splitlines())
             self.assertIn("TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE", names)
+            self.assertTrue(names.isdisjoint({"DATABASE_URL", "SESSION_SECRET", "TOKENCRAFT_DEMO_PAYLOAD_KEY",
+                                              "TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL"}))
+            storage = (root / "connector-arguments").read_text().splitlines()[1]
+            self.assertFalse(Path(storage).exists())
+
+    def test_postgres_connector_receives_its_own_credentials(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            launcher = self.start(root, durable_connector=True)
+            launcher.terminate()
+            _, error = launcher.communicate(timeout=5)
+            self.assertEqual(launcher.returncode, 0, error)
+            names = set((root / "connector-environment").read_text().splitlines())
+            self.assertIn("TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL", names)
             self.assertTrue(names.isdisjoint({"DATABASE_URL", "SESSION_SECRET", "TOKENCRAFT_DEMO_PAYLOAD_KEY"}))
+            self.assertEqual((root / "connector-arguments").read_text().splitlines(),
+                             ["example-connector", "--postgres"])
 
     def test_unexpected_clean_exit_fails_the_launcher(self):
         with TemporaryDirectory() as directory:
