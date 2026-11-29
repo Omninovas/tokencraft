@@ -20,6 +20,46 @@ pub struct StreamPage {
     pub chunks: Vec<Delta>,
 }
 
+pub enum ContentAvailability {
+    Available,
+    Removed,
+    Expired,
+}
+
+/// Check current retention without touching or locking the stored deltas.
+pub async fn content_availability(
+    pool: &PgPool,
+    scope: RequestScope<'_>,
+    request: &GatewayRequestId,
+) -> sqlx::Result<Option<ContentAvailability>> {
+    let row = sqlx::query!(
+        r#"SELECT (r.content_removed_at IS NOT NULL) AS "removed!",
+                  CASE WHEN r.succeeded_at IS NOT NULL THEN
+                      p.response_payload IS NULL OR p.result_expires_at IS NULL
+                          OR p.result_expires_at <= clock_timestamp()
+                  ELSE
+                      coalesce(r.failed_at, r.uncertain_at, r.canceled_at, 'infinity'::timestamptz)
+                          <= clock_timestamp() - interval '1 hour'
+                  END AS "expired!"
+           FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+           WHERE r.id = $1 AND r.account_id = $2 AND r.project_id = $3
+             AND ($4::text IS NULL OR r.client_ref = $4)
+             AND r.adapter IN ('openrouter_chat', 'openai_compatible_chat')"#,
+        request.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref,
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|row| {
+        if row.removed {
+            ContentAvailability::Removed
+        } else if row.expired {
+            ContentAvailability::Expired
+        } else {
+            ContentAvailability::Available
+        }
+    }))
+}
+
 struct StreamRow {
     status: RequestStatus,
     created_at: DateTime<Utc>,

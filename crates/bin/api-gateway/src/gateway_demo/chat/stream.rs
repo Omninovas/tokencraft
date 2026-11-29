@@ -11,8 +11,8 @@ use tokio::sync::{mpsc, OwnedSemaphorePermit};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
-    request_headers, requests, responses, supported_finish_reason, AcceptedRequest, ChatError,
-    ReadAccess, RequestStatus, Wire, X_SHOULD_RETRY,
+    request_headers, requests, responses, result_expired, result_removed, supported_finish_reason,
+    AcceptedRequest, ChatError, ReadAccess, RequestStatus, Wire, X_SHOULD_RETRY,
 };
 use crate::error::ApiError;
 use crate::gateway_demo::providers::{stream_chunk_purpose, ProviderRuntime};
@@ -143,11 +143,10 @@ impl Reader {
             self.read.confirm(&self.state).await?;
             let page = page.ok_or_else(|| ApiError::NotFound("request not found".into()))?;
             if page.content_removed_at.is_some() {
-                return Err(ChatError::new(
-                    StatusCode::GONE,
-                    "result_removed",
-                    "Stored completion content was removed.",
-                ));
+                return Err(result_removed());
+            }
+            if !page.chunks.is_empty() {
+                self.read.confirm_content(&self.state, id).await?;
             }
             let created = page.created_at.timestamp();
             let lifecycle = match self.wire {
@@ -240,13 +239,10 @@ impl Reader {
                         requests::provider_result(&self.state.pool, Some(&self.runtime), scope, id)
                             .await;
                     self.read.confirm(&self.state).await?;
+                    self.read.confirm_content(&self.state, id).await?;
                     let result = result
                         .map_err(|error| match error {
-                            ApiError::NotFound(_) => ChatError::new(
-                                StatusCode::GONE,
-                                "result_expired",
-                                "The completion text has expired.",
-                            ),
+                            ApiError::NotFound(_) => result_expired(),
                             other => other.into(),
                         })?
                         .result;
@@ -345,7 +341,12 @@ impl Reader {
 
     async fn emit(&self, delivery: &mut Delivery<'_>, event: Event) -> Result<bool, ChatError> {
         delivery
-            .emit(event, || self.read.confirm(&self.state))
+            .emit(event, || async {
+                self.read.confirm(&self.state).await?;
+                self.read
+                    .confirm_content(&self.state, &self.accepted.id)
+                    .await
+            })
             .await
     }
 

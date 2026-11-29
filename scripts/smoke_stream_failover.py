@@ -458,9 +458,9 @@ def run(gateway, directory, settings, session, account, project):
         sql = directory / "stream-retention.sql"
         psql = (*psql, "-v", f"partial={interrupted_id}", "-v", f"complete={request_id}")
 
-        def query(statement):
+        def query(statement, bindings=psql):
             sql.write_text(statement, encoding="utf-8")
-            return command(*psql, "-f", sql, cwd=directory, env=pg_env)
+            return command(*bindings, "-f", sql, cwd=directory, env=pg_env)
 
         assert query("""
             SELECT p.stream_cleanup_at = r.uncertain_at + interval '1 hour'
@@ -505,6 +505,67 @@ def run(gateway, directory, settings, session, account, project):
         assert result["usage"]["total_tokens"] == 10
         assert supplier.submissions == submissions + 1
         print("PASS revoked buffered reader received a private 401 and the active key recovered one result")
+
+        expiring = {**submission, "Idempotency-Key": "sse-expiry"}
+        with stream(ingress, expiring, responses_body, RESPONSES) as expiring_stream:
+            stream_expiry_id = expiring_stream.headers["TokenCraft-Request-Id"]
+            assert list(frames(expiring_stream))[-1]["type"] == "response.completed"
+        expiry_psql = (*psql, "-v", f"buffered={denied_id}", "-v", f"expiring={stream_expiry_id}")
+        with hold_database_locks(expiry_psql, directory, pg_env, r"""
+            SELECT 1 AS buffered_locked FROM gateway_requests WHERE id = :'buffered' FOR NO KEY UPDATE
+            \gset
+            SELECT 1 AS stream_locked FROM gateway_requests WHERE id = :'expiring' FOR NO KEY UPDATE
+            \gset
+        """):
+            query("""
+                UPDATE gateway_provider_runs SET result_expires_at = now() - interval '1 minute'
+                WHERE request_id IN (:'buffered', :'expiring');
+            """, expiry_psql)
+            expired, expired_headers = call(ingress, RESPONSES, 410, method="POST", body=request, headers=buffered)
+            assert expired["error"]["code"] == "result_expired"
+            assert expired_headers["TokenCraft-Request-Id"] == denied_id
+            assert_private_response(expired_headers)
+            with stream(ingress, expiring, responses_body, RESPONSES) as expired_stream:
+                assert expired_stream.headers["TokenCraft-Request-Id"] == stream_expiry_id
+                events = list(frames(expired_stream))
+                assert all(event["type"] != "response.output_text.delta" for event in events)
+                assert events[-1]["type"] == "error" and events[-1]["code"] == "result_expired"
+            assert query("""
+                SELECT count(*) = 2
+                FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+                WHERE r.id IN (:'buffered', :'expiring')
+                  AND r.content_removed_at IS NULL AND p.response_payload IS NOT NULL;
+            """, expiry_psql) == "t"
+            expired_path = f"/v1/requests/{denied_id}"
+            call(ingress, expired_path + "/result", 404, headers=auth)
+            expired_receipt, _ = call(ingress, expired_path, 200, headers=auth)
+            assert expired_receipt["status"] == "succeeded"
+            assert (expired_receipt["upstream"]["input_tokens"], expired_receipt["upstream"]["output_tokens"]) == (7, 3)
+        print("PASS expired buffered and streamed output was withheld before cleanup and usage stayed queryable")
+
+        buffered_removal = project_path + f"/requests/{denied_id}/content" + account_query
+        call(peer, buffered_removal, 200, method="DELETE", headers=session)
+        removed_buffered, removed_headers = call(ingress, RESPONSES, 410, method="POST", body=request, headers=buffered)
+        assert removed_buffered["error"]["code"] == "result_removed"
+        assert removed_headers["TokenCraft-Request-Id"] == denied_id
+
+        removal_path = project_path + f"/requests/{request_id}/content" + account_query
+        removed, _ = call(peer, removal_path, 200, method="DELETE", headers=session)
+        with stream(ingress, submission, body) as replay:
+            assert replay.headers["TokenCraft-Request-Id"] == request_id
+            denial, = list(frames(replay))
+            assert denial["error"]["code"] == "result_removed"
+        with stream(ingress, submission, responses_body, RESPONSES) as replay:
+            assert replay.headers["TokenCraft-Request-Id"] == request_id
+            denial, = list(frames(replay))
+            assert (denial["type"], denial["code"], denial["sequence_number"]) == ("error", "result_removed", 0)
+        call(ingress, path + "/result", 404, headers=auth)
+        retained, _ = call(ingress, path, 200, headers=auth)
+        assert retained["status"] == "succeeded"
+        assert retained["content_removed_at"] == removed["content_removed_at"]
+        assert (retained["upstream"]["input_tokens"], retained["upstream"]["output_tokens"]) == (2, 2)
+        assert supplier.submissions == submissions + 2
+        print("PASS administrator deletion stopped buffered and streamed replay and preserved receipts and usage")
 
 
 if __name__ == "__main__":

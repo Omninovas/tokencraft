@@ -8,7 +8,10 @@ use axum::extract::{rejection::JsonRejection, FromRequestParts, State};
 use axum::http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use db_queries::gateway_requests::{chat_streams, RequestLocation, RequestScope};
+use db_queries::gateway_requests::{
+    chat_streams::{self, ContentAvailability},
+    RequestLocation, RequestScope,
+};
 use ids::GatewayRequestId;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -366,6 +369,30 @@ impl ReadAccess {
         }
         Ok(())
     }
+
+    async fn confirm_content(&self, state: &AppState, id: &GatewayRequestId) -> Result<(), ChatError> {
+        match chat_streams::content_availability(&state.pool, self.scope(), id)
+            .await
+            .map_err(ApiError::from)?
+        {
+            Some(ContentAvailability::Available) => Ok(()),
+            Some(ContentAvailability::Removed) => Err(result_removed()),
+            Some(ContentAvailability::Expired) => Err(result_expired()),
+            None => Err(ApiError::NotFound("request not found".into()).into()),
+        }
+    }
+}
+
+fn result_removed() -> ChatError {
+    ChatError::new(StatusCode::GONE, "result_removed", "Stored completion content was removed.")
+}
+
+fn result_expired() -> ChatError {
+    ChatError::new(
+        StatusCode::GONE,
+        "result_expired",
+        "The completion text has expired. The request trace is still available.",
+    )
 }
 
 /// Create a buffered or streamed text chat completion.
@@ -500,6 +527,9 @@ async fn execute(
     }
     let response = async {
         let progress = wait_for_terminal(&state.pool, read.scope(), &accepted.id).await?;
+        if progress.content_removed_at.is_some() {
+            return Err(result_removed());
+        }
         match progress.status {
             RequestStatus::Succeeded => {
                 let result = requests::provider_result(
@@ -510,11 +540,7 @@ async fn execute(
                 )
                 .await
                 .map_err(|error| match error {
-                    ApiError::NotFound(_) => ChatError::new(
-                        StatusCode::GONE,
-                        "result_expired",
-                        "The completion text has expired. The request trace is still available.",
-                    ),
+                    ApiError::NotFound(_) => result_expired(),
                     other => other.into(),
                 })?
                 .result;
@@ -579,6 +605,9 @@ async fn execute(
     let completion = tokio::time::timeout(WAIT, async {
         let response = response.await;
         read.confirm(&state).await?;
+        if response.is_ok() {
+            read.confirm_content(&state, &accepted.id).await?;
+        }
         response
     })
     .await

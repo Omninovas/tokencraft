@@ -74,6 +74,8 @@ Chat Completions and Responses return a TokenCraft request ID and a `Location` f
 
 Each API process admits up to 32 active stream readers. A reader fetches up to 32 stored deltas at a time and uses an eight-event output buffer. It checks the caller's access on each read. The response pump has a 45-second deadline, after which the client can follow `Location`.
 
+Chat delivery rechecks current retention after loading a batch or complete result. A frame that waited for queue space gets another check. Frames queued before removal or expiry may still arrive. The receipt and usage remain available after the output becomes inaccessible.
+
 ## Use an SDK
 
 The Rust and TypeScript SDKs expose metadata-only reads, warm reads, archive retrieval, and verified media downloads. Use the saved artifact reference to download a slot from your configured gateway. [Rust example](../sdk/rust/README.md#read-retained-history) · [TypeScript example](../sdk/typescript/README.md#read-retained-history)
