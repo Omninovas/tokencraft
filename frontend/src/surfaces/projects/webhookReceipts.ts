@@ -1,10 +1,7 @@
-type Receipt = {
-  key: string;
-  stagedAt: number;
-};
+import { clearTabReceipt, pendingTabReceipt, storeTabReceipt, type TabReceipt } from "../../lib/tabReceipts.ts";
 
-export type WebhookRotation = Receipt & { expectedVersion: number };
-export type WebhookRedrive = Receipt & { expectedVersion: number };
+export type WebhookRotation = TabReceipt & { expectedVersion: number };
+export type WebhookRedrive = TabReceipt & { expectedVersion: number };
 
 export type WebhookCreationInput = {
   name: string;
@@ -12,36 +9,14 @@ export type WebhookCreationInput = {
   client_ref: string | null;
   workflow_app_id?: string;
 };
-export type WebhookCreation = Receipt & { input: WebhookCreationInput };
-
-const recoveryWindowMs = 24 * 60 * 60 * 1000;
-const tabAttempts = new Map<string, Receipt>();
+export type WebhookCreation = TabReceipt & { input: WebhookCreationInput };
 
 export function rotationStorageKey(actor: string, account: string, project: string, subscription: string) {
   return `tokencraft:webhook-rotation:${actor}:${account}:${project}:${subscription}`;
 }
 
-function pendingReceipt(storageKey: string) {
-  let attempt = tabAttempts.get(storageKey) as (Receipt & Record<string, unknown>) | undefined;
-  if (!attempt) {
-    try {
-      const entry = sessionStorage.getItem(storageKey);
-      if (entry !== null) attempt = JSON.parse(entry);
-    } catch {
-      // The in-memory attempt still supports retries with storage unavailable.
-    }
-  }
-  const now = Date.now();
-  if (!attempt || typeof attempt.key !== "string" || !/^[0-9a-f-]{36}$/.test(attempt.key)
-      || !Number.isFinite(attempt.stagedAt) || attempt.stagedAt > now
-      || attempt.stagedAt <= now - recoveryWindowMs) {
-    return undefined;
-  }
-  return attempt;
-}
-
 function pendingVersionedReceipt(storageKey: string, currentVersion: number | undefined, minimumVersion: number) {
-  const attempt = pendingReceipt(storageKey);
+  const attempt = pendingTabReceipt(storageKey);
   if (!attempt || typeof attempt.expectedVersion !== "number"
       || !Number.isInteger(attempt.expectedVersion) || attempt.expectedVersion < minimumVersion
       || (currentVersion !== undefined
@@ -63,13 +38,13 @@ export function pendingWebhookRedrive(storageKey: string, currentVersion: number
 
 export function stageWebhookRedrive(storageKey: string, currentVersion: number): WebhookRedrive {
   return pendingWebhookRedrive(storageKey, currentVersion)
-    ?? storeReceipt(storageKey, { key: crypto.randomUUID(), expectedVersion: currentVersion, stagedAt: Date.now() });
+    ?? storeTabReceipt(storageKey, { key: crypto.randomUUID(), expectedVersion: currentVersion, stagedAt: Date.now() });
 }
 
 export function stageWebhookRotation(storageKey: string, currentVersion: number): WebhookRotation {
   const pending = pendingWebhookRotation(storageKey, currentVersion);
   if (pending) return pending;
-  return storeReceipt(storageKey, { key: crypto.randomUUID(), expectedVersion: currentVersion, stagedAt: Date.now() });
+  return storeTabReceipt(storageKey, { key: crypto.randomUUID(), expectedVersion: currentVersion, stagedAt: Date.now() });
 }
 
 export function creationStorageKey(actor: string, account: string, project: string) {
@@ -77,7 +52,7 @@ export function creationStorageKey(actor: string, account: string, project: stri
 }
 
 export function pendingWebhookCreation(storageKey: string): WebhookCreation | undefined {
-  const receipt = pendingReceipt(storageKey);
+  const receipt = pendingTabReceipt(storageKey);
   const input = receipt?.input as Partial<WebhookCreationInput> | undefined;
   if (!receipt || !input || typeof input.name !== "string" || !input.name || input.name.length > 80
       || typeof input.destination_id !== "string" || !input.destination_id || input.destination_id.length > 64
@@ -92,24 +67,7 @@ export function pendingWebhookCreation(storageKey: string): WebhookCreation | un
 
 export function stageWebhookCreation(storageKey: string, input: WebhookCreationInput): WebhookCreation {
   return pendingWebhookCreation(storageKey)
-    ?? storeReceipt(storageKey, { key: crypto.randomUUID(), input, stagedAt: Date.now() });
+    ?? storeTabReceipt(storageKey, { key: crypto.randomUUID(), input, stagedAt: Date.now() });
 }
 
-function storeReceipt<T extends Receipt>(storageKey: string, attempt: T): T {
-  tabAttempts.set(storageKey, attempt);
-  try {
-    sessionStorage.setItem(storageKey, JSON.stringify(attempt));
-  } catch {
-    // A retry in this tab can reuse the in-memory attempt.
-  }
-  return attempt;
-}
-
-export function clearWebhookReceipt(storageKey: string) {
-  tabAttempts.delete(storageKey);
-  try {
-    sessionStorage.removeItem(storageKey);
-  } catch {
-    // Storage may be disabled.
-  }
-}
+export { clearTabReceipt as clearWebhookReceipt };

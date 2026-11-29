@@ -22,6 +22,8 @@ If a manual seal reaches a cold or temporarily unavailable partition after readi
 
 The console checks the NDJSON response checksum and the restored archive's recorded checksum before saving a file. It verifies snapshot pages before displaying their event counts or offering a download.
 
+An unconfirmed export creation stays in the current browser tab for the same signed-in user, organization, and project. Return to the project and select **Retry creation** to recover the original snapshot. With an older gateway that lacks creation receipts, check **Recent exports** before creating a new one.
+
 Each API replica reserves two slots for restored archive downloads and holds a slot while it is serving the response bytes. If both slots are busy, the download returns `503 export_capacity` with `Retry-After: 2`. Retry the same archive during its restore window. The live feed and snapshot pages use their own export slots.
 
 Each worker runs up to one seal and one restore at a time. Scheduling and retirement run independently. A slow seal upload leaves the worker able to verify restores and queue the next eligible scheduled range. Storage operations still use the process's shared I/O limit.
