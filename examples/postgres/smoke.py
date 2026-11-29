@@ -193,6 +193,7 @@ def main():
 def verify_lifecycle():
     origin = "https://lifecycle.example.test"
     sibling = "https://second-source.example.test"
+    authorized = {"type": "request.dispatched", "data": {"dispatch_evidence": "submission_authorized"}}
     cases = [
         (origin, "queued", ["request.content_removed"], "queued", 0),
         (origin, "running", ["request.dispatched"], "running", 1),
@@ -202,6 +203,9 @@ def verify_lifecycle():
          "running", 3),
         (origin, "uncertain-again", ["request.outcome_unconfirmed", "request.recovered", "request.outcome_unconfirmed"],
          "awaiting_reconciliation", 3),
+        (origin, "requeued", [authorized, "request.requeued", "request.dispatched"], "queued", 2),
+        (origin, "retried", [authorized, "request.requeued", authorized], "running", 3),
+        (origin, "canceled-retry", [authorized, "request.canceled", "request.requeued"], "canceled", 2),
         (origin, "success", ["request.dispatched", "request.succeeded", "request.content_removed"],
          "succeeded", 2),
         (origin, "failure", ["request.failed", "request.outcome_unconfirmed"], "failed", 1),
@@ -210,7 +214,8 @@ def verify_lifecycle():
     request_id = "req_" + token_hex(16)
     events = [
         {"source_url": source, "project_id": project, "event_id": "evt_" + token_hex(16),
-         "payload": {"type": kind, "request_id": request_id, "occurred_at": f"2026-11-01T00:00:{offset:02}Z"}}
+         "payload": {**({"type": kind} if isinstance(kind, str) else kind),
+                     "request_id": request_id, "occurred_at": f"2026-11-01T00:00:{offset:02}Z"}}
         for source, project, event_types, _, _ in cases
         for offset, kind in enumerate(["request.accepted", *event_types])
     ]
@@ -227,7 +232,7 @@ def verify_lifecycle():
     """, {"events": json.dumps(list(reversed(events))), "request": request_id}))
     assert sorted(map(tuple, rows)) == sorted((source, project, status, offset)
                                               for source, project, _, status, offset in cases)
-    print("PASS Request lifecycle projected all six states and recovery transitions across isolated sources and projects.",
+    print("PASS Request lifecycle projected retry and recovery transitions across isolated sources and projects.",
           flush=True)
 
 

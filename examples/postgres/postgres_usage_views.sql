@@ -5,12 +5,13 @@ CREATE INDEX IF NOT EXISTS export_events_usage_scope_idx
     ON tokencraft_export.events (source_url, project_id, (payload->>'type'), (payload->>'request_id'))
     WHERE payload->>'type' IN ('request.accepted', 'usage.observed', 'usage.supplier_settled');
 
-CREATE INDEX IF NOT EXISTS export_events_lifecycle_transitions_idx
+CREATE INDEX IF NOT EXISTS export_events_request_lifecycle_idx
     ON tokencraft_export.events (source_url, project_id, (payload->>'request_id'))
-    WHERE payload->>'type' IN ('request.dispatched', 'request.outcome_unconfirmed',
+    WHERE payload->>'type' IN ('request.dispatched', 'request.requeued', 'request.outcome_unconfirmed',
                              'request.recovered', 'request.succeeded', 'request.failed', 'request.canceled');
 
 DROP INDEX IF EXISTS tokencraft_export.export_events_lifecycle_scope_idx;
+DROP INDEX IF EXISTS tokencraft_export.export_events_lifecycle_transitions_idx;
 
 CREATE OR REPLACE VIEW tokencraft_export.request_lifecycle AS
 SELECT admission.source_url,
@@ -25,6 +26,7 @@ FROM tokencraft_export.events AS admission
 LEFT JOIN LATERAL (
     SELECT CASE event.payload->>'type'
                WHEN 'request.dispatched' THEN 'running'
+               WHEN 'request.requeued' THEN 'queued'
                WHEN 'request.outcome_unconfirmed' THEN 'awaiting_reconciliation'
                WHEN 'request.recovered' THEN 'running'
                WHEN 'request.succeeded' THEN 'succeeded'
@@ -36,14 +38,14 @@ LEFT JOIN LATERAL (
     WHERE event.source_url = admission.source_url
       AND event.project_id = admission.project_id
       AND event.payload->>'request_id' = admission.payload->>'request_id'
-      AND event.payload->>'type' IN ('request.dispatched', 'request.outcome_unconfirmed',
+      AND event.payload->>'type' IN ('request.dispatched', 'request.requeued', 'request.outcome_unconfirmed',
                                    'request.recovered', 'request.succeeded', 'request.failed', 'request.canceled')
-    -- A terminal event supersedes an unconfirmed outcome, even if imported out of order.
-    ORDER BY CASE event.payload->>'type'
-                 WHEN 'request.dispatched' THEN 0
-                 WHEN 'request.outcome_unconfirmed' THEN 1
-                 WHEN 'request.recovered' THEN 1
-                 ELSE 2
+    -- Terminal outcomes win. Earlier gateways could export a claim as a dispatch.
+    ORDER BY CASE
+                 WHEN event.payload->>'type' IN ('request.succeeded', 'request.failed', 'request.canceled') THEN 2
+                 WHEN event.payload->>'type' = 'request.dispatched'
+                   AND coalesce(event.payload#>>'{data,dispatch_evidence}', 'legacy_dispatch') = 'legacy_dispatch' THEN 0
+                 ELSE 1
              END DESC, status_at DESC, event.event_id DESC
     LIMIT 1
 ) observed ON true

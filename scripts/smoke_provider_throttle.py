@@ -129,7 +129,7 @@ def verify(gateway, directory, settings, session, account, project):
             key, _ = call(port, f"/v1/projects/{project_id}/service-principals?account_id={account}", 201,
                           method="POST", headers=session,
                           body={"name": "Throttle fixture", "client_ref": client_ref,
-                                "scopes": ["requests:submit", "requests:read", "requests:cancel"]})
+                                "scopes": ["requests:submit", "requests:read", "requests:cancel", "exports:read"]})
             return {"Authorization": "Bearer " + key["token"]}
 
         auth = auth_for(project)
@@ -192,6 +192,16 @@ def verify(gateway, directory, settings, session, account, project):
         assert retry["decision"] == {"offer_id": "example_image", "next_offer_id": "example_image",
                                      "estimated_usd_nanos": price, "delay_ms": 2_000}
         assert connector.jobs[receipt["id"]] == 2
+        transitions = json.loads(query(
+            "SELECT json_agg(json_build_object('type', event_type, 'evidence', data->>'dispatch_evidence', "
+            "'has_delay', (data->>'dispatch_after')::timestamptz > occurred_at) ORDER BY sid) "
+            "FROM gateway_export_events WHERE request_id = :'request'", request=receipt["id"],
+        ))
+        assert [event["type"] for event in transitions] == [
+            "request.accepted", "request.dispatched", "request.requeued", "request.dispatched", "request.failed",
+        ]
+        assert transitions[1]["evidence"] == transitions[3]["evidence"] == "submission_authorized"
+        assert transitions[2]["has_delay"]
         print("PASS cooldown and retry became visible together; one retry kept the admitted offer and price")
         wait_for_status(port, same_scope, auth, "succeeded", 8)
         assert connector.jobs[same_scope["id"]] == 1
@@ -414,6 +424,18 @@ def verify(gateway, directory, settings, session, account, project):
             "WHERE r.id = :'request'", request=request,
         ) == "t"
         assert reserved() == (org_before, 0, 0), "An unsent canceled claim retained its estimate"
+        kinds = query("SELECT string_agg(event_type, ',' ORDER BY sid) FROM gateway_export_events "
+                      "WHERE request_id = :'request'", request=request)
+        assert kinds == "request.accepted,request.canceled", f"Unsent canceled work exported a dispatch: {kinds}"
+
+        def canceled_feed():
+            body, _ = call(port, f"/v1/exports/events?project_id={budget_project}", 200, headers=budget_auth)
+            return [json.loads(line) for line in body.splitlines()]
+
+        eventually(lambda: len(canceled_feed()) >= 2, "the canceled request to be published to the client feed", timeout=8)
+        events = canceled_feed()
+        assert [event["type"] for event in events] == ["request.accepted", "request.canceled"]
+        assert all(event["request_id"] == request and event["client_ref"] == "cancel-fixture" for event in events)
         settlement = f"/v1/projects/{budget_project}/requests/{request}/settlements?account_id={account}"
 
         def post_settlement(revision, amount, key, expected):
@@ -441,6 +463,11 @@ def verify(gateway, directory, settings, session, account, project):
             "SELECT provider_submit_started_at = :'started' AND provider_submit_started_at >= dispatched_at "
             "AND provider_submit_started_at = connector_submit_started_at FROM gateway_requests "
             "WHERE id = :'request'", started=started, request=admitted["id"],
+        ) == "t"
+        assert query(
+            "SELECT occurred_at = :'started' AND data->>'dispatch_evidence' = 'submission_authorized' "
+            "FROM gateway_export_events WHERE request_id = :'request' AND event_type = 'request.dispatched'",
+            started=started, request=admitted["id"],
         ) == "t"
         with connector.lock:
             assert connector.jobs[request] == 0 and connector.jobs[admitted["id"]] == 1
