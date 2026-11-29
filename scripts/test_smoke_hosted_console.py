@@ -207,11 +207,13 @@ class HostedConsoleReadinessTest(unittest.TestCase):
         build = {"source_revision": REVISION, "index_sha256": sha256(CONSOLE_HTML).hexdigest(),
                  "assets_sha256": digests}
         ready = [(True, self.fresh)]
+        release_headers = {"Cache-Control": "no-store", "Age": "30"}
         good, _ = release_gate(ready, ready, build_manifest=build, asset_digests=digests,
+                               release_headers=release_headers,
                                asset_responses={lazy: (200, "text/javascript", payload)})
         self.assertEqual(good.returncode, 0, good.stderr)
 
-        incomplete, _ = release_gate(ready, ready, build_manifest=build)
+        incomplete, _ = release_gate(ready, ready, build_manifest=build, release_headers=release_headers)
         self.assertEqual(incomplete.returncode, 1, incomplete.stdout + incomplete.stderr)
         self.assertIn("must match the manifest from the release build", incomplete.stderr)
 

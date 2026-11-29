@@ -82,7 +82,7 @@ check_headers() {
     }
     /^HTTP\// {
       status = ($2 + 0 == expected_status)
-      policies = private = no_store = stamps = matching_stamp = ages = fresh_age = 0
+      policies = private = no_store = stamps = matching_stamp = ages = acceptable_age = 0
       content_types = matching_type = 0
     }
     tolower($0) ~ /^cache-control:/ {
@@ -100,7 +100,8 @@ check_headers() {
     }
     tolower($0) ~ /^age:/ {
       ages++
-      fresh_age = (header_value($0) ~ /^0+$/)
+      value = header_value($0)
+      acceptable_age = (value ~ /^0+$/ || (expected_policy == "static-no-store" && value ~ /^[0-9]+$/))
     }
     tolower($0) ~ /^content-type:/ {
       content_types++
@@ -112,7 +113,7 @@ check_headers() {
     END {
       valid = status && (expected_revision == "" || (stamps == 1 && matching_stamp))
       if (expected_policy != "") {
-        valid = valid && policies == 1 && no_store && (ages == 0 || (ages == 1 && fresh_age))
+        valid = valid && policies == 1 && no_store && (ages == 0 || (ages == 1 && acceptable_age))
       }
       if (expected_policy == "private") valid = valid && private
       if (expected_type != "") valid = valid && content_types == 1 && matching_type
@@ -186,15 +187,20 @@ check_console_assets() {
 }
 
 check_console_release() {
-  local expected_digest observed_digest
+  local expected_digest observed_digest cache_policy=no-store
+  # Vercel caches static responses per deployment. A trusted manifest verifies
+  # the served build even on a warm edge, while clients still receive no-store.
+  if [[ -n "$expected_manifest" ]]; then
+    cache_policy=static-no-store
+  fi
   if ! request application/json --fail --output "$probe_body" --dump-header "$probe_headers" -- "$console/release.json" ||
-    ! check_headers 200 "" no-store application/json <"$probe_headers" ||
+    ! check_headers 200 "" "$cache_policy" application/json <"$probe_headers" ||
     ! expected_digest=$(jq -ers --arg revision "$revision" '
       select(length == 1) | .[0]
       | select(.source_revision == $revision and .launcher_api != true)
       | .index_sha256 | strings | select(length == 64 and test("^[a-f0-9]+$"))
     ' <"$probe_body" 2>/dev/null); then
-    printf 'FAIL console /release.json must return a fresh hosted manifest for the expected source revision\n' >&2
+    printf 'FAIL console /release.json must return a hosted manifest for the expected source revision and cache policy\n' >&2
     return 1
   fi
   if [[ -n "$expected_manifest" ]] && ! jq -en \
