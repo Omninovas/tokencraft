@@ -1,4 +1,4 @@
-"""Check connector cooldowns, retries, and callback recovery with a disposable database."""
+"""Check connector cooldowns, retries, and worker recovery with a disposable database."""
 
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -26,7 +26,8 @@ class ThrottledConnector(ConnectorHandler):
         with self.server.lock:
             self.server.jobs[request] += 1
             attempt = self.server.jobs[request]
-        if job["input"]["prompt"] == "Healthy follow-on":
+        prompt = job["input"]["prompt"]
+        if prompt == "Healthy follow-on" or (prompt == "Recover retry" and attempt > 1):
             return self.reply(200, {"version": 1, "request_id": request,
                                     "outcome": {"status": "accepted", "handle": request}})
         if job["model"] == "callback-image":
@@ -38,6 +39,9 @@ class ThrottledConnector(ConnectorHandler):
             if not self.server.release.wait(timeout=10):
                 self.reply(503, {})
                 return
+            if prompt == "Hold acknowledgement":
+                return self.reply(200, {"version": 1, "request_id": request,
+                                        "outcome": {"status": "accepted", "handle": request}})
         self.reply(200, {"version": 1, "request_id": request,
                          "outcome": {"status": "unavailable", "retry_after_ms": 2_000}})
 
@@ -103,6 +107,8 @@ def verify(gateway, directory, settings, session, account, project):
                              "upstream_model": "callback-image"})
     config["offers"].append({**offer, "id": "boundary_image", "model": "boundary_image",
                              "upstream_model": "boundary-image"})
+    config["offers"].append({**offer, "id": "restart_retry_image", "model": "restart_retry_image",
+                             "upstream_model": "restart-retry-image"})
     catalog.write_text(json.dumps(config))
     settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(catalog), TOKENCRAFT_CONNECTORS=str(bindings),
                     TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=connector.token)
@@ -114,8 +120,10 @@ def verify(gateway, directory, settings, session, account, project):
     with ExitStack() as stack:
         stack.enter_context(serve(connector))
         stack.enter_context(service("throttle-api", [gateway], directory, settings, lambda: ready(port)))
-        stack.enter_context(service("throttle-worker", [gateway], directory, worker, lambda: ready(worker_port)))
-        stack.enter_context(service("throttle-peer", [gateway], directory, peer, lambda: ready(peer_port)))
+        first_worker = stack.enter_context(service("throttle-worker", [gateway], directory, worker,
+                                                   lambda: ready(worker_port)))
+        second_worker = stack.enter_context(service("throttle-peer", [gateway], directory, peer,
+                                                    lambda: ready(peer_port)))
 
         def auth_for(project_id):
             key, _ = call(port, f"/v1/projects/{project_id}/service-principals?account_id={account}", 201,
@@ -253,6 +261,92 @@ def verify(gateway, directory, settings, session, account, project):
             with connector.lock:
                 assert connector.jobs[request] == 1
             print(f"PASS a {gate} committed after claim requeued the job before sending it")
+
+        connector.started.clear()
+        connector.release.clear()
+        retry = submit("restart_retry_image", key="lease-before-retry", prompt="Recover retry")
+        assert connector.started.wait(timeout=5), "Expected the first supplier attempt to be throttled"
+        set_paused(True)
+        connector.release.set()
+
+        def retry_state():
+            return query(
+                "SELECT json_build_array(r.connector_submit_started_at, r.billable_dispatch_at, r.dispatch_after, "
+                "p.route_retries) FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
+                "WHERE r.id = :'retry' AND r.dispatched_at IS NULL AND p.lease_until IS NULL "
+                "AND jsonb_array_length(p.route_retries) = 1", retry=retry["id"],
+            )
+
+        eventually(retry_state, "the queued retry after throttling", timeout=5)
+        original_retry = retry_state()
+        # Leave the retry paused by its scope while the other model starts its supplier call.
+        query("UPDATE gateway_queue_cooldowns SET available_after = clock_timestamp() + interval '1 minute' "
+              "WHERE project_id = :'project' AND upstream_model = 'restart-retry-image'", project=project)
+        eventually(lambda: query("SELECT dispatch_after <= clock_timestamp() FROM gateway_requests WHERE id = :'retry'",
+                                 retry=retry["id"]) == "t", "the retry delay to elapse", timeout=5)
+        connector.started.clear()
+        connector.release.clear()
+        set_paused(False)
+        sent = submit("boundary_image", key="lease-after-send", prompt="Hold acknowledgement")
+        assert connector.started.wait(timeout=5), "Expected a supplier submission without a saved handle"
+        set_paused(True)
+        pending = submit("boundary_image", key="lease-before-send", prompt="Healthy follow-on")
+        aged = submit("boundary_image", key="lease-after-queue-window", prompt="Healthy follow-on")
+        ids = {"pending": pending["id"], "aged": aged["id"], "sent": sent["id"], "retry": retry["id"]}
+        with hold_routing_policies(psql, directory, pg_env):
+            query("DELETE FROM gateway_queue_cooldowns WHERE project_id = :'project' "
+                  "AND upstream_model = 'restart-retry-image'", project=project)
+            set_paused(False)
+            eventually(lambda: query(
+                "SELECT count(*) FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
+                "WHERE r.id IN (:'pending', :'aged', :'retry') AND r.guarded_dispatch_at = r.dispatched_at "
+                "AND (r.connector_submit_started_at IS NULL OR r.connector_submit_started_at < r.dispatched_at) "
+                "AND p.lease_until > clock_timestamp()", **ids,
+            ) == "3", "all pre-submission claims", timeout=5)
+            set_paused(True)
+            for stopped in (first_worker, second_worker):
+                stopped.kill()
+                stopped.wait(timeout=5)
+        connector.release.set()
+
+        payload = query("SELECT md5(request_payload) FROM gateway_provider_runs WHERE request_id = :'pending'", **ids)
+        assert payload
+        assert query(
+            "SELECT r.connector_submit_started_at >= r.dispatched_at AND r.uncertain_at IS NULL "
+            "AND p.lease_until IS NOT NULL AND p.upstream_handle IS NULL FROM gateway_requests r "
+            "JOIN gateway_provider_runs p ON p.request_id = r.id WHERE r.id = :'sent'", **ids,
+        ) == "t", "The sent job must still have its original lease and no handle"
+        # Advance only the synthetic rows' clocks. Maintenance and the replacement submitter run normally.
+        query("UPDATE gateway_requests SET created_at = clock_timestamp() - interval '16 minutes' WHERE id = :'aged'", **ids)
+        query("UPDATE gateway_provider_runs SET lease_until = clock_timestamp() - interval '1 second' "
+              "WHERE request_id IN (:'pending', :'aged', :'sent', :'retry')", **ids)
+        stack.enter_context(service("replacement-worker", [gateway], directory, worker, lambda: ready(worker_port)))
+
+        wait_for_status(port, pending, auth, "queued", 8)
+        assert query(
+            "SELECT r.dispatched_at IS NULL AND r.connector_submit_started_at IS NULL "
+            "AND r.billable_dispatch_at IS NULL AND r.estimated_usd_nanos = :'price'::bigint "
+            "AND p.lease_until IS NULL AND md5(p.request_payload) = :'payload' FROM gateway_requests r "
+            "JOIN gateway_provider_runs p ON p.request_id = r.id WHERE r.id = :'pending'",
+            **ids, payload=payload, price=price,
+        ) == "t"
+        wait_for_status(port, retry, auth, "queued", 8)
+        assert retry_state() == original_retry, "Recovering the claim changed the existing retry or send history"
+        wait_for_status(port, aged, auth, "failed", 8)
+        assert query("SELECT error_code FROM gateway_provider_runs WHERE request_id = :'aged'", **ids) == "queued_payload_expired"
+        wait_for_status(port, sent, auth, "succeeded", 8)
+        assert query("SELECT reconciled_at IS NOT NULL FROM gateway_connector_completions WHERE request_id = :'sent'",
+                     **ids) == "t"
+        assert submit("boundary_image", key="lease-before-send", prompt="Healthy follow-on")["id"] == pending["id"]
+        set_paused(False)
+        wait_for_status(port, pending, auth, "succeeded", 8)
+        wait_for_status(port, retry, auth, "succeeded", 8)
+        with connector.lock:
+            assert {case: connector.jobs[request] for case, request in ids.items()} == {
+                "pending": 1, "aged": 0, "sent": 1, "retry": 2,
+            }
+        print("PASS expired leases recovered two unsent claims, expired an aged claim, "
+              "and reconciled a sent job without resubmitting")
 
 
 def main():

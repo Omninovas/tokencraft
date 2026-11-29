@@ -23,7 +23,8 @@ pub async fn cancel_request<'e, E: PgExecutor<'e>>(
 }
 
 // Recheck controls after locking the request and dispatch scopes. The transaction
-// ending here authorizes the HTTP call and serializes with cancellation.
+// ending here authorizes the HTTP call and serializes with cancellation. Keep
+// the send marker at or after the claim even if the wall clock moves backward.
 pub async fn begin_provider_submission(
     pool: &sqlx::PgPool,
     run: &ClaimedProviderRun,
@@ -65,7 +66,7 @@ pub async fn begin_provider_submission(
                  billable_dispatch_at = CASE WHEN decision.authorized AND r.estimated_usd_nanos > 0
                      THEN coalesce(r.billable_dispatch_at, clock_timestamp()) ELSE r.billable_dispatch_at END,
                  connector_submit_started_at = CASE WHEN decision.authorized AND r.adapter = 'connector_queue'
-                     THEN clock_timestamp() ELSE r.connector_submit_started_at END
+                     THEN greatest(r.dispatched_at, clock_timestamp()) ELSE r.connector_submit_started_at END
              FROM decision WHERE r.id = decision.id
              RETURNING r.id, decision.authorized
          ), released AS (
