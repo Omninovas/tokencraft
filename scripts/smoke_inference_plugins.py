@@ -3,6 +3,7 @@
 import argparse
 from base64 import b64encode
 from contextlib import ExitStack
+from datetime import datetime
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -334,13 +335,18 @@ def verify(gateway, directory, settings, session, account, project):
         assert failed["upstream"]["error_code"] == "provider_rate_limited"
         available = quote("studio_b")
         assert available["selected_offer_id"] == "fal_pixverse_v6"
+        timing = call(supplier_port, "/read-backoff", 200)[0]["kinovi_submit"]
+        assert timing["retriedAt"] + 50 >= timing["retryAt"], "Kinovi retried before the supplier's submit delay"
+        cooling = next(row for row in available["candidates"] if row["provider"] == "kinovi")
+        assert cooling["reason"] == "queue_cooling_down"
+        assert datetime.fromisoformat(cooling["available_after"]).timestamp() * 1000 >= timing["cooldownUntil"] - 50
         attempts = read_routing(throttled["status_url"])["attempts"]
         assert [(entry["offer_id"], entry["state"]) for entry in attempts] == [
             ("kinovi_sample", "rate_limited"), ("kinovi_sample", "failed"),
         ]
         check_video(submit(available, "studio_b", "inference-failover"), "fal", "fal_pixverse_v6")
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 2, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
-        print("PASS Kinovi retried once before acceptance and a fresh quote routed to fal during cooldown")
+        print("PASS Kinovi waited for the submit hint, retried once, and a fresh quote used fal during the longer cooldown")
         verify_fal_media(port, directory, shared, client_b)
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 6, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
         workers.close()

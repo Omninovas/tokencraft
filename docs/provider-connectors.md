@@ -342,12 +342,12 @@ Echo the request ID and return one outcome.
 
 - `accepted` requires a stable handle of 1–128 ASCII letters, digits, underscores or hyphens. Assign a distinct handle to each request within the binding and persist the mapping before replying. Identical replay returns the same handle. If another request already owns a returned handle, the new request enters reconciliation without polling that handle or submitting another job.
 - `rejected` means the connector definitively declined the request and no upstream work was accepted.
-- `unavailable` means the connector can prove no upstream work was accepted. It may supply `retry_after_ms` up to 2000 for one bounded retry.
+- `unavailable` means the connector can prove no upstream work was accepted. It may supply `retry_after_ms` up to 60,000 for one bounded retry. An optional `Retry-After` header on this response extends the route cooldown up to 60 seconds. Without `retry_after_ms`, the header controls cooldown only. Gateways that support the earlier two-second limit decline longer retries, so upgrade workers before relying on extended delays.
 - `uncertain` means the request may have been accepted. Timeouts, malformed replies, and non-protocol HTTP errors also leave the request awaiting reconciliation without a fresh submission.
 
 When a connector reports `unavailable`, the gateway commits the model's cooldown for that project and binding together with the retry or terminal failure. Workers defer new claims in the same scope while PostgreSQL saves that outcome. Other projects and models can continue. The delay starts when the database can save the outcome. The retry keeps the admitted offer and estimated price. If a completion notification was already recorded, the gateway verifies the original receipt before proceeding. Run the updated workers throughout the cell to coordinate concurrent writes and claims.
 
-The fal and Kinovi plugins close unused supplier response bodies promptly when an upstream response fails. They persist the cooldown after a supplier throttle. A matching replay after that delay can make the one permitted supplier retry. A retry without a conclusive outcome remains in reconciliation. A fresh quote during a recorded cooldown can select another eligible offer.
+The fal and Kinovi plugins close unused supplier response bodies promptly when an upstream response fails. For a supplier `429`, they persist the delay from a valid `Retry-After` in seconds or as an HTTP date. A missing or invalid hint uses a two-second delay. A matching replay after that delay can make the one permitted supplier retry. A delay beyond 60 seconds produces a bounded route cooldown without retrying the submission. A second throttle also propagates its cooldown. A retry without a conclusive outcome remains in reconciliation. A fresh quote during a recorded cooldown can select another eligible offer.
 
 ### Observe and fetch
 

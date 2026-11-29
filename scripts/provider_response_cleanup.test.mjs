@@ -57,10 +57,10 @@ for (const [name, fixture] of Object.entries(cases)) {
     const vendor = createServer((request, response) => {
       request.resume();
       if (stalled?.path === request.url) {
-        const { status, closed } = stalled;
+        const { status, closed, headers } = stalled;
         stalled = undefined;
         response.once('close', () => closed(true));
-        response.writeHead(status, { 'content-type': 'application/json' });
+        response.writeHead(status, { 'content-type': 'application/json', ...headers });
         response.write('fixture body remains open');
       } else if (request.url === '/artifact') {
         response.writeHead(200, { 'content-type': fixture.media }).end('fixture bytes');
@@ -81,18 +81,19 @@ for (const [name, fixture] of Object.entries(cases)) {
     plugin = await fixture.queue({ state, provider, token: 'fixture-gateway-key' });
     const jobs = (await listen(plugin)) + '/v1/jobs';
     const headers = { authorization: 'Bearer fixture-gateway-key' };
-    const submit = async (id) => {
+    const submitReply = async (id) => {
       const response = await fetch(jobs, {
         method: 'POST', headers: { ...headers, 'idempotency-key': id },
         body: JSON.stringify({ version: 1, request_id: id, model: fixture.model, input: fixture.input }),
       });
       assert.equal(response.status, 200);
-      return (await response.json()).outcome;
+      return response;
     };
+    const submit = async (id) => (await (await submitReply(id)).json()).outcome;
     const read = (path) => fetch(jobs + '/accepted' + path, { headers });
 
-    async function checkClose(path, status, verify) {
-      const closed = new Promise((resolve) => { stalled = { path, status, closed: resolve }; });
+    async function checkClose(path, status, verify, headers = {}) {
+      const closed = new Promise((resolve) => { stalled = { path, status, closed: resolve, headers }; });
       await verify();
       assert.equal(await Promise.race([closed, delay(2_500, false, { ref: false })]), true,
         'The unused upstream body should close before the four-second request timeout.');
@@ -101,12 +102,24 @@ for (const [name, fixture] of Object.entries(cases)) {
     await checkClose(fixture.submitPath, 429, async () => {
       assert.deepEqual(await submit('throttled'), { status: 'unavailable', retry_after_ms: 2_000 });
     });
+    await checkClose(fixture.submitPath, 429, async () => {
+      assert.deepEqual(await submit('vendor-delay'), { status: 'unavailable', retry_after_ms: 4_000 });
+    }, { 'retry-after': '4' });
+    assert.deepEqual(await submit('vendor-delay'), { status: 'unavailable', retry_after_ms: 4_000 });
+    await checkClose(fixture.submitPath, 429, async () => {
+      const response = await submitReply('long-delay');
+      assert.equal(response.headers.get('retry-after'), '60');
+      assert.deepEqual((await response.json()).outcome, { status: 'unavailable' });
+    }, { 'retry-after': '75' });
+    const replay = await submitReply('long-delay');
+    assert.equal(replay.headers.get('retry-after'), '60');
+    assert.deepEqual((await replay.json()).outcome, { status: 'unavailable' });
     await checkClose(fixture.submitPath, 403, async () => {
       assert.deepEqual(await submit('rejected'), { status: 'rejected' });
     });
     await checkClose(fixture.submitPath, 503, async () => {
       assert.deepEqual(await submit('unconfirmed'), { status: 'uncertain' });
-    });
+    }, { 'retry-after': '4' });
     assert.deepEqual(await submit('accepted'), { status: 'accepted', handle: 'accepted' });
     await checkClose(fixture.pollPath, 503, async () => {
       const response = await read('');

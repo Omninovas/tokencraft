@@ -11,10 +11,11 @@ import { Readable } from 'node:stream';
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const hexToken = /^[a-f0-9]{64}$/;
 const baseHeaders = { 'cache-control': 'no-store' };
+const maxBackoffMs = 60_000;
 const maxSubmissionBytes = Math.ceil(imageEditSourceLimit / 3) * 4 + 8192;
 
-export function send(response, code, value) {
-  response.writeHead(code, { ...baseHeaders, 'content-type': 'application/json' });
+export function send(response, code, value, headers = {}) {
+  response.writeHead(code, { ...baseHeaders, 'content-type': 'application/json', ...headers });
   response.end(JSON.stringify(value));
 }
 
@@ -49,16 +50,20 @@ class ReadBackoff extends Error {
   }
 }
 
+function retryAfterMs(response) {
+  const header = response.headers.get('retry-after')?.trim();
+  if (!header || header.length > 64) return 0;
+  const date = new Date(header);
+  return /^\d+$/.test(header) ? Number(header) * 1_000
+    : date.toUTCString() === header ? Math.max(0, date.getTime() - Date.now()) : 0;
+}
+
 export function checkReadBackoff(response) {
   if (response.status !== 429 && response.status !== 503) return;
-  const header = response.headers.get('retry-after')?.trim();
-  if (!header || header.length > 64) return;
-  const date = new Date(header);
-  const seconds = /^\d+$/.test(header) ? Number(header)
-    : date.toUTCString() === header ? (date.getTime() - Date.now()) / 1_000 : 0;
-  if (!(seconds > 0)) return;
+  const delay = retryAfterMs(response);
+  if (!delay) return;
   cancelUnusedBody(response);
-  throw new ReadBackoff(response.status, Math.min(60, Math.ceil(seconds)));
+  throw new ReadBackoff(response.status, Math.ceil(Math.min(maxBackoffMs, delay) / 1_000));
 }
 
 export async function submitUpstream(url, authorization, body, handle) {
@@ -69,7 +74,12 @@ export async function submitUpstream(url, authorization, body, handle) {
   });
   if (!response.ok) {
     cancelUnusedBody(response);
-    if (response.status === 429) return { status: 'unavailable', retry_after_ms: 2_000 };
+    if (response.status === 429) {
+      const delay = retryAfterMs(response) || 2_000;
+      return delay <= maxBackoffMs
+        ? { status: 'unavailable', retry_after_ms: delay }
+        : { status: 'unavailable', cooldown_ms: maxBackoffMs };
+    }
     if ([400, 401, 402, 403, 413, 422].includes(response.status)) return { status: 'rejected' };
     return { status: 'uncertain' };
   }
@@ -168,7 +178,8 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
     const delegated = delegatedKey(request, tenantKeys);
     if (delegated === null) return send(response, 403, { error: 'provider credential unavailable' });
     const credentialTag = keyTag(delegated, id);
-    const reply = (outcome) => send(response, 200, { version: 1, request_id: id, outcome });
+    const reply = ({ cooldown_ms, ...outcome }) => send(response, 200, { version: 1, request_id: id, outcome },
+      cooldown_ms ? { 'retry-after': String(Math.ceil(cooldown_ms / 1_000)) } : {});
     const payload = provider.input(job);
     if (!payload) return reply({ status: 'rejected' });
     const completion = job.completion;
@@ -201,7 +212,7 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
       if (!same) return {};
       const { outcome, retryAt } = recorded;
       if (outcome?.status !== 'unavailable') return { outcome };
-      if (!Number.isFinite(retryAt)) return { outcome: { status: 'unavailable' } };
+      if (!Number.isFinite(retryAt)) return { outcome: { status: 'unavailable', cooldown_ms: outcome.cooldown_ms } };
       if (Date.now() < retryAt) return { outcome };
       // Persist an unresolved intent before retrying. A restart during this
       // attempt must reconcile the original job instead of submitting again.
@@ -222,7 +233,8 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
       }
       const canRetry = !record.retried && outcome.status === 'unavailable' && outcome.retry_after_ms;
       const retryAt = canRetry ? Date.now() + outcome.retry_after_ms : undefined;
-      const result = outcome.status === 'unavailable' && !canRetry ? { status: 'unavailable' } : outcome;
+      const result = outcome.status === 'unavailable' && !canRetry
+        ? { status: 'unavailable', cooldown_ms: outcome.cooldown_ms ?? outcome.retry_after_ms } : outcome;
       await save(id, { ...record, outcome: result, retryAt });
       return result;
     });

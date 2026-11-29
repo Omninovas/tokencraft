@@ -30,6 +30,7 @@ use crate::middleware::trace_context::attach_provider_trace;
 
 const CONFIG: &str = "TOKENCRAFT_CONNECTORS";
 const VERSION: u8 = 1;
+const MAX_SUBMISSION_BACKOFF_MS: i32 = 60_000;
 const MAX_CONFIG_BYTES: u64 = 32 * 1024;
 pub(in crate::gateway_demo) const MAX_BINDINGS: usize = 64;
 
@@ -454,12 +455,17 @@ impl Connector {
             input,
             completion: self.completion_webhooks.then(|| tokens.issue(request_id)),
         });
-        let Some(reply) = json::<SubmitReply>(request)
+        let unconfirmed = || Submission::Uncertain("connector_submission_unconfirmed");
+        let Ok(response) = request.send().await else {
+            return unconfirmed();
+        };
+        let header_delay = retry_after::delay_ms(response.headers(), SystemTime::now());
+        let Some(reply) = decode_json::<SubmitReply>(response)
             .await
             .ok()
             .filter(|reply| reply.version == VERSION && reply.request_id == request_id)
         else {
-            return Submission::Uncertain("connector_submission_unconfirmed");
+            return unconfirmed();
         };
         match reply.outcome {
             SubmitState::Accepted { handle } if valid_handle(&handle) => {
@@ -467,15 +473,17 @@ impl Connector {
             }
             SubmitState::Rejected => Submission::Rejected("connector_rejected"),
             SubmitState::Unavailable { retry_after_ms } => {
-                let retry_after_ms = retry_after_ms
-                    .map(i32::from)
-                    .filter(|delay| *delay <= 2_000);
+                let requested = retry_after_ms.map(i32::from);
+                let default_delay = if header_delay > 0 { header_delay } else { 2_000 };
+                let cooldown_ms = requested.unwrap_or(default_delay)
+                    .max(header_delay).clamp(50, MAX_SUBMISSION_BACKOFF_MS);
                 Submission::Unavailable(RateLimit {
-                    retry_after_ms,
-                    cooldown_ms: retry_after_ms.unwrap_or(2_000).max(50),
+                    retry_after_ms: requested.filter(|delay| *delay <= MAX_SUBMISSION_BACKOFF_MS)
+                        .map(|_| cooldown_ms),
+                    cooldown_ms,
                 })
             }
-            _ => Submission::Uncertain("connector_submission_unconfirmed"),
+            _ => unconfirmed(),
         }
     }
 
@@ -680,6 +688,10 @@ fn overload_delay(response: &reqwest::Response) -> Option<i32> {
 
 async fn json<T: serde::de::DeserializeOwned>(request: reqwest::RequestBuilder) -> Result<T, ReadError> {
     let response = request.send().await.map_err(|_| ReadError::Unavailable)?;
+    decode_json(response).await
+}
+
+async fn decode_json<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> Result<T, ReadError> {
     if response.status() != StatusCode::OK {
         return Err(overload_delay(&response).map_or(ReadError::Unavailable, ReadError::RetryAfter));
     }

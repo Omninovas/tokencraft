@@ -106,6 +106,15 @@ const supplier = createServer(async (request, response) => {
       assert.equal(job.inputs.outputResolution, '720p');
       if (job.inputs.prompt === 'Throttle fixture') {
         counts.kinovi_throttles += 1;
+        const now = Date.now();
+        if (counts.kinovi_throttles === 1) {
+          readBackoffs.kinovi_submit = { retryAt: now + 4_000 };
+          response.setHeader('Retry-After', '4');
+        } else {
+          const cooldownUntil = Math.ceil((now + 8_000) / 1_000) * 1_000;
+          Object.assign(readBackoffs.kinovi_submit, { retriedAt: now, cooldownUntil });
+          response.setHeader('Retry-After', new Date(cooldownUntil).toUTCString());
+        }
         return send(response, 429, {});
       }
       return send(response, 200, { taskId: `kinovi-${++counts.kinovi}` });
