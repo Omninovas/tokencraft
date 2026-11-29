@@ -115,7 +115,8 @@ async fn start(
         ClaimedProviderRun,
         r#"WITH started AS (
              UPDATE gateway_requests r SET dispatched_at = statement_timestamp(),
-                                            guarded_dispatch_at = statement_timestamp()
+                                            guarded_dispatch_at = statement_timestamp(),
+                                            chat_submission_pending = (r.adapter = 'openai_compatible_chat')
              FROM gateway_provider_runs p
              WHERE r.id = $1 AND p.request_id = r.id AND p.request_payload IS NOT NULL
                AND (r.adapter <> 'connector_queue' OR NOT EXISTS (

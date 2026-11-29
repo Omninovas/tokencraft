@@ -9,7 +9,7 @@ pub async fn cancel_request<'e, E: PgExecutor<'e>>(
     request: &GatewayRequestId,
 ) -> sqlx::Result<bool> {
     let changed = sqlx::query(
-        "UPDATE gateway_requests r SET canceled_at = clock_timestamp()
+        "UPDATE gateway_requests r SET canceled_at = clock_timestamp(), chat_submission_pending = false
          WHERE r.account_id = $1 AND r.project_id = $2 AND ($3::text IS NULL OR r.client_ref = $3) AND r.id = $4
            AND gateway_request_can_cancel(r)",
     )

@@ -1,4 +1,4 @@
-"""Check connector cooldowns, retries, and worker recovery with a disposable database."""
+"""Check provider cooldowns, retries, and worker recovery with a disposable database."""
 
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -6,13 +6,16 @@ import json
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from postgres_tools import postgres_bin
 from smoke_cell_faults import Connector, ConnectorHandler, eventually, serve
 from smoke_connector_recovery import wait_for_status
-from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, ready, rehearse, service
+from smoke_workflow_contract import (
+    ComputeFixture, HOST, ROOT, call, command, compute_profile, loopback_port, ready, rehearse, service,
+)
 
 
 class ThrottledConnector(ConnectorHandler):
@@ -77,8 +80,7 @@ def hold_routing_policies(psql, directory, env):
             assert holder.wait(timeout=5) == 0
 
 
-def verify(gateway, directory, settings, session, account, project):
-    port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
+def database_fixture(directory, settings):
     db = urlsplit(settings["DATABASE_URL"])
     pg_env = dict(settings, PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
                   PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"), PGOPTIONS="-c statement_timeout=5000")
@@ -86,10 +88,118 @@ def verify(gateway, directory, settings, session, account, project):
 
     def query(statement, **values):
         variables = [arg for key, value in values.items() for arg in ("-v", f"{key}={value}")]
-        script = directory / "verify-throttle.sql"
+        script = directory / "verify-provider-leases.sql"
         script.write_text(statement + ";\n")
         return command(*psql, *variables, "-f", script, cwd=directory, env=pg_env)
 
+    return psql, pg_env, query
+
+
+class InterruptedChat(ComputeFixture):
+    def json_reply(self, status, payload):
+        if payload.get("id") == "completion-partner" and self.server.requests == 1:
+            self.server.started.set()
+            self.server.release.wait(timeout=12)
+            self.close_connection = True
+            return
+        return super().json_reply(status, payload)
+
+
+def verify_chat_recovery(gateway, directory, settings, session, account, project):
+    port, worker_port, peer_port = int(settings["API_GATEWAY_PORT"]), loopback_port(), loopback_port()
+    psql, pg_env, query = database_fixture(directory, settings)
+    profile_directory = directory / "chat-lease"
+    profile_directory.mkdir()
+    with ExitStack() as stack:
+        profile, servers = stack.enter_context(compute_profile(profile_directory))
+        supplier = servers["partner"]
+        supplier.RequestHandlerClass = InterruptedChat
+        supplier.started, supplier.release = Event(), Event()
+        stack.callback(supplier.release.set)
+        settings = dict(settings, TOKENCRAFT_CORE_CATALOG=profile["catalog"],
+                        TOKENCRAFT_LOCAL_CHAT_BINDINGS=profile["bindings"])
+        worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
+        peer = dict(worker, API_GATEWAY_PORT=str(peer_port))
+        stack.enter_context(service("chat-lease-api", [gateway], directory, settings, lambda: ready(port)))
+        first = stack.enter_context(service("chat-lease-worker", [gateway], directory, worker,
+                                            lambda: ready(worker_port)))
+        second = stack.enter_context(service("chat-lease-peer", [gateway], directory, peer,
+                                             lambda: ready(peer_port)))
+        principal, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
+                            method="POST", headers=session,
+                            body={"name": "Chat recovery fixture", "scopes": ["requests:submit", "requests:read"]})
+        auth = {"Authorization": "Bearer " + principal["token"]}
+        quote, _ = call(port, "/v1/quotes/scoped", 200, method="POST", headers=auth,
+                        body={"model": "fixture-partner", "workload": {
+                            "kind": "text", "max_input_tokens": 64, "max_output_tokens": 16}})
+
+        def submit(key, expected=202):
+            return call(port, "/v1/requests", expected, method="POST",
+                        headers={**auth, "Idempotency-Key": "chat-lease-" + key},
+                        body={"quote_id": quote["id"], "input": quote["input"],
+                              "messages": [{"role": "user", "content": "Synthetic chat lease fixture"}]})[0]
+
+        dispatch_revision = 0
+
+        def set_paused(paused):
+            nonlocal dispatch_revision
+            response, _ = call(port, f"/v1/operations/dispatch?account_id={account}", 200,
+                               method="PUT", headers=session, body={
+                                   "expected_revision": dispatch_revision, "pause_all": paused,
+                                   "paused_providers": [],
+                               })
+            dispatch_revision = response["revision"]
+
+        sent = submit("sent")
+        assert supplier.started.wait(timeout=8), "Expected a provider call before the worker stopped"
+        set_paused(True)
+        pending, aged, legacy = submit("pending"), submit("aged"), submit("legacy")
+        ids = {"sent": sent["id"], "pending": pending["id"], "aged": aged["id"], "legacy": legacy["id"]}
+        with hold_routing_policies(psql, directory, pg_env):
+            set_paused(False)
+            eventually(lambda: query(
+                "SELECT count(*) FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
+                "WHERE r.id IN (:'pending', :'aged', :'legacy') AND r.dispatched_at = r.guarded_dispatch_at "
+                "AND r.provider_submit_started_at IS NULL AND p.lease_until > clock_timestamp()", **ids,
+            ) == "3", "all pre-submission chat leases", timeout=8)
+            set_paused(True)
+            for stopped in (first, second):
+                stopped.kill()
+                stopped.wait(timeout=5)
+        supplier.release.set()
+        assert supplier.requests == 1
+        payload = query("SELECT md5(request_payload) FROM gateway_provider_runs WHERE request_id = :'pending'", **ids)
+        assert payload
+        assert query("SELECT provider_submit_started_at IS NOT NULL AND billable_dispatch_at IS NULL "
+                     "FROM gateway_requests WHERE id = :'sent'", **ids) == "t"
+        # Reproduce the evidence available for an older claim without a pending marker.
+        query("UPDATE gateway_requests SET chat_submission_pending = DEFAULT WHERE id = :'legacy'", **ids)
+        query("UPDATE gateway_requests SET created_at = clock_timestamp() - interval '16 minutes' WHERE id = :'aged'", **ids)
+        query("UPDATE gateway_provider_runs SET lease_until = clock_timestamp() - interval '1 second' "
+              "WHERE request_id IN (:'sent', :'pending', :'aged', :'legacy')", **ids)
+        stack.enter_context(service("replacement-chat-worker", [gateway], directory, worker, lambda: ready(worker_port)))
+
+        wait_for_status(port, pending, auth, "queued", 8)
+        assert query("SELECT md5(request_payload) FROM gateway_provider_runs WHERE request_id = :'pending'", **ids) == payload
+        wait_for_status(port, aged, auth, "failed", 8)
+        assert query("SELECT error_code FROM gateway_provider_runs WHERE request_id = :'aged'", **ids) == "queued_payload_expired"
+        for ambiguous in (sent, legacy):
+            wait_for_status(port, ambiguous, auth, "awaiting_reconciliation", 8)
+        assert query("SELECT count(*) FROM gateway_provider_runs WHERE request_id IN (:'sent', :'legacy') "
+                     "AND request_payload IS NULL AND lease_until IS NULL", **ids) == "2"
+        assert submit("pending", expected=(200, 202))["id"] == pending["id"]
+        set_paused(False)
+        wait_for_status(port, pending, auth, "succeeded", 8)
+        result, _ = call(port, pending["status_url"] + "/result", 200, headers=auth)
+        assert result["result"]["text"] == "partner"
+        assert supplier.requests == 2
+        print("PASS chat lease recovery preserved the unsent request, expired the aged claim, "
+              "and kept authorized and legacy claims in reconciliation")
+
+
+def verify(gateway, directory, settings, session, account, project):
+    port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
+    psql, pg_env, query = database_fixture(directory, settings)
     connector = Connector()
     connector.RequestHandlerClass = ThrottledConnector
     connector.gateway_port = port
@@ -511,6 +621,9 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-provider-throttle-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory), verification=verify)
+    with TemporaryDirectory(prefix="tokencraft-chat-lease-") as directory:
+        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
+                 verification=verify_chat_recovery)
 
 
 if __name__ == "__main__":

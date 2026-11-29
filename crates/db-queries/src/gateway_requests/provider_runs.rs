@@ -86,6 +86,7 @@ pub(super) async fn finish_provider_run_in(
     };
     let updated = sqlx::query!(
         "UPDATE gateway_requests r SET
+            chat_submission_pending = false,
             succeeded_at = CASE WHEN $2::text = 'succeeded' THEN clock_timestamp() END,
             failed_at = CASE WHEN $2 = 'failed' THEN clock_timestamp() END,
             uncertain_at = CASE WHEN $2 = 'uncertain' THEN coalesce(r.uncertain_at, clock_timestamp()) END
@@ -160,24 +161,28 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
         return tx.commit().await;
     }
 
-    // Recheck deadlines after taking the request locks. Only a connector claim
-    // with durable evidence that its current attempt never reached the send
-    // boundary can return to the queue.
+    // Recheck deadlines after taking the request locks. Requeue only when
+    // durable evidence shows the expired claim never reached its send boundary.
     sqlx::query!(
         "WITH current AS MATERIALIZED (
            SELECT r.id, p.accepted_at IS NOT NULL AS acknowledged,
              CASE
                WHEN r.canceled_at IS NOT NULL THEN 'canceled'
                WHEN r.dispatched_at IS NULL THEN 'queue_expired'
-               WHEN r.adapter = 'connector_queue' AND r.guarded_dispatch_at = r.dispatched_at
+               WHEN r.guarded_dispatch_at = r.dispatched_at
                  AND r.uncertain_at IS NULL AND r.content_removed_at IS NULL
                  AND p.accepted_at IS NULL AND p.upstream_handle IS NULL AND p.poll_deadline IS NULL
                  AND p.lease_until <= statement_timestamp() AND p.request_payload IS NOT NULL
-                 AND ((r.connector_submit_started_at IS NULL AND r.billable_dispatch_at IS NULL
-                       AND p.route_retries = '[]'::jsonb)
-                   OR (r.connector_submit_started_at < r.dispatched_at AND p.route_retries <> '[]'::jsonb))
-                 AND NOT EXISTS (SELECT 1 FROM gateway_connector_completions c
-                                 WHERE c.request_id = r.id AND c.received_at IS NOT NULL)
+                 AND (
+                   (r.adapter = 'openai_compatible_chat' AND r.chat_submission_pending
+                     AND r.provider_submit_started_at IS NULL AND r.billable_dispatch_at IS NULL)
+                   OR (r.adapter = 'connector_queue'
+                     AND ((r.connector_submit_started_at IS NULL AND r.billable_dispatch_at IS NULL
+                           AND p.route_retries = '[]'::jsonb)
+                       OR (r.connector_submit_started_at < r.dispatched_at AND p.route_retries <> '[]'::jsonb))
+                     AND NOT EXISTS (SELECT 1 FROM gateway_connector_completions c
+                                     WHERE c.request_id = r.id AND c.received_at IS NOT NULL))
+                 )
                THEN CASE WHEN queue.expired THEN 'queue_expired' ELSE 'requeue' END
                ELSE 'uncertain'
              END AS action
@@ -196,6 +201,7 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
            )
          ), changed AS (
            UPDATE gateway_requests r SET
+               chat_submission_pending = false,
                dispatched_at = CASE WHEN current.action = 'uncertain' THEN r.dispatched_at END,
                failed_at = CASE WHEN current.action = 'queue_expired' THEN clock_timestamp() END,
                uncertain_at = CASE WHEN current.action = 'uncertain' THEN coalesce(r.uncertain_at, clock_timestamp()) END

@@ -66,6 +66,7 @@ pub async fn begin_provider_submission(
          ), boundary AS (
              UPDATE gateway_requests r
              SET dispatched_at = CASE WHEN decision.ready THEN r.dispatched_at END,
+                 chat_submission_pending = false,
                  provider_submit_started_at = CASE WHEN decision.ready THEN decision.submit_started_at
                      ELSE r.provider_submit_started_at END,
                  billable_dispatch_at = CASE WHEN decision.ready AND r.estimated_usd_nanos > 0

@@ -150,6 +150,8 @@ Migration 115 raises the encrypted provider request payload limit to 32 KiB for 
 
 Migration 116 raises the encrypted job and retained input limits to 48 KiB for JSON-encoded chat. It takes short exclusive locks on the provider-run and content-history tables and skips scanning rows covered by the earlier limits. Drain and stop the previous API and worker processes before applying it. Older releases cannot archive or retrieve the larger retained inputs.
 
+Migration 120 records which chat leases are waiting for permission to send. Schema-119 processes can overlap on schema 120. Once all workers are upgraded, an expired chat lease with that evidence can return to the queue within its original admission window. A lease without the marker or with recorded send authorization still requires reconciliation.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.

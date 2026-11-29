@@ -112,7 +112,7 @@ jobs:
           python3 -B scripts/smoke_stream_failover.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify queued provider credential rotation and revocation
         run: python3 -B scripts/smoke_provider_credentials.py target/debug/api-gateway target/debug/admin-cli
-      - name: Verify atomic connector cooldowns and retries
+      - name: Verify provider cooldowns, retries, and expired leases
         run: python3 -B scripts/smoke_provider_throttle.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify rate expiry during budget contention
         run: python3 -B scripts/smoke_rate_admission.py target/debug/api-gateway target/debug/admin-cli
