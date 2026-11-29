@@ -14,9 +14,9 @@ from urllib.parse import urlencode, urlsplit
 
 from postgres_tools import postgres_bin
 import smoke_artifact_downloads as media
-from smoke_cell_faults import BucketHandler, Connector, HeldBucket, eventually, serve
+from smoke_cell_faults import BucketHandler, Connector, HeldBucket, PIXELS, eventually, serve
 from smoke_connector_recovery import wait_for_status
-from smoke_workflow_contract import HOST, call, command, loopback_port, ready, rehearse, service
+from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, ready, rehearse, service, wait_for_run
 
 
 class RestoreBucketHandler(BucketHandler):
@@ -136,6 +136,72 @@ def assert_private_denials(pending, code):
         assert "no-store" in headers["Cache-Control"]
 
 
+def warm_object(bucket, request):
+    with bucket.lock:
+        path, = (path for path in bucket.objects
+                 if path.startswith("/fixture-bucket/tokencraft-artifacts/v1/") and f"/{request}-" in path)
+    return path
+
+
+def verify_workflow_downloads(port, session, account, project, bucket, query, stop_worker):
+    base = f"/v1/projects/{project}"
+    scope = "?" + urlencode({"account_id": account})
+    draft, _ = call(port, base + "/workflows" + scope, 201, method="POST", headers=session, body={
+        "schema": 1, "title": "Workflow output fixture", "max_usd_nanos": 0, "inputs": {},
+        "nodes": [{"id": "image", "title": "Generate image", "kind": "image", "model": "example_image",
+                   "max_usd_nanos": 0, "settings": {"prompt": {"source": "fixed", "value": "Synthetic image"},
+                                                   "aspect_ratio": {"source": "fixed", "value": "1:1"}}}],
+        "outputs": {"image": "image"},
+    })
+    management = base + f"/workflows/{draft['id']}"
+    trial, _ = call(port, management + "/test-runs" + scope, 202, method="POST",
+                    headers={**session, "Idempotency-Key": token_hex(16)},
+                    body={"revision": draft["revision"], "inputs": {}})
+    wait_for_run(port, trial, session)
+    call(port, management + "/versions" + scope, 200, method="POST", headers=session,
+         body={"revision": draft["revision"], "active_version": None})
+    original, _ = call(port, management + "/apps" + scope, 201, method="POST", headers=session, body={
+        "name": "Output fixture", "days": 1, "scopes": ["runs:submit", "runs:read", "outputs:read"],
+    })
+    app = {"Authorization": "Bearer " + original["secret"]}
+    runs = base + f"/workflow-endpoints/{draft['id']}/runs"
+    receipt, _ = call(port, runs, 202, method="POST",
+                      headers={**app, "Idempotency-Key": token_hex(16)}, body={"inputs": {}})
+    state, status_headers = wait_for_run(port, receipt, app)
+    step, = state["steps"]
+    output_url = state["outputs"]["image"]["download_url"]
+    source = warm_object(bucket, step["request"])
+    reads = ((output_url, "GET", source),)
+    rotated, _ = call(port, management + f"/apps/{original['app_id']}/keys" + scope, 201,
+                      method="POST", headers=session, body={"days": 1})
+    new_key = {"Authorization": "Bearer " + rotated["secret"]}
+    with hold_content_reads(port, bucket, app, 401, reads) as pending:
+        call(port, management + f"/keys/{original['key_id']}" + scope, 204, method="DELETE", headers=session)
+    assert_private_denials(pending, "unauthorized")
+    assert call(port, output_url + scope, 200, headers=session)[0] == PIXELS
+    assert call(port, output_url, 200, headers=new_key)[0] == PIXELS
+
+    live, _ = call(port, runs, 202, method="POST",
+                   headers={**new_key, "Idempotency-Key": token_hex(16)}, body={"inputs": {}})
+    current, _ = wait_for_run(port, live, new_key)
+    child, = current["steps"]
+    live_url = current["outputs"]["image"]["download_url"]
+    live_read = (live_url + scope, "GET", warm_object(bucket, child["request"]))
+
+    stop_worker()
+    with hold_content_reads(port, bucket, new_key, 404, reads) as pending:
+        query(receipt["id"], "UPDATE workflow_runs SET updated_at = now() - interval '8 days' WHERE id = :'request';")
+        assert query(receipt["id"], "SELECT content IS NOT NULL FROM workflow_runs WHERE id = :'request';") == "t"
+    assert_private_denials(pending, "not_found")
+    expired, _ = call(port, receipt["status_url"], 200,
+                      headers={**new_key, "If-None-Match": status_headers["ETag"]})
+    assert expired["status"] == "succeeded" and "outputs" not in expired
+    with bucket.lock:
+        assert source in bucket.objects
+    print("PASS pending workflow output reads respected key revocation and the run retention deadline")
+    return live_read, new_key
+
+
 def verify(gateway, directory, settings, session, account, project):
     media.DURATION = 1
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
@@ -151,13 +217,18 @@ def verify(gateway, directory, settings, session, account, project):
         connector.RequestHandlerClass = media.AudioConnectorHandler
         connector.audio = media.make_audio()
         stack.enter_context(serve(connector))
+        image = stack.enter_context(serve(Connector()))
         bindings = directory / "restore-bindings.json"
         bindings.write_text(json.dumps({"version": 1, "bindings": [{
             "name": "audio", "revision": "restore-fixture",
             "origin": f"http://{HOST}:{connector.server_port}/", "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_AUDIO",
+        }, {
+            "name": "example", "revision": "restore-fixture",
+            "origin": f"http://{HOST}:{image.server_port}/", "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_IMAGE",
         }]}))
         catalog = directory / "restore-catalog.json"
-        catalog.write_text(json.dumps({"version": 1, "offers": [{
+        image_offer, = json.loads((ROOT / "examples/connector/catalog.json").read_bytes())["offers"]
+        catalog.write_text(json.dumps({"version": 1, "offers": [image_offer, {
             "id": "fixture_audio", "provider": "self_hosted", "model": "fixture_audio",
             "adapter": "connector_queue", "upstream_model": "fixture-audio", "local_binding": "audio",
             "pricing": {"kind": "audio", "usd_nanos_per_second": 0, "durations_seconds": [1], "format": "wav"},
@@ -166,6 +237,7 @@ def verify(gateway, directory, settings, session, account, project):
         legacy.mkdir(mode=0o700)
         settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(catalog), TOKENCRAFT_CONNECTORS=str(bindings),
                         TOKENCRAFT_CONNECTOR_TOKEN_AUDIO=connector.token,
+                        TOKENCRAFT_CONNECTOR_TOKEN_IMAGE=image.token,
                         TOKENCRAFT_CONTENT_ARCHIVE_DIR=str(legacy),
                         TOKENCRAFT_CONTENT_ARCHIVE_S3_ENDPOINT=f"http://{HOST}:{bucket.server_port}",
                         TOKENCRAFT_CONTENT_ARCHIVE_S3_BUCKET="fixture-bucket",
@@ -356,9 +428,6 @@ def verify(gateway, directory, settings, session, account, project):
         warm_id, _ = submit_audio()
         warm_result, _ = call(port, f"/v1/requests/{warm_id}/result", 200, headers=auth)
         warm_url = warm_result["result"]["audio"]["url"]
-        with bucket.lock:
-            warm_path, = (path for path in bucket.objects
-                          if path.startswith("/fixture-bucket/tokencraft-artifacts/v1/") and f"/{warm_id}-" in path)
         routes = f"/v1/requests/{kept}/content"
         read_key, _ = call(port, f"/v1/projects/{project}/service-principals" + admin_scope, 201,
                            method="POST", headers=session, body={
@@ -369,7 +438,7 @@ def verify(gateway, directory, settings, session, account, project):
         reads = (
             (routes + "/retrieve", "POST", kept_paths[0]),
             (routes + "/artifacts/0", "GET", kept_paths[1]),
-            (warm_url, "GET", warm_path),
+            (warm_url, "GET", warm_object(bucket, warm_id)),
         )
         with hold_content_reads(port, bucket, reader, 401, reads) as pending:
             call(port, f"/v1/projects/{project}/keys/{read_key['id']}" + admin_scope, 204,
@@ -379,10 +448,12 @@ def verify(gateway, directory, settings, session, account, project):
         assert call(port, routes + "/artifacts/0", 200, headers=auth)[0] == connector.audio
         print("PASS a revoked project credential received private denials for all pending content reads")
 
-        # Hold both storage reads while the metadata expires. Stop cleanup to verify that
-        # the read endpoints independently enforce expiry while ciphertext still exists.
-        archive_worker.terminate()
-        assert archive_worker.wait(timeout=8) == 0
+        def stop_worker():
+            archive_worker.terminate()
+            assert archive_worker.wait(timeout=8) == 0
+
+        workflow_read, workflow_key = verify_workflow_downloads(port, session, account, project, bucket, query, stop_worker)
+        # Cleanup is stopped so expiry can be checked while ciphertext still exists.
         object_prefix = f"/fixture-bucket/tokencraft-content/v1/{primary_id}"
         expiring = (
             (primary_history + "/artifacts/0", "GET", object_prefix + "-0.tcm"),
@@ -406,13 +477,14 @@ def verify(gateway, directory, settings, session, account, project):
         assert query(failed, reserved + " AND state = 'failed' AND retrieval_submissions = 0;") == "2"
         print("PASS a corrupt archived object retired its held sibling without requesting either restore")
 
-        session_read = ((routes + "/retrieve" + scope, "POST", kept_paths[0]),)
+        session_read = ((routes + "/retrieve" + scope, "POST", kept_paths[0]), workflow_read)
         with hold_content_reads(port, bucket, session, 401, session_read) as pending:
             call(port, "/v1/auth/logout", 200, method="POST", headers=session)
         assert_private_denials(pending, "unauthorized")
         manifest, _ = call(port, routes + "/retrieve", 200, method="POST", headers=auth)
         assert manifest["phase"] == "archived"
-        print("PASS session logout took effect before a pending archive read returned")
+        assert call(port, workflow_read[0], 200, headers=workflow_key)[0] == PIXELS
+        print("PASS session logout took effect before pending archive and workflow reads returned")
 
 
 def main():

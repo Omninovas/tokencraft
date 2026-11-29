@@ -5,6 +5,7 @@
 use axum::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
+use axum::http::HeaderMap;
 use chrono::Utc;
 
 use db_queries::{sessions, users, Session, User};
@@ -26,14 +27,8 @@ impl AuthContext {
   pub fn is_impersonation(&self) -> bool {
     self.session.impersonator_user_id.is_some()
   }
-}
-
-#[async_trait]
-impl FromRequestParts<AppState> for AuthContext {
-  type Rejection = ApiError;
-
-  async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
-    let token = read_session_token(&parts.headers)
+  pub(crate) async fn authenticate(headers: &HeaderMap, state: &AppState) -> Result<Self, ApiError> {
+    let token = read_session_token(headers)
       .ok_or_else(|| ApiError::Unauthorized("authentication required".into()))?;
 
     // 1. Signature + expiry (cheap, no DB).
@@ -65,5 +60,14 @@ impl FromRequestParts<AppState> for AuthContext {
     }
 
     Ok(AuthContext { user, session })
+  }
+}
+
+#[async_trait]
+impl FromRequestParts<AppState> for AuthContext {
+  type Rejection = ApiError;
+
+  async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ApiError> {
+    Self::authenticate(&parts.headers, state).await
   }
 }

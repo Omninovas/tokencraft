@@ -842,30 +842,49 @@ pub(super) async fn asset(
         .ok_or_else(management::missing)?;
     let graph = management::decode(row.graph.clone())?;
     let progress = runner::State::read(&security, &row)?.ok_or_else(management::missing)?;
-    let request = match graph
+    let response = match graph
         .outputs
         .get(&path.name)
         .and_then(|source| progress.outputs.get(source))
     {
-        Some(Output::Image { request_id } | Output::Video { request_id }) => request_id,
+        Some(Output::Image { request_id } | Output::Video { request_id }) => {
+            artifacts::download_for_scope(
+                artifacts::ScopedDownload {
+                    pool: &state.pool,
+                    scope: runner::scope(&row),
+                    runtime: providers.as_deref(),
+                    request: request_id,
+                    slot: 0,
+                },
+                &downloads,
+                None,
+            )
+            .await
+        }
         Some(Output::Tool { node, .. }) => {
             let permit = downloads.tool()?;
-            return super::tool_execution::download(&state.pool, &security, &row, node, &path.name, permit).await;
+            super::tool_execution::download(&state.pool, &security, &row, node, &path.name, permit).await
         }
         _ => return Err(management::missing()),
     };
-    artifacts::download_for_scope(
-        artifacts::ScopedDownload {
-            pool: &state.pool,
-            scope: runner::scope(&row),
-            runtime: providers.as_deref(),
-            request,
-            slot: 0,
-        },
-        &downloads,
-        None,
-    )
-    .await
+    let session = if headers.contains_key(header::AUTHORIZATION) {
+        None
+    } else {
+        Some(AuthContext::authenticate(&headers, &state).await?)
+    };
+    let current = access
+        .reader(session.as_ref(), ReadQuery {
+            account_id: Some(reader.account.clone()),
+            include_execution: false,
+        }, Permission::Outputs)
+        .await?;
+    if current.account != reader.account || !db::output_available(
+        &state.pool, access.scope(&current.account), &path.run, row.revision,
+        current.actor.as_ref().map(WorkflowAppId::as_str),
+    ).await? {
+        return Err(management::missing());
+    }
+    response
 }
 
 pub(super) async fn contract(
