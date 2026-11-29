@@ -80,6 +80,8 @@ async fn usage_in_month<'e>(
 ) -> sqlx::Result<MonthlyBudget> {
     // Keep UTC month bounds in the index conditions of generic prepared plans.
     // Requests with a workflow budget use its original month instead of their creation date.
+    // A canceled guarded claim releases its estimate when no send was authorized.
+    // Preserve accounting for dispatched mock and legacy requests and for authorized calls.
     macro_rules! select_usage {
         ($project:literal, $request_attribution:literal, $workflow_attribution:literal) => {
             sqlx::query_as!(
@@ -94,7 +96,10 @@ async fn usage_in_month<'e>(
                     GREATEST(r.budget_reserved_usd_nanos, r.estimated_usd_nanos) AS amount
              FROM gateway_requests r
              WHERE r.account_id = $1 AND "# + $project + r#"
-               AND (r.canceled_at IS NULL OR r.dispatched_at IS NOT NULL)
+               AND (r.canceled_at IS NULL OR r.billable_dispatch_at IS NOT NULL
+                    OR r.connector_submit_started_at IS NOT NULL
+                    OR (r.dispatched_at IS NOT NULL AND (r.adapter = 'mock'
+                        OR r.guarded_dispatch_at IS DISTINCT FROM r.dispatched_at)))
            ), request_reservations AS (
              SELECT r.amount FROM request_amounts r CROSS JOIN period p
              WHERE r.workflow_budget_month_start IS NULL AND r.created_at >= p.start AND r.created_at < p.next_month

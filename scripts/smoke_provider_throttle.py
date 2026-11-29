@@ -125,10 +125,11 @@ def verify(gateway, directory, settings, session, account, project):
         second_worker = stack.enter_context(service("throttle-peer", [gateway], directory, peer,
                                                     lambda: ready(peer_port)))
 
-        def auth_for(project_id):
+        def auth_for(project_id, client_ref=None):
             key, _ = call(port, f"/v1/projects/{project_id}/service-principals?account_id={account}", 201,
                           method="POST", headers=session,
-                          body={"name": "Throttle fixture", "scopes": ["requests:submit", "requests:read"]})
+                          body={"name": "Throttle fixture", "client_ref": client_ref,
+                                "scopes": ["requests:submit", "requests:read", "requests:cancel"]})
             return {"Authorization": "Bearer " + key["token"]}
 
         auth = auth_for(project)
@@ -136,8 +137,8 @@ def verify(gateway, directory, settings, session, account, project):
                           headers=session, body={"name": "Independent connector scope"})
         sibling_auth = auth_for(sibling["id"])
 
-        def submit(model, *, key=None, caller=auth, prompt="fixture"):
-            return call(port, "/v1/image", (200, 202), method="POST",
+        def submit(model, *, key=None, caller=auth, prompt="fixture", expected=(200, 202)):
+            return call(port, "/v1/image", expected, method="POST",
                         headers={**caller, "Idempotency-Key": key or "throttle-" + model},
                         body={"model": model, "task": "text_to_image", "prompt": prompt,
                               "count": 1, "aspect_ratio": "1:1"})[0]
@@ -289,6 +290,7 @@ def verify(gateway, directory, settings, session, account, project):
         set_paused(False)
         sent = submit("boundary_image", key="lease-after-send", prompt="Hold acknowledgement")
         assert connector.started.wait(timeout=5), "Expected a supplier submission without a saved handle"
+        call(port, f"/v1/requests/{sent['id']}/cancel", 409, method="POST", headers=auth, body={})
         set_paused(True)
         pending = submit("boundary_image", key="lease-before-send", prompt="Healthy follow-on")
         aged = submit("boundary_image", key="lease-after-queue-window", prompt="Healthy follow-on")
@@ -347,6 +349,71 @@ def verify(gateway, directory, settings, session, account, project):
             }
         print("PASS expired leases recovered two unsent claims, expired an aged claim, "
               "and reconciled a sent job without resubmitting")
+
+        budget_project, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST", headers=session,
+                                 body={"name": "Cancellation budget"})
+        budget_project = budget_project["id"]
+        budget_auth = auth_for(budget_project, "cancel-fixture")
+        organization = f"/v1/routing-policy?account_id={account}"
+        scoped_policy = organization + f"&project_id={budget_project}"
+        client = f"/v1/projects/{budget_project}/client-budgets/cancel-fixture?account_id={account}"
+
+        def reserved():
+            org, _ = call(port, organization, 200, headers=session)
+            project_view, _ = call(port, scoped_policy, 200, headers=session)
+            client_view, _ = call(port, client, 200, headers=session)
+            return (int(org["monthly_budget"]["reserved_usd_nanos"]),
+                    int(project_view["monthly_budget"]["reserved_usd_nanos"]), int(client_view["reserved_usd_nanos"]))
+
+        for path, limit in ((organization, 1_000_000_000), (scoped_policy, price)):
+            call(port, path, 200, method="PUT", headers=session,
+                 body={"expected_revision": 0, "policy": {"monthly_estimated_budget_usd_nanos": limit}})
+        call(port, client, 200, method="PUT", headers=session,
+             body={"expected_revision": 0, "limit_usd_nanos": price})
+        org_before, empty_project, empty_client = reserved()
+        assert (empty_project, empty_client) == (0, 0)
+        call(port, organization, 200, method="PUT", headers=session, body={
+            "expected_revision": 1, "policy": {"monthly_estimated_budget_usd_nanos": org_before + price},
+        })
+
+        set_paused(True)
+        pending = submit("boundary_image", key="budget-before-cancellation", caller=budget_auth, prompt="Healthy follow-on")
+        assert reserved() == (org_before + price, price, price)
+        replacement = dict(key="budget-after-cancellation", caller=budget_auth, prompt="Healthy follow-on")
+        assert submit("boundary_image", expected=409, **replacement)["error"]["code"] == "monthly_budget_exceeded"
+
+        request = pending["id"]
+        cancel_path = f"/v1/requests/{request}/cancel"
+        with hold_routing_policies(psql, directory, pg_env):
+            set_paused(False)
+            eventually(lambda: query(
+                "SELECT dispatched_at = guarded_dispatch_at AND billable_dispatch_at IS NULL "
+                "AND connector_submit_started_at IS NULL FROM gateway_requests WHERE id = :'request'", request=request,
+            ) == "t", "the paid job to be claimed before authorization", timeout=5)
+            set_paused(True)
+            result, _ = call(port, cancel_path, 200, method="POST", headers=budget_auth, body={})
+            assert result["status"] == "canceled"
+
+        replay, _ = call(port, cancel_path, 200, method="POST", headers=budget_auth, body={})
+        assert replay["status"] == "canceled" and replay["id"] == request
+        assert query(
+            "SELECT r.dispatched_at IS NOT NULL AND r.billable_dispatch_at IS NULL AND p.request_payload IS NULL "
+            "AND p.lease_until IS NULL FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
+            "WHERE r.id = :'request'", request=request,
+        ) == "t"
+        assert reserved() == (org_before, 0, 0), "An unsent canceled claim retained its estimate"
+        admitted = submit("boundary_image", **replacement)
+        set_paused(False)
+        wait_for_status(port, admitted, budget_auth, "succeeded", 8)
+        with connector.lock:
+            assert connector.jobs[request] == 0 and connector.jobs[admitted["id"]] == 1
+        assert reserved() == (org_before + price, price, price)
+        print("PASS cancelling an unsent paid claim released all three budgets and admitted a replacement")
+
+        # A historical dispatch without the guarded claim marker may have reached the supplier.
+        query("UPDATE gateway_requests SET guarded_dispatch_at = NULL WHERE id = :'request'", request=request)
+        assert reserved() == (org_before + 2 * price, 2 * price, 2 * price)
+        print("PASS budget accounting retained a canceled historical dispatch without a claim marker")
 
 
 def main():
