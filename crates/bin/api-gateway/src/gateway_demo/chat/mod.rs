@@ -8,7 +8,7 @@ use axum::extract::{rejection::JsonRejection, FromRequestParts, State};
 use axum::http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use db_queries::gateway_requests::{chat_streams, RequestScope};
+use db_queries::gateway_requests::{chat_streams, RequestLocation, RequestScope};
 use ids::GatewayRequestId;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -293,7 +293,7 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a s
         })
 }
 
-async fn bearer(headers: &HeaderMap, state: &AppState) -> Result<GatewayCaller, ChatError> {
+fn bearer_header(headers: &HeaderMap) -> Result<HeaderValue, ChatError> {
     let secret = header(headers, "authorization")?
         .and_then(|value| value.split_once(' '))
         .filter(|(scheme, secret)| {
@@ -309,12 +309,15 @@ async fn bearer(headers: &HeaderMap, state: &AppState) -> Result<GatewayCaller, 
                 "Supply a TokenCraft bearer key.",
             )
         })?;
-    // Reuse the shared API-key extractor with just the bearer header for this protocol.
-    let (mut parts, _) = Request::new(()).into_parts();
     let mut value = HeaderValue::from_str(&format!("Bearer {secret}"))
         .expect("the bearer syntax was validated");
     value.set_sensitive(true);
-    parts.headers.insert(AUTHORIZATION, value);
+    Ok(value)
+}
+
+async fn bearer(headers: &HeaderMap, state: &AppState) -> Result<GatewayCaller, ChatError> {
+    let (mut parts, _) = Request::new(()).into_parts();
+    parts.headers.insert(AUTHORIZATION, bearer_header(headers)?);
     let caller = GatewayCaller::from_request_parts(&mut parts, state).await?;
     if matches!(caller, GatewayCaller::Account(Caller::Session(_))) {
         return Err(ChatError::new(
@@ -324,6 +327,45 @@ async fn bearer(headers: &HeaderMap, state: &AppState) -> Result<GatewayCaller, 
         ));
     }
     Ok(caller)
+}
+
+struct ReadAccess {
+    location: RequestLocation,
+    headers: HeaderMap,
+}
+
+impl ReadAccess {
+    fn new(scope: RequestScope<'_>, headers: &HeaderMap) -> Result<Self, ChatError> {
+        let mut authorization = HeaderMap::new();
+        authorization.insert(AUTHORIZATION, bearer_header(headers)?);
+        Ok(Self {
+            location: RequestLocation {
+                account_id: scope.account.clone(),
+                project_id: scope.project.clone(),
+                client_ref: scope.client_ref.map(str::to_owned),
+            },
+            headers: authorization,
+        })
+    }
+
+    fn scope(&self) -> RequestScope<'_> {
+        RequestScope {
+            account: &self.location.account_id,
+            project: &self.location.project_id,
+            client_ref: self.location.client_ref.as_deref(),
+        }
+    }
+
+    async fn confirm(&self, state: &AppState) -> Result<(), ChatError> {
+        let scope = self.scope();
+        let current = access::ReadRecheck { state, headers: self.headers.clone() }
+            .authorize(scope, Permission::ReadRequests)
+            .await?;
+        if current.for_client(scope.client_ref)?.client_ref != scope.client_ref {
+            return Err(ApiError::NotFound("request scope is unavailable".into()).into());
+        }
+        Ok(())
+    }
 }
 
 /// Create a buffered or streamed text chat completion.
@@ -433,6 +475,7 @@ async fn execute(
             generated.as_str()
         }
     };
+    let read = ReadAccess::new(scope, &headers)?;
     let (accepted, _) = requests::submit(
         &state.pool,
         &catalog,
@@ -450,27 +493,19 @@ async fn execute(
             providers.expect("admission required a configured provider"),
             accepted,
             model,
-            headers,
+            read,
             wire,
             slot,
         ));
     }
-    let completion = tokio::time::timeout(WAIT, async {
-        let progress = wait_for_terminal(&state.pool, scope, &accepted.id).await?;
+    let response = async {
+        let progress = wait_for_terminal(&state.pool, read.scope(), &accepted.id).await?;
         match progress.status {
             RequestStatus::Succeeded => {
-                let caller = bearer(&headers, &state).await?;
-                let read_access = access::resolve(
-                    &state,
-                    caller,
-                    ScopeQuery::default(),
-                    Permission::ReadRequests,
-                )
-                .await?;
                 let result = requests::provider_result(
                     &state.pool,
                     Some(runtime),
-                    read_access.for_client(client)?,
+                    read.scope(),
                     &accepted.id,
                 )
                 .await
@@ -540,6 +575,11 @@ async fn execute(
                 unreachable!("wait returns only settled states")
             }
         }
+    };
+    let completion = tokio::time::timeout(WAIT, async {
+        let response = response.await;
+        read.confirm(&state).await?;
+        response
     })
     .await
     .map_err(|_| {

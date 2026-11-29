@@ -31,6 +31,8 @@ Flat media submissions and previews, native request submissions, Chat Completion
 
 The gateway ends an SSE read when it cannot queue another frame for 10 seconds or reaches its 45-second delivery deadline. It sends `stream_backpressure` or `request_pending` if the connection can accept the error frame. The worker continues processing any unfinished request. Poll the URL in `Location` or replay the original request and idempotency key. The gateway releases the reader slot before recording detachment in the trace and may skip that trace write during database contention.
 
+For buffered and streamed text, the gateway rechecks the bearer key against the original account, project, and client after reading stored output. It checks again before queueing a frame that waited for space. A revoked key loses delivery access, and frames already queued may still drain. An active key for the same service principal can replay the accepted request.
+
 Automatic quotes retain `input.model: "auto"` for submission and idempotent replay. Match `selected_offer_id` to a candidate to find its resolved `model`. Model request status and usage use the resolved model. [Routing policy precedence](deployment.md#routing-policy-precedence)
 
 Signed quotes bind the resolved account, project, and client reference. With a shared project key, send `client_ref` in the scoped quote's query and the same value in the native submission body. On a flat media endpoint, send `X-TokenCraft-Client-Ref` on both the dry run and submission. Keys already bound to a client inherit that reference. If the attribution changes, obtain a fresh quote.

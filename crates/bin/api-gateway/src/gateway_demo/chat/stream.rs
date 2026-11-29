@@ -1,6 +1,6 @@
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::{convert::Infallible, future::Future, sync::Arc, time::Duration};
 
-use axum::http::{header::AUTHORIZATION, HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderValue, StatusCode};
 use axum::response::{
     sse::{Event, KeepAlive, Sse},
     IntoResponse, Response,
@@ -11,9 +11,8 @@ use tokio::sync::{mpsc, OwnedSemaphorePermit};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
-    access, bearer, header, request_headers, requests, responses, supported_finish_reason,
-    AcceptedRequest, ChatError, Permission, RequestStatus, ScopeQuery, Wire, CLIENT_REF,
-    X_SHOULD_RETRY,
+    request_headers, requests, responses, supported_finish_reason, AcceptedRequest, ChatError,
+    ReadAccess, RequestStatus, Wire, X_SHOULD_RETRY,
 };
 use crate::error::ApiError;
 use crate::gateway_demo::providers::{stream_chunk_purpose, ProviderRuntime};
@@ -29,27 +28,19 @@ pub(super) fn response(
     runtime: Arc<ProviderRuntime>,
     accepted: AcceptedRequest,
     model: String,
-    headers: HeaderMap,
+    read: ReadAccess,
     wire: Wire,
     permit: OwnedSemaphorePermit,
 ) -> Response {
     let mut response = request_headers(&accepted);
     response.insert(X_SHOULD_RETRY, HeaderValue::from_static("false"));
     response.insert("x-accel-buffering", HeaderValue::from_static("no"));
-    let mut auth = HeaderMap::new();
-    if let Some(mut token) = headers.get(AUTHORIZATION).cloned() {
-        token.set_sensitive(true);
-        auth.insert(AUTHORIZATION, token);
-    }
-    if let Some(client) = headers.get(CLIENT_REF).cloned() {
-        auth.insert(CLIENT_REF, client);
-    }
     let reader = Reader {
         state,
         runtime,
         accepted,
         model,
-        auth,
+        read,
         wire,
     };
     let (send, receive) = mpsc::channel(8);
@@ -66,7 +57,7 @@ struct Reader {
     runtime: Arc<ProviderRuntime>,
     accepted: AcceptedRequest,
     model: String,
-    auth: HeaderMap,
+    read: ReadAccess,
     wire: Wire,
 }
 
@@ -139,26 +130,18 @@ impl Reader {
         responses_stream: &mut responses::Stream,
     ) -> Result<(), ChatError> {
         let id = &self.accepted.id;
-        let client = header(&self.auth, CLIENT_REF)?;
+        let scope = self.read.scope();
         let mut after = 0;
         let mut sent_bytes = 0;
         let mut response_started = false;
         let mut item_started = false;
         let mut delay = Duration::from_millis(100);
         loop {
-            let caller = bearer(&self.auth, &self.state).await?;
-            let access = access::resolve(
-                &self.state,
-                caller,
-                ScopeQuery::default(),
-                Permission::ReadRequests,
-            )
-            .await?;
-            let scope = access.for_client(client)?;
             let page = chat_streams::read(&self.state.pool, scope, id, Some(after))
                 .await
-                .map_err(ApiError::from)?
-                .ok_or_else(|| ApiError::NotFound("request not found".into()))?;
+                .map_err(ApiError::from)?;
+            self.read.confirm(&self.state).await?;
+            let page = page.ok_or_else(|| ApiError::NotFound("request not found".into()))?;
             if page.content_removed_at.is_some() {
                 return Err(ChatError::new(
                     StatusCode::GONE,
@@ -177,7 +160,10 @@ impl Reader {
                 }),
             };
             if let Some(lifecycle) = lifecycle.as_ref().filter(|_| !response_started) {
-                if !delivery.emit_all(responses_stream.created(lifecycle)).await {
+                if !self
+                    .emit_all(delivery, responses_stream.created(lifecycle))
+                    .await?
+                {
                     return Ok(());
                 }
                 response_started = true;
@@ -186,9 +172,8 @@ impl Reader {
             {
                 let sent = match &lifecycle {
                     Some(lifecycle) => {
-                        delivery
-                            .emit_all(responses_stream.start_item(lifecycle))
-                            .await
+                        self.emit_all(delivery, responses_stream.start_item(lifecycle))
+                            .await?
                     }
                     None => {
                         self.emit_chat(
@@ -197,7 +182,7 @@ impl Reader {
                             json!([choice(json!({"role":"assistant"}), Value::Null)]),
                             None,
                         )
-                        .await
+                        .await?
                     }
                 };
                 if !sent {
@@ -223,7 +208,10 @@ impl Reader {
                 after = chunk.ordinal;
                 sent_bytes += text.len();
                 let sent = match &lifecycle {
-                    Some(lifecycle) => delivery.emit(responses_stream.delta(lifecycle, text)).await,
+                    Some(lifecycle) => {
+                        self.emit(delivery, responses_stream.delta(lifecycle, text))
+                            .await?
+                    }
                     None => {
                         self.emit_chat(
                             delivery,
@@ -231,7 +219,7 @@ impl Reader {
                             json!([choice(json!({"content":text}), Value::Null)]),
                             None,
                         )
-                        .await
+                        .await?
                     }
                 };
                 if !sent {
@@ -250,16 +238,18 @@ impl Reader {
                 RequestStatus::Succeeded => {
                     let result =
                         requests::provider_result(&self.state.pool, Some(&self.runtime), scope, id)
-                            .await
-                            .map_err(|error| match error {
-                                ApiError::NotFound(_) => ChatError::new(
-                                    StatusCode::GONE,
-                                    "result_expired",
-                                    "The completion text has expired.",
-                                ),
-                                other => other.into(),
-                            })?
-                            .result;
+                            .await;
+                    self.read.confirm(&self.state).await?;
+                    let result = result
+                        .map_err(|error| match error {
+                            ApiError::NotFound(_) => ChatError::new(
+                                StatusCode::GONE,
+                                "result_expired",
+                                "The completion text has expired.",
+                            ),
+                            other => other.into(),
+                        })?
+                        .result;
                     if result.text.len() != sent_bytes {
                         return Err(stream_unavailable());
                     }
@@ -272,7 +262,8 @@ impl Reader {
                             completed_at,
                             page.token_counts,
                         );
-                        delivery.emit_all(responses_stream.finish(response)).await;
+                        self.emit_all(delivery, responses_stream.finish(response))
+                            .await?;
                         return Ok(());
                     }
                     if !self
@@ -282,7 +273,7 @@ impl Reader {
                             json!([choice(json!({}), json!(result.finish_reason))]),
                             None,
                         )
-                        .await
+                        .await?
                     {
                         return Ok(());
                     }
@@ -297,13 +288,13 @@ impl Reader {
                                 "total_tokens": i64::from(prompt) + i64::from(completion)});
                             if !self
                                 .emit_chat(delivery, created, json!([]), Some(usage))
-                                .await
+                                .await?
                             {
                                 return Ok(());
                             }
                         }
                     }
-                    delivery.emit(Event::default().data("[DONE]")).await;
+                    self.emit(delivery, Event::default().data("[DONE]")).await?;
                     return Ok(());
                 }
                 RequestStatus::AwaitingReconciliation => return Err(ChatError::new(
@@ -335,7 +326,7 @@ impl Reader {
         created: i64,
         choices: Value,
         usage: Option<Value>,
-    ) -> bool {
+    ) -> Result<bool, ChatError> {
         let mut payload = json!({
             "id": self.accepted.id, "object": "chat.completion.chunk",
             "created": created, "model": self.model, "choices": choices
@@ -348,9 +339,27 @@ impl Reader {
         ) {
             payload["usage"] = usage.unwrap_or(Value::Null);
         }
-        delivery
-            .emit(Event::default().data(payload.to_string()))
+        self.emit(delivery, Event::default().data(payload.to_string()))
             .await
+    }
+
+    async fn emit(&self, delivery: &mut Delivery<'_>, event: Event) -> Result<bool, ChatError> {
+        delivery
+            .emit(event, || self.read.confirm(&self.state))
+            .await
+    }
+
+    async fn emit_all<const N: usize>(
+        &self,
+        delivery: &mut Delivery<'_>,
+        events: [Event; N],
+    ) -> Result<bool, ChatError> {
+        for event in events {
+            if !self.emit(delivery, event).await? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 }
 
@@ -371,27 +380,34 @@ impl<'a> Delivery<'a> {
         }
     }
 
-    async fn emit(&mut self, event: Event) -> bool {
-        match self.send.send_timeout(Ok(event), self.wait).await {
-            Ok(()) => {
-                self.queued += 1;
-                true
+    async fn emit<Fut>(
+        &mut self,
+        event: Event,
+        confirm: impl FnOnce() -> Fut,
+    ) -> Result<bool, ChatError>
+    where
+        Fut: Future<Output = Result<(), ChatError>>,
+    {
+        let permit = match self.send.try_reserve() {
+            Ok(permit) => permit,
+            Err(mpsc::error::TrySendError::Closed(())) => return Ok(false),
+            Err(mpsc::error::TrySendError::Full(())) => {
+                let permit = match tokio::time::timeout(self.wait, self.send.reserve()).await {
+                    Ok(Ok(permit)) => permit,
+                    Ok(Err(_)) => return Ok(false),
+                    Err(_) => {
+                        self.stalled = true;
+                        return Ok(false);
+                    }
+                };
+                // The permission check for this page predates the queue wait.
+                confirm().await?;
+                permit
             }
-            Err(mpsc::error::SendTimeoutError::Closed(_)) => false,
-            Err(mpsc::error::SendTimeoutError::Timeout(_)) => {
-                self.stalled = true;
-                false
-            }
-        }
-    }
-
-    async fn emit_all<const N: usize>(&mut self, events: [Event; N]) -> bool {
-        for event in events {
-            if !self.emit(event).await {
-                return false;
-            }
-        }
-        true
+        };
+        permit.send(Ok(event));
+        self.queued += 1;
+        Ok(true)
     }
 }
 
@@ -415,8 +431,17 @@ mod tests {
     async fn a_full_delivery_queue_times_out_without_dropping_queued_events() {
         let (send, mut receive) = mpsc::channel(1);
         let mut delivery = Delivery::new(&send, Duration::from_millis(5));
-        assert!(delivery.emit(Event::default().data("first")).await);
-        assert!(!delivery.emit(Event::default().data("second")).await);
+        let confirm = || async { panic!("no frame should wait for authorization here") };
+        assert!(matches!(
+            delivery.emit(Event::default().data("first"), confirm).await,
+            Ok(true)
+        ));
+        assert!(matches!(
+            delivery
+                .emit(Event::default().data("second"), confirm)
+                .await,
+            Ok(false)
+        ));
         assert!(delivery.stalled);
         assert_eq!(delivery.queued, 1);
         assert!(receive.try_recv().is_ok());
@@ -431,8 +456,36 @@ mod tests {
         let (send, receive) = mpsc::channel(1);
         drop(receive);
         let mut delivery = Delivery::new(&send, DELIVERY_WAIT);
-        assert!(!delivery.emit(Event::default().data("closed")).await);
+        let confirm = || async { panic!("a closed queue cannot deliver a frame") };
+        assert!(matches!(
+            delivery
+                .emit(Event::default().data("closed"), confirm)
+                .await,
+            Ok(false)
+        ));
         assert!(!delivery.stalled);
         assert_eq!(delivery.queued, 0);
+    }
+
+    #[tokio::test]
+    async fn a_waiting_frame_requires_fresh_authorization_before_queueing() {
+        let (send, mut receive) = mpsc::channel(1);
+        assert!(send.try_send(Ok(Event::default().data("first"))).is_ok());
+        let mut delivery = Delivery::new(&send, DELIVERY_WAIT);
+        let pending = delivery.emit(Event::default().data("waiting"), || async {
+            Err(ApiError::Unauthorized("credential is no longer valid".into()).into())
+        });
+        let mut pending = std::pin::pin!(pending);
+        let waits_for_space = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(pending.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(waits_for_space);
+        assert!(receive.try_recv().is_ok());
+        assert!(pending.await.is_err());
+        assert!(matches!(
+            receive.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
     }
 }

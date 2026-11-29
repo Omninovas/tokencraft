@@ -303,14 +303,28 @@ def run(gateway, directory, settings, session, account, project):
             lambda: call(ingress, "/_tokencraft/ingress-ready", 200)[0] == b""))
         assert api_states(stats_path) == {api: "UP"}
 
+        project_path = f"/v1/projects/{project}"
+        account_query = f"?account_id={account}"
+
         def project_key(client_ref):
-            grant, _ = call(api, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
+            grant, _ = call(api, project_path + "/service-principals" + account_query, 201,
                 headers=session, method="POST", body={"name": client_ref, "client_ref": client_ref,
                     "scopes": ["requests:submit", "requests:read"]})
-            return {**FORWARDED, "Authorization": f"Bearer {grant['token']}"}
+            return grant
 
-        auth = project_key("stream-client")
-        other = project_key("sibling-client")
+        grant = project_key("stream-client")
+
+        def rotate_key(port):
+            path = project_path + f"/service-principals/{grant['principal_id']}/keys" + account_query
+            rotated, _ = call(port, path, 201, headers=session, method="POST", body={})
+            return rotated
+
+        def revoke_key(port, key):
+            path = project_path + f"/keys/{key['id']}" + account_query
+            call(port, path, 204, headers=session, method="DELETE")
+
+        auth = {**FORWARDED, "Authorization": f"Bearer {grant['token']}"}
+        other = {**FORWARDED, "Authorization": f"Bearer {project_key('sibling-client')['token']}"}
         submission = {**auth, "Content-Type": "application/json", "Idempotency-Key": "sse-recovery"}
         prompt = "Two fixture chunks"
         body = json.dumps({"model": MODEL, "stream": True, "max_tokens": 32,
@@ -354,6 +368,24 @@ def run(gateway, directory, settings, session, account, project):
             """, encoding="utf-8")
             eventually(lambda: command(*request_sql, "-f", trace_sql, cwd=directory, env=pg_env) == "t",
                        "a disconnected stream's trace marker", timeout=3)
+
+            rotated = rotate_key(api)
+            rotated_headers = {**submission, "Authorization": f"Bearer {rotated['token']}"}
+            with stream(peer, rotated_headers, responses_body, RESPONSES) as active:
+                assert active.headers["TokenCraft-Request-Id"] == request_id
+                delivery = frames(active)
+                for event in delivery:
+                    if event["type"] == "response.output_text.delta":
+                        assert event["delta"] == "first"
+                        break
+                else:
+                    raise AssertionError("The authorized reader received no initial output")
+                revoke_key(api, rotated)
+                denied, = list(delivery)
+                assert denied["type"] == "error" and denied["code"] == "invalid_api_key"
+                assert denied["sequence_number"] == event["sequence_number"] + 1
+                assert supplier.submissions == 1
+            print("PASS one revoked key stopped receiving output while the original scoped request continued")
 
             dns.publish(FIRST, PEER)
             eventually(lambda: api_states(stats_path) == {api: "UP", peer: "UP"},
@@ -449,6 +481,30 @@ def run(gateway, directory, settings, session, account, project):
         """) == "t", "only the interrupted stream's expired deltas to be removed")
         print("PASS interrupted streams retained their replay window and expired without deleting successful deltas")
         verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_env, query)
+
+        rotated = rotate_key(peer)
+        supplier.buffered_started.clear()
+        supplier.buffered_release.clear()
+        request = {**responses, "input": "Revoke one buffered reader", "stream": False}
+        buffered = {**auth, "Idempotency-Key": "buffered-revocation", "Content-Type": "application/json"}
+        revoked = {**buffered, "Authorization": f"Bearer {rotated['token']}"}
+        submissions = supplier.submissions
+        with closing(HTTPConnection(HOST, ingress, timeout=8)) as client:
+            client.request("POST", RESPONSES, json.dumps(request), revoked)
+            assert supplier.buffered_started.wait(timeout=8)
+            revoke_key(peer, rotated)
+            supplier.buffered_release.set()
+            with client.getresponse() as response:
+                assert response.status == 401
+                assert_private_response(response.headers)
+                assert json.load(response)["error"]["code"] == "invalid_api_key"
+                denied_id = response.headers["TokenCraft-Request-Id"]
+        result, receipt = call(ingress, RESPONSES, 200, headers=buffered, method="POST", body=request)
+        assert denied_id and receipt["TokenCraft-Request-Id"] == denied_id
+        assert result["output"][0]["content"][0]["text"] == "buffered result"
+        assert result["usage"]["total_tokens"] == 10
+        assert supplier.submissions == submissions + 1
+        print("PASS revoked buffered reader received a private 401 and the active key recovered one result")
 
 
 if __name__ == "__main__":
