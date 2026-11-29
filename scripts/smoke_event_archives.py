@@ -198,7 +198,8 @@ def verify_byte_paging(port, project, auth, archived):
     print("PASS live and snapshot pages split between large archived and hot events with exact importer cursors")
 
 
-def verify_later_cold_archive(port, project, auth, bucket, first, second, third):
+def verify_later_cold_archive(port, scope, session, auth, bucket, first, second, third):
+    project = scope["project_id"]
     snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=auth, body={"project_id": project})
     paths = (f"/v1/exports/{snapshot['id']}/data", "/v1/exports/events")
 
@@ -267,6 +268,49 @@ def verify_later_cold_archive(port, project, auth, bucket, first, second, third)
         assert remaining == expected_remaining and final["X-TokenCraft-Has-More"] == "false"
     print("PASS readable archive prefixes advance the cursor and byte overflow skips later storage reads")
     print("PASS failed and stalled lookahead return verified pages and retry from the same cursor")
+
+    def seal(after=None):
+        queued, _ = call(port, "/v1/archives", 202, method="POST", headers=session,
+                         body={**scope, "export_id": snapshot["id"], "after": after})
+        path = f"/v1/archives/{queued['id']}"
+
+        def detail():
+            return call(port, path, 200, headers=auth)[0]
+
+        eventually(lambda: detail()["state"] in ("stored", "archive_failed"), "the manual seal to settle", timeout=10)
+        return detail()
+
+    def restored(manifest):
+        path = f"/v1/archives/{manifest['id']}"
+        call(port, path + "/restore", 202, method="POST", headers=auth)
+        eventually(lambda: call(port, path, 200, headers=auth)[0]["state"] == "available",
+                   "the manual seal to verify", timeout=10)
+        data, _ = call(port, path + "/data", 200, headers=auth, max_bytes=MAX_ARCHIVE_BYTES)
+        assert sha256(data).hexdigest() == manifest["content_sha256"]
+        return data
+
+    with fault_object(second):
+        head = seal()
+        assert head["state"] == "stored" and head["has_more"] is True, head["error_code"]
+        assert head["last_event_id"] == json.loads(first.splitlines()[-1])["id"]
+        blocked = seal(head["last_event_id"])
+        assert blocked["state"] == "archive_failed" and blocked["error_code"] == "archive_source_retrieval_required"
+        assert blocked["last_event_id"] is None and blocked["stored_at"] is None
+        assert restored(head) == first
+
+    tail = seal(head["last_event_id"])
+    assert tail["id"] == blocked["id"]
+    parts = []
+    for _ in range(4):
+        assert tail["state"] == "stored", tail["error_code"]
+        parts.append(restored(tail))
+        if not tail["has_more"]:
+            break
+        tail = seal(tail["last_event_id"])
+    else:
+        raise AssertionError("the manual seal did not reach the end of the snapshot")
+    assert b"".join(parts) == expected_remaining
+    print("PASS a manual seal retained a verified prefix and recovered the same continuation after retrieval")
 
 
 def verify_export_publication(port, session, account, directory, psql, pg_env, query):
@@ -671,7 +715,7 @@ def verify(gateway, directory, settings, session, account, project):
 
         second = retire_next_archive(new_request)
         third = retire_next_archive()
-        verify_later_cold_archive(promoted, project, project_reader, bucket, expected_project, second, third)
+        verify_later_cold_archive(promoted, archive_scope, session, project_reader, bucket, expected_project, second, third)
 
         last_archived, _ = call(promoted, f"/v1/archives/{third}", 200, headers=project_reader)
         boundary = last_archived["last_event_id"]

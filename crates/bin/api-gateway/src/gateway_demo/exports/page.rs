@@ -27,16 +27,50 @@ pub(super) async fn encode(
     storage: Option<&Arc<ArchiveStorage>>,
     scope: RequestScope<'_>,
     events: Vec<ExportEvent>,
-    mut has_more: bool,
-    mut permit: OwnedSemaphorePermit,
+    has_more: bool,
+    permit: OwnedSemaphorePermit,
 ) -> ApiResult<Page> {
+    let (prefix, truncated, permit) = encode_prefix(pool, storage, scope, events, permit)
+        .await
+        .map_err(|error| match error {
+            PrefixError::Source(error) | PrefixError::Encoding(error) => error,
+        })?;
+    if truncated && prefix.count == 0 {
+        return Err(ApiError::Internal("export event exceeds the page byte limit".into()));
+    }
+    tokio::task::spawn_blocking(move || {
+        let checksum = digest(&prefix.body);
+        Page {
+            body: response_bytes::from_vec(prefix.body, permit),
+            checksum,
+            last_id: prefix.last_id,
+            has_more: has_more || truncated,
+        }
+    })
+    .await
+    .map_err(|_| encode_error())
+}
+
+pub(in crate::gateway_demo) enum PrefixError {
+    Source(ApiError),
+    Encoding(ApiError),
+}
+
+/// Encode a contiguous prefix. Temporary storage faults after the first record
+/// leave the next event for the same cursor on an export or manual seal.
+pub(in crate::gateway_demo) async fn encode_prefix<Guard: Send + 'static>(
+    pool: &db::PgPool,
+    storage: Option<&Arc<ArchiveStorage>>,
+    scope: RequestScope<'_>,
+    events: Vec<ExportEvent>,
+    mut guard: Guard,
+) -> Result<(Prefix, bool, Guard), PrefixError> {
     let mut events = events.into_iter().peekable();
     let mut builder = Prefix::default();
     let mut archive_deadline = None;
     while let Some(first) = events.next() {
         if builder.body.len() == MAX_BYTES {
-            has_more = true;
-            break;
+            return Ok((builder, true, guard));
         }
         let archive = first.archive_id.clone();
         let mut partition = vec![first];
@@ -46,8 +80,7 @@ pub(super) async fn encode(
         let hydration = archive_events::hydrate_partition(pool, storage, scope, &mut partition);
         let hydration = if let Some(deadline) = archive_deadline.filter(|_| archive.is_some()) {
             let Ok(result) = timeout_at(deadline, hydration).await else {
-                has_more = true;
-                break;
+                return Ok((builder, true, guard));
             };
             result
         } else {
@@ -59,43 +92,26 @@ pub(super) async fn encode(
                 Err(ApiError::ArchiveRetrievalRequired(_) | ApiError::ServiceUnavailable(_))
             )
         {
-            has_more = true;
-            break;
+            return Ok((builder, true, guard));
         }
-        hydration?;
+        hydration.map_err(PrefixError::Source)?;
 
         // Hold the export slot through CPU work even if the caller disconnects.
-        let (next, held_permit, truncated) = tokio::task::spawn_blocking(move || {
+        let (next, held_guard, truncated) = tokio::task::spawn_blocking(move || {
             let truncated = builder.append(partition)?;
-            Ok::<_, ApiError>((builder, permit, truncated))
+            Ok::<_, ApiError>((builder, guard, truncated))
         })
         .await
-        .map_err(|_| encode_error())??;
+        .map_err(|_| PrefixError::Encoding(encode_error()))?
+        .map_err(PrefixError::Encoding)?;
         builder = next;
-        permit = held_permit;
+        guard = held_guard;
         if truncated {
-            if builder.count == 0 {
-                return Err(ApiError::Internal(
-                    "export event exceeds the page byte limit".into(),
-                ));
-            }
-            has_more = true;
-            break;
+            return Ok((builder, true, guard));
         }
         if archive_deadline.is_none() && builder.last_id.is_some() {
             archive_deadline = Some(Instant::now() + ARCHIVE_LOOKAHEAD_BUDGET);
         }
     }
-    tokio::task::spawn_blocking(move || {
-        let body = builder.body;
-        let checksum = digest(&body);
-        Page {
-            body: response_bytes::from_vec(body, permit),
-            checksum,
-            last_id: builder.last_id,
-            has_more,
-        }
-    })
-    .await
-    .map_err(|_| encode_error())
+    Ok((builder, false, guard))
 }

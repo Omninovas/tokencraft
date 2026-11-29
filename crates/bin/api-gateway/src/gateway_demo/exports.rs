@@ -1,5 +1,5 @@
 pub(super) mod ndjson;
-mod page;
+pub(super) mod page;
 
 use std::{sync::Arc, time::Duration};
 

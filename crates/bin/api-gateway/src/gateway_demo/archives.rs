@@ -25,7 +25,7 @@ use super::{
     archive_bucket::RestoreDispatch,
     archive_events, archive_retirement,
     catalog::digest,
-    exports,
+    exports::{self, page::PrefixError},
     readiness::Readiness,
     response_bytes,
 };
@@ -397,21 +397,28 @@ async fn work(pool: &db::PgPool, storage: &Arc<ArchiveStorage>, kind: &Work) -> 
     if task.automatic && (has_more || events.len() as i64 != task.through_seq - task.after_seq) {
         return gateway_archives::fail(pool, &task, "archive_partition_incomplete").await;
     }
-    if let Err(error) = archive_events::hydrate(pool, Some(storage), scope, &mut events).await {
-        let code = if matches!(error, ApiError::ArchiveRetrievalRequired(_)) {
-            "archive_source_retrieval_required"
-        } else {
-            "archive_source_unavailable"
-        };
-        return gateway_archives::fail(pool, &task, code).await;
-    }
     let Some(first) = events.first().map(|event| event.id.clone()) else {
         return gateway_archives::fail(pool, &task, "archive_empty").await;
     };
-    let Ok(Ok((prefix, truncated))) =
-        tokio::task::spawn_blocking(move || exports::ndjson::encode(events)).await
-    else {
-        return gateway_archives::fail(pool, &task, "archive_encoding_failed").await;
+    let (prefix, truncated) = if task.automatic {
+        if let Err(error) = archive_events::hydrate(pool, Some(storage), scope, &mut events).await {
+            return gateway_archives::fail(pool, &task, archive_source_error(&error)).await;
+        }
+        let Ok(Ok(encoded)) = tokio::task::spawn_blocking(move || exports::ndjson::encode(events)).await
+        else {
+            return gateway_archives::fail(pool, &task, "archive_encoding_failed").await;
+        };
+        encoded
+    } else {
+        match exports::page::encode_prefix(pool, Some(storage), scope, events, ()).await {
+            Ok((prefix, truncated, ())) => (prefix, truncated),
+            Err(PrefixError::Source(error)) => {
+                return gateway_archives::fail(pool, &task, archive_source_error(&error)).await;
+            }
+            Err(PrefixError::Encoding(_)) => {
+                return gateway_archives::fail(pool, &task, "archive_encoding_failed").await;
+            }
+        }
     };
     let Some(last) = prefix.last_id else {
         return gateway_archives::fail(pool, &task, "archive_partition_too_large").await;
@@ -462,6 +469,14 @@ async fn work(pool: &db::PgPool, storage: &Arc<ArchiveStorage>, kind: &Work) -> 
         storage.discard(&key).await;
     }
     Ok(())
+}
+
+fn archive_source_error(error: &ApiError) -> &'static str {
+    if matches!(error, ApiError::ArchiveRetrievalRequired(_)) {
+        "archive_source_retrieval_required"
+    } else {
+        "archive_source_unavailable"
+    }
 }
 
 async fn retrieve_archive(
