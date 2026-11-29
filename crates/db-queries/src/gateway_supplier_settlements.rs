@@ -5,9 +5,23 @@ use sqlx::PgExecutor;
 use crate::gateway_requests::RequestScope;
 
 pub struct SettlementTarget {
-    pub eligible: bool,
+    pub mode: SettlementMode,
     pub provider: String,
     pub estimated_usd_nanos: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+pub enum SettlementMode {
+    Ineligible,
+    Eligible,
+    ReversalOnly,
+}
+
+impl SettlementMode {
+    pub fn reversal_available(self, latest: Option<&Posting>) -> bool {
+        self == Self::ReversalOnly && latest.is_some_and(|posting| posting.amount_usd_nanos > 0)
+    }
 }
 
 pub async fn target<'e>(
@@ -17,13 +31,16 @@ pub async fn target<'e>(
 ) -> sqlx::Result<Option<SettlementTarget>> {
     sqlx::query_as!(
         SettlementTarget,
-        r#"SELECT (adapter <> 'mock' AND dispatched_at IS NOT NULL
-                    AND num_nonnulls(succeeded_at, failed_at, canceled_at, uncertain_at) <> 0) AS "eligible!",
+        r#"SELECT public.gateway_supplier_settlement_mode(r) AS "mode!: SettlementMode",
                   provider, estimated_usd_nanos
-           FROM gateway_requests WHERE id = $1 AND account_id = $2 AND project_id = $3
-           FOR UPDATE"#,
-        request.as_str(), scope.account.as_str(), scope.project.as_str(),
-    ).fetch_optional(exec).await
+           FROM gateway_requests r WHERE id = $1 AND account_id = $2 AND project_id = $3
+           FOR UPDATE OF r"#,
+        request.as_str(),
+        scope.account.as_str(),
+        scope.project.as_str(),
+    )
+    .fetch_optional(exec)
+    .await
 }
 
 pub struct Posting {
@@ -37,12 +54,14 @@ pub struct Posting {
 pub async fn history<'e>(
     exec: impl PgExecutor<'e>,
     request: &GatewayRequestId,
+    limit: i64,
 ) -> sqlx::Result<Vec<Posting>> {
     sqlx::query_as!(
         Posting,
         "SELECT revision, amount_usd_nanos, delta_usd_nanos, evidence_ref, recorded_at
-         FROM gateway_supplier_settlements WHERE request_id = $1 ORDER BY revision DESC LIMIT 25",
+         FROM gateway_supplier_settlements WHERE request_id = $1 ORDER BY revision DESC LIMIT $2",
         request.as_str(),
+        limit,
     )
     .fetch_all(exec)
     .await
@@ -59,19 +78,6 @@ pub async fn replay<'e>(
          FROM gateway_supplier_settlements WHERE request_id = $1 AND idempotency_digest = $2",
         request.as_str(),
         key,
-    )
-    .fetch_optional(exec)
-    .await
-}
-
-pub async fn latest_revision<'e>(
-    exec: impl PgExecutor<'e>,
-    request: &GatewayRequestId,
-) -> sqlx::Result<Option<i32>> {
-    sqlx::query_scalar!(
-        "SELECT revision FROM gateway_supplier_settlements WHERE request_id = $1
-         ORDER BY revision DESC LIMIT 1",
-        request.as_str(),
     )
     .fetch_optional(exec)
     .await

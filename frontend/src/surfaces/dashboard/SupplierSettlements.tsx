@@ -13,6 +13,7 @@ type Posting = {
 type History = {
   request_id: string;
   eligible: boolean;
+  reversal_available?: boolean;
   provider: Provider;
   estimated_usd_nanos: string;
   entries: Posting[];
@@ -50,10 +51,10 @@ export function SupplierSettlements({ scope, onRecorded }: { scope: ProjectScope
 
   async function record(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!history?.eligible || busy) return;
+    if (!history || !(history.eligible || history.reversal_available) || busy) return;
     const form = event.currentTarget;
     const fields = new FormData(form);
-    const amount = parseUsd(String(fields.get("amount")).trim());
+    const amount = history.reversal_available ? "0" : parseUsd(String(fields.get("amount")).trim());
     if (amount === null) {
       setError("Enter a nonnegative USD amount with up to nine decimal places.");
       return;
@@ -101,15 +102,20 @@ export function SupplierSettlements({ scope, onRecorded }: { scope: ProjectScope
         <p className="break-words text-sm text-muted">
           <code>{history.request_id}</code> · {providerLabel(history.provider)} · {formatNanoUsd(history.estimated_usd_nanos)} estimated
         </p>
-        {history.eligible ? <form className="flex flex-wrap items-end gap-3" onSubmit={record}>
-          <label className="w-full max-w-44 space-y-1 text-sm font-medium">Supplier amount (USD)
+        {history.reversal_available && <p className="text-sm text-muted">
+          This request has a prior posting with no recorded provider submission. A reversal records a zero balance and keeps every revision.
+        </p>}
+        {(history.eligible || history.reversal_available) ? <form className="flex flex-wrap items-end gap-3" onSubmit={record}>
+          {!history.reversal_available && <label className="w-full max-w-44 space-y-1 text-sm font-medium">Supplier amount (USD)
             <Input name="amount" inputMode="decimal" placeholder="0.012345678" required maxLength={20} disabled={busy} />
-          </label>
+          </label>}
           <label className="w-full max-w-xs space-y-1 text-sm font-medium">Evidence reference
             <Input name="evidence" autoComplete="off" placeholder="statement:line-42" required maxLength={64} disabled={busy} />
           </label>
-          <Button type="submit" disabled={busy}>{latest ? "Record correction" : "Record supplier charge"}</Button>
-        </form> : <p className="text-sm text-muted">Supplier settlements require a dispatched request with a recorded provider outcome.</p>}
+          <Button type="submit" disabled={busy}>
+            {history.reversal_available ? "Reverse settlement to zero" : latest ? "Record correction" : "Record supplier charge"}
+          </Button>
+        </form> : <p className="text-sm text-muted">Supplier settlements require a recorded provider submission and outcome.</p>}
         {latest && <ol aria-label="Settlement revisions" className="divide-y divide-border">
           {history.entries.map((entry) => (
             <li key={entry.revision} className="flex flex-wrap justify-between gap-2 py-2 text-sm">

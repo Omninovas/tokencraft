@@ -3,7 +3,9 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{DateTime, Utc};
 use db_queries::gateway_requests::RequestScope;
-use db_queries::gateway_supplier_settlements::{self as supplier, NewPosting, Posting};
+use db_queries::gateway_supplier_settlements::{
+    self as supplier, NewPosting, Posting, SettlementMode,
+};
 use enums::AuditEvent;
 use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
@@ -20,6 +22,7 @@ use crate::state::AppState;
 pub(super) struct History {
     request_id: GatewayRequestId,
     eligible: bool,
+    reversal_available: bool,
     provider: String,
     estimated_usd_nanos: String,
     entries: Vec<Settlement>,
@@ -63,18 +66,16 @@ pub(super) async fn list(
     let target = supplier::target(&mut *tx, scope, &request_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("request not found in this project".into()))?;
-    let entries = supplier::history(&mut *tx, &request_id)
-        .await?
-        .into_iter()
-        .map(Settlement::from)
-        .collect();
+    let entries = supplier::history(&mut *tx, &request_id, 25).await?;
+    let reversal_available = target.mode.reversal_available(entries.first());
     tx.commit().await?;
     Ok(Json(History {
         request_id,
-        eligible: target.eligible,
+        eligible: target.mode == SettlementMode::Eligible,
+        reversal_available,
         provider: target.provider,
         estimated_usd_nanos: target.estimated_usd_nanos.to_string(),
-        entries,
+        entries: entries.into_iter().map(Settlement::from).collect(),
     }))
 }
 
@@ -148,15 +149,15 @@ pub(super) async fn record(
         }
         return Ok((StatusCode::OK, Json(posting.into())));
     }
-    if !target.eligible {
+    let latest = supplier::history(&mut *tx, &request, 1).await?.pop();
+    if target.mode != SettlementMode::Eligible
+        && !(amount == 0 && target.mode.reversal_available(latest.as_ref()))
+    {
         return Err(ApiError::Conflict(
-            "only dispatched provider requests with a recorded outcome can be settled".into(),
+            "supplier settlements require recorded submission evidence and an outcome, or a prior amount to reverse to zero".into(),
         ));
     }
-    let latest = supplier::latest_revision(&mut *tx, &request)
-        .await?
-        .unwrap_or(0);
-    if latest != input.expected_revision {
+    if latest.map_or(0, |posting| posting.revision) != input.expected_revision {
         return Err(ApiError::Conflict(
             "the settlement changed; reload before posting a correction".into(),
         ));

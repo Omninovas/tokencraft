@@ -219,6 +219,9 @@ def verify(gateway, directory, settings, session, account, project, case):
             trace, _ = call(port, f"/v1/requests/{receipt['id']}/trace", 200, headers=caller)
             steps = {step["id"]: step for step in trace["evidence"]["steps"]}
             assert "provider" not in steps and steps["outcome"]["parent_id"] == "queue"
+            settlement = f"/v1/projects/{detail['project_id']}/requests/{receipt['id']}/settlements?{account_query}"
+            ledger, _ = call(port, settlement, 200, headers=session)
+            assert not ledger["eligible"] and not ledger["reversal_available"] and not ledger["entries"]
 
         save("boundary", version)
         with hold_dispatch_boundary(directory, settings, account) as blocked:

@@ -414,6 +414,24 @@ def verify(gateway, directory, settings, session, account, project):
             "WHERE r.id = :'request'", request=request,
         ) == "t"
         assert reserved() == (org_before, 0, 0), "An unsent canceled claim retained its estimate"
+        settlement = f"/v1/projects/{budget_project}/requests/{request}/settlements?account_id={account}"
+
+        def post_settlement(revision, amount, key, expected):
+            return call(port, settlement, expected, method="POST", headers={**session, "Idempotency-Key": key},
+                        body={"expected_revision": revision, "amount_usd_nanos": str(amount),
+                              "evidence_ref": "fixture-supplier-statement"})[0]
+
+        post_settlement(0, price, "unsent-provider-settlement", 409)
+        rejected, _ = call(port, settlement, 200, headers=session)
+        assert not rejected["eligible"] and not rejected["reversal_available"] and not rejected["entries"]
+        try:
+            query("INSERT INTO gateway_supplier_settlements "
+                  "(request_id, revision, amount_usd_nanos, evidence_ref, idempotency_digest) "
+                  "VALUES (:'request', 1, :'amount', 'fixture', repeat('a', 64))", request=request, amount=price)
+        except RuntimeError as error:
+            assert "requires recorded submission evidence" in str(error), error
+        else:
+            raise AssertionError("The ledger accepted a new posting for an unsent claim")
         admitted = submit("boundary_image", **replacement)
         set_paused(False)
         wait_for_status(port, admitted, budget_auth, "succeeded", 8)
@@ -436,6 +454,27 @@ def verify(gateway, directory, settings, session, account, project):
         assert [event["kind"] for event in historical["events"]] == [
             "accepted", "provider_submit_started", "canceled"]
         print("PASS budget accounting and trace retained a canceled historical dispatch without a claim marker")
+
+        previous, _ = call(port, settlement, 200, headers=session)
+        assert previous["eligible"] and not previous["reversal_available"]
+        original = post_settlement(0, price, "legacy-provider-settlement", 201)
+        # Recreate a claimed-only row with an existing posting from the older eligibility rule.
+        query("UPDATE gateway_requests SET guarded_dispatch_at = dispatched_at WHERE id = :'request'", request=request)
+        correction, _ = call(port, settlement, 200, headers=session)
+        assert not correction["eligible"] and correction["reversal_available"] and correction["entries"] == [original]
+        assert post_settlement(0, price, "legacy-provider-settlement", 200) == original
+        post_settlement(1, price + 1, "nonzero-settlement-correction", 409)
+        reversal = post_settlement(1, 0, "reverse-provider-settlement", 201)
+        assert reversal["revision"] == 2 and reversal["amount_usd_nanos"] == "0"
+        assert reversal["delta_usd_nanos"] == str(-price)
+        assert post_settlement(1, 0, "reverse-provider-settlement", 200) == reversal
+        post_settlement(2, 0, "repeat-provider-reversal", 409)
+        ledger, _ = call(port, settlement, 200, headers=session)
+        assert not ledger["eligible"] and not ledger["reversal_available"] and ledger["entries"] == [reversal, original]
+        assert query("SELECT string_agg(data->>'delta_usd_nanos', ',' ORDER BY observation_key) "
+                     "FROM gateway_export_events WHERE request_id = :'request' AND event_type = 'usage.supplier_settled'",
+                     request=request) == f"{price},-{price}"
+        print("PASS unsent claims reject new charges and can reverse an existing posting once without rewriting history")
 
 
 def main():
