@@ -17,6 +17,7 @@ use super::catalog::Provider;
 use super::catalog_refresh::CatalogStore;
 use super::data_handling::DataRequirements;
 use super::handlers::{idempotency_key, receipt, single_header};
+use super::image_edits::{self, ImageEditRequest};
 use super::providers::ProviderRuntime;
 use super::quote::{QuoteInput, Workload};
 use super::requests::{self, AdmissionInput, QuoteSelection};
@@ -232,11 +233,11 @@ pub(super) async fn project_media(
     next: Next,
 ) -> Response {
     if request.method() != Method::POST
-        || !request
+        || (request.uri().path() != image_edits::PATH && !request
             .headers()
             .get_all(AUTHORIZATION)
             .iter()
-            .any(|value| project_key_suffix(value).is_some())
+            .any(|value| project_key_suffix(value).is_some()))
     {
         return next.run(request).await;
     }
@@ -256,18 +257,26 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
     let Query(scope) = Query::<ScopeQuery>::try_from_uri(&parts.uri)
         .map_err(|_| ApiError::BadRequest("invalid project scope".into()))?;
     let access = access::resolve(&gateway.app, caller, scope, Permission::SubmitRequests).await?;
-    let body = to_bytes(body, 8192).await.map_err(|_| {
-        ApiError::BadRequest("could not read media request within the 8 KiB body limit".into())
-    })?;
-    let body: MediaRequest = serde_json::from_slice(&body)
-        .map_err(|_| ApiError::BadRequest("invalid scoped media request body".into()))?;
-    let dry_run = body.dry_run;
-    if dry_run && body.quote_id.is_some() {
-        return Err(ApiError::BadRequest(
-            "omit quote_id when previewing a media request".into(),
-        ));
+    let path = parts.uri.path();
+    let editing = path == image_edits::PATH;
+    if editing {
+        access.for_client(single_header(&parts.headers, CLIENT_REF)?)?;
     }
-    let mut admission = body.into_admission(parts.uri.path(), &parts.headers)?;
+    let limit = if editing { image_edits::MAX_BODY_BYTES } else { 8192 };
+    let invalid = || ApiError::BadRequest("invalid media request body or upload size".into());
+    let body = tokio::time::timeout(std::time::Duration::from_secs(30), to_bytes(body, limit))
+        .await.map_err(|_| invalid())?.map_err(|_| invalid())?;
+    let (mut admission, dry_run) = if editing {
+        serde_json::from_slice::<ImageEditRequest>(&body).map_err(|_| invalid())?
+            .into_admission(&parts.headers).await?
+    } else {
+        let body: MediaRequest = serde_json::from_slice(&body).map_err(|_| invalid())?;
+        let dry_run = body.dry_run;
+        if dry_run && body.quote_id.is_some() {
+            return Err(ApiError::BadRequest("omit quote_id when previewing a media request".into()));
+        }
+        (body.into_admission(path, &parts.headers)?, dry_run)
+    };
     let pool = &gateway.app.pool;
     if dry_run {
         let catalog = gateway.catalog.current();
@@ -285,13 +294,18 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
             scope, catalog: &catalog, providers, quote: &admission.input, policies: &policies,
         }).await?;
         let quote = requests::media_quote(
-            &catalog, admission.input, scope, &policies, providers, &availability,
+            &catalog, admission.input, scope, &policies, providers, &availability, editing,
         )?;
         let ranked = super::route_performance::rank(&mut *tx, scope, &catalog, providers, quote).await?;
         let mut quote = match admission.selection {
             QuoteSelection::Advised(selection) => adaptive::concrete_quote(&mut tx, AdvisorRoute {
                 scope, catalog: &catalog, providers, policies: &policies, availability: &availability,
             }, ranked, selection.source).await?,
+            QuoteSelection::ImageEdit { source, .. } => {
+                let mut quote = ranked;
+                source.bind_quote(&mut quote);
+                quote
+            }
             _ => ranked,
         };
         tx.commit().await?;

@@ -2837,6 +2837,169 @@
         ]
       }
     },
+    "/v1/image/edits": {
+      "post": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Quote or submit a private image edit",
+        "description": "Preview with dry_run and the source PNG's SHA-256. Submit with the sealed quote, the PNG, and an Idempotency-Key. Routes must explicitly support image edits.",
+        "operationId": "submitImageEdit",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Required for submission.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "x-tokencraft-client-ref",
+            "in": "header",
+            "description": "Optional client scope.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "x-tokencraft-max-cost-nanos",
+            "in": "header",
+            "description": "Cost cap in USD nanodollars. Alternatively set input.max_total_usd_nanos.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImageEditRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Scoped quote preview or accepted receipt replay",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImageEditPreviewOrReplay"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Edit queued",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedRequest"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Quote changed or the idempotency key has another intent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request or submission limit",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Suggested retry delay in seconds."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Processing capacity or queue unavailable",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Suggested retry delay in seconds when supplied."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
     "/v1/invitations/{code_or_token}": {
       "get": {
         "tags": [
@@ -8415,6 +8578,10 @@
           "id": {
             "type": "string"
           },
+          "image_edit": {
+            "type": "boolean",
+            "description": "The recorded request used a source-image route."
+          },
           "input": {
             "$ref": "#/components/schemas/GatewayQuoteInput"
           },
@@ -8563,6 +8730,58 @@
             "example": "ok"
           }
         }
+      },
+      "ImageEditPreviewOrReplay": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ModelQuote"
+          },
+          {
+            "$ref": "#/components/schemas/AcceptedRequest"
+          }
+        ]
+      },
+      "ImageEditRequest": {
+        "type": "object",
+        "required": [
+          "input",
+          "prompt",
+          "source_sha256"
+        ],
+        "properties": {
+          "dry_run": {
+            "type": "boolean"
+          },
+          "input": {
+            "$ref": "#/components/schemas/GatewayQuoteInput",
+            "description": "Image workload, output shape, and routing constraints."
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "quote_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Quote from a dry run with the same source SHA-256 and workload."
+          },
+          "source_image_base64": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Standard base64 of a PNG up to 2 MiB. Omit in a dry run."
+          },
+          "source_sha256": {
+            "type": "string",
+            "description": "Lowercase SHA-256 of the original PNG bytes.",
+            "maxLength": 64,
+            "minLength": 64,
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        },
+        "additionalProperties": false
       },
       "ImageSize": {
         "type": "object",
@@ -9477,6 +9696,10 @@
           "id": {
             "type": "string"
           },
+          "image_edit": {
+            "type": "boolean",
+            "description": "This offer requires a private source image and serves the image edit endpoint."
+          },
           "local_binding": {
             "type": [
               "string",
@@ -10262,6 +10485,12 @@
           },
           "image": {
             "type": "boolean"
+          },
+          "image_edit_aspect_ratios": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "mesh_formats": {
             "type": "array",

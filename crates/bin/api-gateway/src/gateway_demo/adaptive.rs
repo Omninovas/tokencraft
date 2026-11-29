@@ -67,7 +67,7 @@ pub(super) async fn concrete_quote(
     input.min_quality = None;
     input.min_usage_accounts = None;
     let quote = requests::media_quote(
-        route.catalog, input, route.scope, route.policies, route.providers, route.availability,
+        route.catalog, input, route.scope, route.policies, route.providers, route.availability, false,
     )?;
     if quote.selected_offer_id.is_none() {
         return Err(ApiError::Conflict("the advised model no longer meets the routing requirements".into()));

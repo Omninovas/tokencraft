@@ -57,6 +57,8 @@ struct ConfigBinding {
     tenant_keys: bool,
     #[serde(default)]
     accepts_workflow_frames: bool,
+    #[serde(default)]
+    accepts_image_edits: bool,
 }
 
 #[derive(Default)]
@@ -74,6 +76,7 @@ pub(super) struct Connector {
     drain_only: bool,
     pub(super) tenant_keys: bool,
     pub(super) accepts_workflow_frames: bool,
+    pub(super) accepts_image_edits: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -83,6 +86,13 @@ pub(in crate::gateway_demo) enum MediaInput {
         prompt: String,
         count: u16,
         aspect_ratio: String,
+    },
+    ImageEdit {
+        prompt: String,
+        count: u16,
+        aspect_ratio: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_image: Option<WorkflowFrame>,
     },
     Video {
         prompt: String,
@@ -137,14 +147,16 @@ pub(super) async fn open_input(
     match input {
         StoredInput::Inline(input) => Ok(Some(input)),
         StoredInput::StagedFrame { mut frame_input } => {
-            let MediaInput::Video { first_frame, .. } = &mut frame_input else {
-                return Ok(None);
+            let (attachment, purpose) = match &mut frame_input {
+                MediaInput::Video { first_frame, .. } => (first_frame, "workflow-frame"),
+                MediaInput::ImageEdit { source_image, .. } => (source_image, "source-image"),
+                _ => return Ok(None),
             };
             let png = db_queries::gateway_requests::workflow_frames::read_for_submit(pool, id, run.lease)
                 .await?
-                .and_then(|bytes| payloads.open(id, "workflow-frame", &bytes));
+                .and_then(|bytes| payloads.open(id, purpose, &bytes));
             let Some(png) = png else { return Ok(None) };
-            *first_frame = Some(WorkflowFrame::png(&png));
+            *attachment = Some(WorkflowFrame::png(&png));
             Ok(Some(frame_input))
         }
     }
@@ -344,8 +356,9 @@ impl ConfigBinding {
         let completion = if self.completion_webhooks { "/completion-v1" } else { "" };
         let credential = if self.tenant_keys { "/tenant-keys-v1" } else { "" };
         let frame = if self.accepts_workflow_frames { "/workflow-frame-v1" } else { "" };
+        let edit = if self.accepts_image_edits { "/image-edit-v1" } else { "" };
         let digest = digest(format!(
-            "connector_queue/{VERSION}/{}/{}/{}{completion}{credential}{frame}",
+            "connector_queue/{VERSION}/{}/{}/{}{completion}{credential}{frame}{edit}",
             self.name, self.revision, origin
         ));
         Ok(Connector {
@@ -358,6 +371,7 @@ impl ConfigBinding {
             drain_only: self.drain_only,
             tenant_keys: self.tenant_keys,
             accepts_workflow_frames: self.accepts_workflow_frames,
+            accepts_image_edits: self.accepts_image_edits,
         })
     }
 }

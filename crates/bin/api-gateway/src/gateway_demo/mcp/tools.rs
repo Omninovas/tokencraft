@@ -184,7 +184,7 @@ pub(super) struct Gateway {
 
 impl Gateway {
     fn runnable_offer(&self, offer: &Offer) -> bool {
-        offer.adapter == Adapter::ConnectorQueue
+        !offer.image_edit && offer.adapter == Adapter::ConnectorQueue
             && self.providers.as_ref().is_some_and(|runtime| runtime.queue_offer_binding(offer).is_some())
     }
 

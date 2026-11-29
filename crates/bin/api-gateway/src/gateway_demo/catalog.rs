@@ -120,6 +120,9 @@ pub struct Offer {
     pub data_handling: Option<DataHandling>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artcraft_reference: Option<ArtCraftReference>,
+    /// This offer requires a private source image and serves the image edit endpoint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_edit: bool,
     pub pricing: Pricing,
 }
 
@@ -196,6 +199,8 @@ struct PublicModel {
     image: bool,
     text: bool,
     aspect_ratios: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    image_edit_aspect_ratios: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     video: Vec<VideoCapability>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -298,6 +303,9 @@ impl Catalog {
                 ..Default::default()
             });
             match &offer.pricing {
+                Pricing::Image { aspect_ratios, .. } if offer.image_edit => {
+                    entry.image_edit_aspect_ratios.extend(aspect_ratios.iter().cloned());
+                }
                 Pricing::Image { aspect_ratios, .. } => {
                     entry.image = true;
                     entry.aspect_ratios.extend(aspect_ratios.iter().cloned());
@@ -339,6 +347,8 @@ impl Catalog {
             .map(|mut model| {
                 model.aspect_ratios.sort_unstable();
                 model.aspect_ratios.dedup();
+                model.image_edit_aspect_ratios.sort_unstable();
+                model.image_edit_aspect_ratios.dedup();
                 model.mesh_formats.sort_unstable();
                 model.mesh_formats.dedup();
                 model
@@ -494,6 +504,9 @@ impl Catalog {
                 bail!("invalid or repeated offer ID or model in demo catalog");
             }
             let uses_binding = matches!(offer.adapter, Adapter::OpenAiCompatibleChat | Adapter::ConnectorQueue);
+            ensure!(!offer.image_edit || (offer.adapter == Adapter::ConnectorQueue
+                && matches!(offer.pricing, Pricing::Image { .. })),
+                "image edits require an image connector offer");
             if offer.local_binding.is_some() != uses_binding {
                 bail!("connector and chat offers require one local_binding");
             }

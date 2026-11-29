@@ -19,6 +19,7 @@ mod artifact_files;
 mod artifact_storage;
 pub(crate) mod artifacts;
 mod availability;
+mod image_edits;
 mod catalog;
 pub(crate) mod catalog_import;
 mod catalog_observations;
@@ -105,6 +106,7 @@ pub(crate) use process::ProcessRole;
         client_budgets::get,
         client_budgets::update,
         handlers::submit,
+        image_edits::submit,
         handlers::list,
         handlers::detail,
         handlers::events,
@@ -205,6 +207,7 @@ pub(crate) fn media_router(
         }
         Router::new()
             .route("/v1/image", post(project_key_required))
+            .route(image_edits::PATH, post(project_key_required))
             .route("/v1/video", post(project_key_required))
             .route("/v1/audio", post(project_key_required))
             .route("/v1/3d", post(project_key_required))

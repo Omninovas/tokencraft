@@ -5,6 +5,7 @@ This service connects the TokenCraft queue protocol to fal for image, video, aud
 | TokenCraft model | fal model | Supported request | Result limit |
 | --- | --- | --- | --- |
 | `fal_sample` | FLUX.1 [dev] | 1–4 PNG images at the catalog's aspect ratios | 2 MiB per image |
+| `flux_general_edit` | [FLUX General Image to Image](https://fal.ai/models/fal-ai/flux-general/image-to-image/api) | Source PNG up to 2 MiB and 1–4 PNG results | 2 MiB per image |
 | `pixverse_v6` | [PixVerse v6](https://fal.ai/models/fal-ai/pixverse/v6/text-to-video/api) | 5-second 720p MP4 at 16:9 | 8 MiB |
 | `stable_audio_25` | [Stable Audio 2.5](https://fal.ai/models/fal-ai/stable-audio-25/text-to-audio/api) | 5- or 10-second WAV | 8 MiB |
 | `meshy_v6_preview` | [Meshy v6](https://fal.ai/models/fal-ai/meshy/v6/text-to-3d/api) | Untextured GLB with a target of 10,000 polygons | 8 MiB |
@@ -18,11 +19,13 @@ npm test
 npm start
 ```
 
-The listener defaults to `127.0.0.1:4021`. Set `PORT` to override it. Keep `.state/` or set `TOKENCRAFT_PLUGIN_STATE` to a persistent directory with mode `0700`. Point to the directory itself. Run one process with its own state directory per binding.
+The listener defaults to `127.0.0.1:4021`. Set `PORT` to override it. Keep `.state/` or set `TOKENCRAFT_PLUGIN_STATE` to a persistent directory with mode `0700`. Use one process per state directory. Bindings with the same credential policy can point to that process.
 
 Copy the [example binding](bindings.example.json) and [catalog offers](catalog.example.json) into your [TokenCraft profile](../README.md#start-a-plugin). Set the same gateway token in the gateway environment and fill in reviewed rates before serving live traffic. The sample catalog uses zero as its placeholder price. Keep `FAL_KEY` in the plugin environment.
 
 The plugin saves the model with the intent before contacting fal and the vendor handle before acknowledging a job. The example binding enables [receipt lookup](../../../../docs/provider-connectors.md#recover-a-lost-submission-receipt) so polling deployments can recover a saved job if the gateway misses the acknowledgement. After a restart, the saved model determines how to poll, read, and validate the result. Existing state remains readable as FLUX.1 [dev]. The tests run against local fixtures. [fal queue documentation](https://fal.ai/docs/documentation/model-apis/inference/queue)
+
+Use the separate `fal_edit` binding for source-image offers. The plugin sends the bounded source to fal as a PNG data URI and saves its payload fingerprint in the job record. [Image edit API example](../../../../docs/api-schema.md#quote-and-submit-a-source-image-edit)
 
 ## Rotate the gateway service token
 

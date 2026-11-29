@@ -30,6 +30,7 @@ export interface Offer {
   pricing: Pricing;
   data_handling?: DataHandling;
   artcraft_reference?: ArtCraftReference;
+  image_edit?: boolean;
 }
 
 /** The public preset used to create a local offer. */
@@ -64,6 +65,7 @@ export interface CatalogModel {
   image: boolean;
   text: boolean;
   aspect_ratios: string[];
+  image_edit_aspect_ratios?: string[];
   video?: { durations_seconds: number[]; aspect_ratios: string[]; resolution: string }[];
   audio?: { durations_seconds: number[]; format: string }[];
   mesh_formats?: string[];
@@ -154,6 +156,7 @@ export interface Quote {
   selected_offer_id: string | null;
   pinned_offer_id?: string;
   profile?: "native" | "queue_media" | "chat";
+  image_edit?: boolean;
   candidates: Candidate[];
   chat_options?: ChatOptions;
   performance_window?: PerformanceWindow;

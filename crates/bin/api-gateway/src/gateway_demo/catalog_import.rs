@@ -431,6 +431,7 @@ fn prepare_offer(entry: &ReferenceOffer, choice: Selection, preset: ArtCraftRefe
         local_binding: Some(choice.binding.context("supply a local binding for the new offer")?),
         data_handling: None,
         artcraft_reference: Some(preset),
+        image_edit: false,
         pricing,
     })
 }

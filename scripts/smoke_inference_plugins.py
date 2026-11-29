@@ -1,17 +1,20 @@
 """Route requests through the released inference plugins and synthetic loopback vendors."""
 
 import argparse
+from base64 import b64encode
 from contextlib import ExitStack
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 from secrets import token_hex
 import struct
 from tempfile import TemporaryDirectory
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import wave
 
 from smoke_connector_recovery import fixture_png, wait_for_status
+from postgres_tools import postgres_bin
 from smoke_workflow_contract import (
     CALLER_CONTEXT, ROOT, call, command, loopback_port, ready, rehearse, service,
 )
@@ -25,6 +28,9 @@ def make_media_fixtures(directory, env):
     command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=1280x720:r=2:d=5",
             "-an", "-c:v", "mpeg4", "-threads", "1", "fixture.mp4", cwd=directory, env=env)
     (directory / "fixture.png").write_bytes(fixture_png((35, 95, 210), 1024, 1024))
+    source = (ROOT / "frontend/public/cdn/samples/google_nano_banana_2/edit-season-in.png").read_bytes()
+    assert len(b64encode(source)) > 65_536
+    (directory / "edit-source.png").write_bytes(source)
     with wave.open(str(directory / "fixture.wav"), "wb") as audio:
         audio.setparams((1, 2, 8_000, 0, "NONE", "not compressed"))
         audio.writeframes(bytes(5 * 8_000 * 2))
@@ -66,9 +72,11 @@ def configure(directory, settings, sites):
         offer["pricing"]["usd_nanos_per_second"] = rate
         offers.append(offer)
         if name == "fal":
-            offers.extend(row for row in catalog if row["id"] in {"fal_sample", "fal_stable_audio_25", "fal_meshy_v6_preview"})
-        binding, = plugin_config(name, "bindings.example.json")["bindings"]
-        bindings.append({**binding, "origin": sites[name] + "/"})
+            offers.extend(row for row in catalog if row["id"] in {
+                "fal_sample", "fal_stable_audio_25", "fal_meshy_v6_preview", "fal_image_edit_sample",
+            })
+        bindings.extend({**binding, "origin": sites[name] + "/"}
+                        for binding in plugin_config(name, "bindings.example.json")["bindings"])
     text, = plugin_config("openrouter", "catalog.example.json")["offers"]
     chat, = plugin_config("openrouter", "bindings.example.json")["bindings"]
     chat["endpoint"] = sites["openrouter"] + "/v1/chat/completions"
@@ -124,6 +132,78 @@ def verify_fal_media(port, directory, shared, other_client):
     print("PASS corrupted GLB failed validation before any artifact was published")
 
 
+def verify_image_edit(port, directory, shared, other_client, session, account, settings, start_worker):
+    path = "/v1/image/edits"
+    source = (directory / "edit-source.png").read_bytes()
+    headers = {**shared, "x-tokencraft-client-ref": "studio_a"}
+    intent = {
+        "input": {"model": "flux_general_edit", "workload": {"kind": "image", "count": 1, "aspect_ratio": "1:1"}},
+        "prompt": "Synthetic color edit",
+        "source_sha256": sha256(source).hexdigest(),
+    }
+    models, _ = call(port, "/v1/catalog/models/scoped", 200, headers=shared)
+    model = next(row for row in models["models"] if row["id"] == "flux_general_edit")
+    assert not model["image"] and "1:1" in model["image_edit_aspect_ratios"]
+    call(port, "/v1/image", 404, method="POST", headers=headers, body={
+        "model": "flux_general_edit", "task": "text_to_image", "prompt": intent["prompt"], "dry_run": True,
+    })
+    preview, _ = call(port, path, 200, method="POST", body={**intent, "dry_run": True}, headers=headers)
+    assert preview["expires_at"] and preview["candidates"][0]["selected"]
+    accepted = {**intent, "quote_id": preview["id"], "source_image_base64": b64encode(source).decode()}
+    submit_headers = {**headers, "Idempotency-Key": "studio-image-edit-test"}
+
+    different = (directory / "fixture.png").read_bytes()
+    different_bytes = b64encode(different).decode()
+    call(port, path, 400, method="POST", body={**accepted, "source_image_base64": different_bytes},
+         headers=submit_headers)
+    stale, _ = call(port, path, 409, method="POST", body={
+        **accepted, "source_image_base64": different_bytes, "source_sha256": sha256(different).hexdigest(),
+    }, headers=submit_headers)
+    assert stale["error"]["code"] == "quote_stale"
+    call(port, path, 409, method="POST", body=accepted,
+         headers={**submit_headers, "x-tokencraft-client-ref": "studio_b"})
+    sibling, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST",
+                      body={"name": "Image edit scope fixture"}, headers=session)
+    call(port, f"{path}?account_id={account}&project_id={sibling['id']}", 409, method="POST", body=accepted,
+         headers={**session, "Idempotency-Key": "studio-image-edit-test", "x-tokencraft-client-ref": "studio_a"})
+
+    receipt, headers = call(port, path, 202, method="POST", body=accepted, headers=submit_headers)
+    replay, _ = call(port, path, 200, method="POST", body=accepted, headers=submit_headers)
+    assert receipt == replay and receipt["status_url"] == headers["Location"]
+    call(port, path, 409, method="POST", body={**accepted, "prompt": "Changed edit"}, headers=submit_headers)
+    request_id = receipt["id"]
+    assert re.fullmatch(r"req_[0-9a-z]{26}", request_id)
+    database = urlsplit(settings["DATABASE_URL"])
+    assert database.hostname == "127.0.0.1"
+    pg_env = {"PATH": settings["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),
+              "PGUSER": unquote(database.username), "PGPASSWORD": unquote(database.password)}
+    check = (postgres_bin() / "psql", "-XqAtw", "-d", "postgres", "-v", "ON_ERROR_STOP=1")
+    encrypted = command(*check, "-c", f"""
+        SELECT octet_length(encrypted_png) > {len(source)}
+            AND sha256(encrypted_png) <> decode('{intent["source_sha256"]}', 'hex')
+        FROM gateway_provider_workflow_frames WHERE request_id = '{request_id}'
+    """, cwd=directory, env=pg_env)
+    assert encrypted == "t", "The queued source should exist as a sealed attachment"
+    start_worker()
+    wait_for_status(port, receipt, shared, "succeeded", 20)
+    removed = command(*check, "-c", f"""
+        SELECT NOT EXISTS (SELECT 1 FROM gateway_provider_workflow_frames WHERE request_id = '{request_id}')
+    """, cwd=directory, env=pg_env)
+    assert removed == "t", "The source attachment should be removed after provider acknowledgement"
+    status_url = receipt["status_url"]
+    result, _ = call(port, status_url + "/result", 200, headers=shared)
+    output, = result["result"]["images"]
+    assert call(port, output["url"], 200, headers=shared)[0] == different
+    call(port, output["url"], 404, headers=other_client)
+    trace, _ = call(port, f"/v1/requests/{receipt['id']}/trace", 200, headers=shared)
+    assert trace["evidence"]["routing"]["admitted_offer_id"] == "fal_image_edit_sample"
+    assert accepted["source_image_base64"] not in json.dumps(trace)
+    current, _ = call(port, f"/v1/requests/{receipt['id']}/route-preview", 200, method="POST", body={}, headers=shared)
+    assert current["recorded"]["image_edit"] and current["current"]["image_edit"]
+    assert current["current"]["selected_offer_id"] == "fal_image_edit_sample"
+    print("PASS sealed image edits survive worker restart, replay within scope, and drop the private source after dispatch")
+
+
 def verify(gateway, directory, settings, session, account, project):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     plugin_env = {key: settings[key] for key in ("PATH", "LANG")}
@@ -141,7 +221,12 @@ def verify(gateway, directory, settings, session, account, project):
         settings = configure(directory, {**settings, **tokens}, sites)
         worker = dict(settings, API_GATEWAY_PORT=str(worker_port), TOKENCRAFT_PROCESS_ROLE="worker")
         apps.enter_context(service("plugin-api", [gateway], directory, settings, lambda: ready(port)))
-        apps.enter_context(service("plugin-worker", [gateway], directory, worker, lambda: ready(worker_port)))
+        workers = apps.enter_context(ExitStack())
+
+        def start_worker():
+            workers.enter_context(service("plugin-worker", [gateway], directory, worker, lambda: ready(worker_port)))
+
+        start_worker()
 
         def create_key(client=None):
             body = {"name": "Inference fixture", "scopes": ["requests:read", "usage:read"]}
@@ -248,6 +333,9 @@ def verify(gateway, directory, settings, session, account, project):
         print("PASS Kinovi retried once before acceptance and a fresh quote routed to fal during cooldown")
         verify_fal_media(port, directory, shared, client_b)
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 6, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
+        workers.close()
+        verify_image_edit(port, directory, shared, client_b, session, account, settings, start_worker)
+        assert call(supplier_port, "/counts", 200)[0] == {"fal": 7, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
 
 
 def main():

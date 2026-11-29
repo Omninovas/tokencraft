@@ -106,6 +106,7 @@ pub(super) async fn preview(
             &policies,
             providers.as_deref(),
             &availability,
+            recorded.image_edit,
         ),
         QuoteProfile::Chat => {
             catalog.scoped_quote(input, scope, &policies, &availability, QuoteTarget::Chat)
@@ -124,6 +125,7 @@ pub(super) async fn preview(
                 route_performance::rank(&mut *tx, scope, &catalog, providers.as_deref(), quote)
                     .await?;
             quote.profile = Some(profile);
+            quote.image_edit = recorded.image_edit;
             quote.chat_options = recorded.chat_options;
             (Some(quote.into_preview()), None)
         }

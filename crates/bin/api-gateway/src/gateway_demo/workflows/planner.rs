@@ -56,7 +56,7 @@ pub(super) fn available_offers<'a>(
 pub(super) fn offer_kind(offer: &Offer) -> Option<Kind> {
     match (&offer.pricing, offer.adapter) {
         (Pricing::Text { .. }, adapter) if adapter.supports_chat() || adapter == Adapter::Mock => Some(Kind::Text),
-        (Pricing::Image { .. }, Adapter::ConnectorQueue | Adapter::Mock) => Some(Kind::Image),
+        (Pricing::Image { .. }, Adapter::ConnectorQueue | Adapter::Mock) if !offer.image_edit => Some(Kind::Image),
         (Pricing::Video { .. }, Adapter::ConnectorQueue | Adapter::Mock) => Some(Kind::Video),
         _ => None,
     }

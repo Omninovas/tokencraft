@@ -80,11 +80,22 @@ pub struct DeliveryInput {
 pub(super) enum QuoteSelection {
     Declared(String),
     DeclaredMedia(String),
+    ImageEdit { quote_id: Option<String>, source: super::image_edits::Source },
     Automatic,
     Advised(super::adaptive::AdvisorSelection),
     WorkflowPinned,
     WorkflowFrame,
     Chat,
+}
+
+impl QuoteSelection {
+    fn declared_quote(&self) -> Option<&String> {
+        match self {
+            Self::Declared(id) | Self::DeclaredMedia(id) => Some(id),
+            Self::ImageEdit { quote_id, .. } => quote_id.as_ref(),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct AdmissionInput {
@@ -211,9 +222,16 @@ pub(super) fn media_quote(
     policies: &Policies,
     providers: Option<&ProviderRuntime>,
     availability: &RouteAvailability,
+    editing: bool,
 ) -> ApiResult<Quote> {
     catalog.scoped_media_quote(input, scope, policies, availability, |offer| {
-        providers.is_some_and(|runtime| runtime.queue_offer_binding(offer).is_some())
+        providers.is_some_and(|runtime| {
+            if editing {
+                runtime.accepts_image_edit(offer)
+            } else {
+                !offer.image_edit && runtime.queue_offer_binding(offer).is_some()
+            }
+        })
     })
 }
 
@@ -269,15 +287,14 @@ async fn submit_inner(
     let client = access.for_client(request.client_ref.as_deref())?.client_ref;
     let app = request.app_ref.as_deref();
     validate_app_ref(app)?;
-    if let QuoteSelection::Declared(quote_id) | QuoteSelection::DeclaredMedia(quote_id) =
-        &request.selection
-    {
+    if let Some(quote_id) = request.selection.declared_quote() {
         if !super::quote_seals::valid_id(quote_id) {
             return Err(ApiError::BadRequest("invalid quote_id".into()));
         }
     }
     let pinned_offer = request.pinned_offer_id.as_deref();
     let workflow_pinned = matches!(request.selection, QuoteSelection::WorkflowPinned);
+    let editing = matches!(request.selection, QuoteSelection::ImageEdit { .. });
     let first_frame = workflow.as_ref().and_then(|(_, _, frame)| frame.as_ref());
     if workflow_pinned && (workflow.is_none() || pinned_offer.is_none()) {
         return Err(ApiError::BadRequest("workflow execution requires a selected offer".into()));
@@ -334,13 +351,20 @@ async fn submit_inner(
             .map_err(|_| ApiError::Internal("could not encode workflow frame intent".into()))?;
         fingerprint = Some(runtime.payloads.fingerprint(&identity));
     }
+    if let QuoteSelection::ImageEdit { source, .. } = &request.selection {
+        if source.png.is_none() || request.image_prompt.is_none() {
+            return Err(ApiError::BadRequest("image edit admission requires a prompt and source PNG".into()));
+        }
+        fingerprint = Some(digest(format!("image-edit-v1/{}/{}", fingerprint.as_deref().unwrap_or_default(), source.sha256)));
+    }
     let intent = digest(
         match &request.selection {
             QuoteSelection::WorkflowPinned | QuoteSelection::WorkflowFrame => {
                 // First-frame admissions used the pinned marker before selecting eligible routes at admission.
                 serde_json::to_vec(&("workflow_pinned", &request.input, &fingerprint))
             }
-            QuoteSelection::Declared(quote_id) | QuoteSelection::DeclaredMedia(quote_id) => {
+            QuoteSelection::Declared(quote_id) | QuoteSelection::DeclaredMedia(quote_id)
+            | QuoteSelection::ImageEdit { quote_id: Some(quote_id), .. } => {
                 match (&subscription, &fingerprint) {
                     (_, Some(fingerprint)) => serde_json::to_vec(&(
                         quote_id,
@@ -354,6 +378,9 @@ async fn submit_inner(
                     }
                     (None, None) => serde_json::to_vec(&(quote_id, &request.input, &client)),
                 }
+            }
+            QuoteSelection::ImageEdit { quote_id: None, .. } => {
+                return Err(ApiError::BadRequest("image edit admission requires a quote".into()));
             }
             QuoteSelection::Chat => serde_json::to_vec(&(
                 "chat_completions_v1",
@@ -432,7 +459,8 @@ async fn submit_inner(
     }
     let profile = match &request.selection {
         QuoteSelection::Chat => QuoteProfile::Chat,
-        QuoteSelection::Automatic | QuoteSelection::DeclaredMedia(_) | QuoteSelection::Advised(_) => QuoteProfile::QueueMedia,
+        QuoteSelection::Automatic | QuoteSelection::DeclaredMedia(_) | QuoteSelection::Advised(_)
+        | QuoteSelection::ImageEdit { .. } => QuoteProfile::QueueMedia,
         QuoteSelection::Declared(_) | QuoteSelection::WorkflowPinned | QuoteSelection::WorkflowFrame => QuoteProfile::Native,
     };
     let chat = profile == QuoteProfile::Chat;
@@ -441,7 +469,7 @@ async fn submit_inner(
     }).await?;
     let quote = if matches!(request.selection, QuoteSelection::WorkflowFrame) {
         catalog.scoped_media_quote(request.input, key.scope, &policies, &availability, |offer| {
-            providers.is_some_and(|runtime| runtime.accepts_workflow_frame(offer))
+            !offer.image_edit && providers.is_some_and(|runtime| runtime.accepts_workflow_frame(offer))
         })?
     } else if profile == QuoteProfile::QueueMedia {
         let has_prompt = match request.input.workload {
@@ -456,7 +484,7 @@ async fn submit_inner(
                 "supply a prompt matching the media workload".into(),
             ));
         }
-        media_quote(catalog, request.input, key.scope, &policies, providers, &availability)?
+        media_quote(catalog, request.input, key.scope, &policies, providers, &availability, editing)?
     } else {
         let target = match pinned_offer {
             Some(offer) => QuoteTarget::Offer(offer),
@@ -478,10 +506,11 @@ async fn submit_inner(
         ).await?,
         _ => ranked,
     };
+    if let QuoteSelection::ImageEdit { source, .. } = &request.selection {
+        source.bind_quote(&mut quote);
+    }
     let mut legacy_quote = false;
-    if let QuoteSelection::Declared(quote_id) | QuoteSelection::DeclaredMedia(quote_id) =
-        &request.selection
-    {
+    if let Some(quote_id) = request.selection.declared_quote() {
         if super::quote_seals::is_sealed(quote_id) {
             let seals = seals.ok_or_else(|| ApiError::Internal("quote signer unavailable".into()))?;
             let expires = seals.verify(quote_id, &quote, evidence_scope, Utc::now())?;
@@ -558,9 +587,13 @@ async fn submit_inner(
     if first_frame.is_some() && !providers.is_some_and(|runtime| runtime.accepts_workflow_frame(offer)) {
         return Err(ApiError::Conflict("the selected connector cannot use a workflow frame".into()));
     }
-    let staged_frame = workflow.and_then(|(_, _, frame)| frame).map(|png| {
-        providers.and_then(|runtime| runtime.payloads.seal(id.as_str(), "workflow-frame", png))
-            .ok_or_else(|| ApiError::Internal("could not seal the workflow frame".into()))
+    let attachment = match &mut request.selection {
+        QuoteSelection::ImageEdit { source, .. } => source.png.take().map(|png| ("source-image", png)),
+        _ => workflow.and_then(|(_, _, frame)| frame).map(|png| ("workflow-frame", png)),
+    };
+    let staged_image = attachment.map(|(purpose, png)| {
+        providers.and_then(|runtime| runtime.payloads.seal(id.as_str(), purpose, png))
+            .ok_or_else(|| ApiError::Internal("could not seal the request image".into()))
     }).transpose()?;
     let mut archived_input = None;
     let provider_payload = match offer.adapter {
@@ -624,6 +657,9 @@ async fn submit_inner(
             let prompt = |prompt: Option<String>| prompt
                 .ok_or_else(|| ApiError::BadRequest("a prompt is required for this connector offer".into()));
             let input = match &quote.input.workload {
+                Workload::Image { count, .. } if editing => ConnectorInput::ImageEdit {
+                    prompt: prompt(request.image_prompt)?, count: *count, aspect_ratio: ratio()?, source_image: None,
+                },
                 Workload::Image { count, .. } => ConnectorInput::Image {
                     prompt: prompt(request.image_prompt)?, count: *count, aspect_ratio: ratio()?,
                 },
@@ -641,7 +677,7 @@ async fn submit_inner(
                 Workload::Text { .. } => return Err(ApiError::Internal("connector offer has an incompatible workload".into())),
             };
             let invalid = || ApiError::Internal("could not encode connector payload".into());
-            let body = if staged_frame.is_some() {
+            let body = if staged_image.is_some() {
                 if runtime.content_archive.as_ref().is_some_and(|store| store.retain_media) {
                     let metadata = serde_json::to_vec(&input).map_err(|_| invalid())?;
                     archived_input = Some(runtime.payloads.seal(id.as_str(), "input", metadata)
@@ -733,8 +769,8 @@ async fn submit_inner(
             },
         )
         .await?;
-        if let Some(frame) = staged_frame.as_deref() {
-            gateway_requests::workflow_frames::insert(&mut *tx, &id, frame).await?;
+        if let Some(image) = staged_image.as_deref() {
+            gateway_requests::workflow_frames::insert(&mut *tx, &id, image).await?;
         }
         if let Some(store) = providers.and_then(|runtime| runtime.content_archive.as_ref()) {
             if offer.adapter == Adapter::OpenAiCompatibleChat

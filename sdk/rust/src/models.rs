@@ -97,6 +97,8 @@ pub struct Offer {
     pub upstream_model: Option<String>,
     pub data_handling: Option<DataHandling>,
     pub artcraft_reference: Option<ArtCraftReference>,
+    #[serde(default)]
+    pub image_edit: bool,
 }
 
 /// The public preset used to create a local offer.
@@ -138,6 +140,8 @@ pub struct CatalogModel {
     pub image: bool,
     pub text: bool,
     pub aspect_ratios: Vec<String>,
+    #[serde(default)]
+    pub image_edit_aspect_ratios: Vec<String>,
     #[serde(default)]
     pub video: Vec<VideoCapability>,
     #[serde(default)]
@@ -407,6 +411,8 @@ pub struct Quote {
     pub pinned_offer_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<QuoteProfile>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_edit: bool,
     pub candidates: Vec<Candidate>,
     pub chat_options: Option<ChatOptions>,
     pub routing: Option<RoutingPolicy>,

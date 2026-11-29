@@ -37,6 +37,11 @@ const falModels = new Map([
     input: { image_size: { width: 1024, height: 1024 }, num_images: 1, output_format: 'png' },
     result: (url) => ({ images: [{ url }] }),
   }],
+  ['/fal-ai/flux-general/image-to-image', {
+    statusPath: '/fal-ai/flux-general', artifact: '/image', source: 'edit-source.png',
+    input: { image_size: { width: 1024, height: 1024 }, num_images: 1, output_format: 'png' },
+    result: (url) => ({ images: [{ url }] }),
+  }],
   ['/fal-ai/pixverse/v6/text-to-video', {
     statusPath: '/fal-ai/pixverse', artifact: '/video',
     input: { aspect_ratio: '16:9', resolution: '720p', duration: 5 },
@@ -72,9 +77,11 @@ const supplier = createServer(async (request, response) => {
     const submittedModel = falModels.get(path.pathname);
     if (submittedModel && request.method === 'POST') {
       assert.equal(request.headers.authorization, 'Key synthetic-fal');
-      const { prompt, ...input } = await readJson(request);
+      const { prompt, ...input } = await readJson(request, 3 * 1024 * 1024);
       assert.equal(typeof prompt, 'string');
-      assert.deepEqual(input, { ...submittedModel.input, enable_safety_checker: true });
+      const source = submittedModel.source && await readFile(submittedModel.source);
+      const attachment = source ? { image_url: `data:image/png;base64,${source.toString('base64')}` } : {};
+      assert.deepEqual(input, { ...submittedModel.input, ...attachment, enable_safety_checker: true });
       const handle = `fal-${++counts.fal}`;
       let file = submittedModel.artifact;
       if (file === '/mesh' && prompt === 'Corrupt mesh fixture') file = '/broken-mesh';

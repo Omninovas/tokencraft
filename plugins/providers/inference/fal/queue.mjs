@@ -1,6 +1,6 @@
 import { logRequestTrace, monitoringProbe, serviceAuthorization } from './service-auth.mjs';
 import { delegatedKey, keyTag, matchesKey } from './tenant-keys.mjs';
-import { legacyModel } from './models.mjs';
+import { imageEditSourceLimit, legacyModel } from './models.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -11,6 +11,7 @@ import { Readable } from 'node:stream';
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const hexToken = /^[a-f0-9]{64}$/;
 const baseHeaders = { 'cache-control': 'no-store' };
+const maxSubmissionBytes = Math.ceil(imageEditSourceLimit / 3) * 4 + 8192;
 
 export function send(response, code, value) {
   response.writeHead(code, { ...baseHeaders, 'content-type': 'application/json' });
@@ -158,7 +159,7 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
   }
 
   async function submit(request, response) {
-    const job = await readJson(request);
+    const job = await readJson(request, maxSubmissionBytes);
     const id = job?.request_id;
     if (job?.version !== 1 || typeof id !== 'string' || !identifier.test(id)
         || request.headers['idempotency-key'] !== id) {

@@ -63,6 +63,29 @@ The new request returns `202`, `Location`, and `TokenCraft-Request-Id`. The rece
 
 In Playground and Compare, use **Recover receipt** if the original submission may have been accepted. Recovery reuses the original request and key even after you refresh the estimate or edit the draft. If you leave the page, check Request history before submitting again.
 
+### Quote and submit a source image edit
+
+Use `image_edit_aspect_ratios` in `GET /v1/catalog/models/scoped` to find models that can edit a source image. Select an allowed ratio and one to four outputs. Use a project key with `requests:submit`, or an authorized session with its account and project query parameters.
+
+Preview `POST /v1/image/edits` with this shape. Replace the example digest with the lowercase SHA-256 of your source PNG.
+
+```json
+{
+  "input": {
+    "model": "flux_general_edit",
+    "workload": { "kind": "image", "count": 1, "aspect_ratio": "1:1" },
+    "max_total_usd_nanos": 50000000
+  },
+  "prompt": "Change the background to pale blue",
+  "source_sha256": "67a1780c05cd985ae257a30621670dff9fcc33cceb9dc741698dce3a0975f9a54",
+  "dry_run": true
+}
+```
+
+Submit to the same path with the quoted `input`, the same prompt and `source_sha256`, `quote_id` set to the preview's `id`, and `source_image_base64` containing standard base64 of the PNG. Omit `dry_run` and supply `Idempotency-Key`. The source limit is 2 MiB before base64 encoding. The quote binds the source digest and the account, project, and client scope. Send the same `X-TokenCraft-Client-Ref` on both calls when attributing a shared key to a client.
+
+TokenCraft encrypts the source with the admitted request and passes the bytes to the selected connector for execution. Poll the receipt's `status_url` with `requests:read`. A repeat submission with the same key and intent recovers the receipt. A changed source, client, or quote requires a fresh preview before a new admission.
+
 ## Maintain the reference
 
 In a source checkout, update the handler contract and [re-export OpenAPI](api-contracts.md#review-and-export-a-contract-change) when changing a public wire shape. For a routed operation outside OpenAPI, update its handler-backed entry in `frontend/src/surfaces/marketing/api-source-reference.ts`. Model-request aliases reuse the native schemas in `api-reference-data.ts` in the same directory. Use `api-schema-notes.ts` for narrative and examples that clarify the generated contract.

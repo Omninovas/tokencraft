@@ -137,6 +137,12 @@ impl ProviderRuntime {
             .is_some_and(|connector| connector.accepts_workflow_frames)
     }
 
+    pub(super) fn accepts_image_edit(&self, offer: &Offer) -> bool {
+        offer.image_edit && self.queue_offer_binding(offer)
+            .and_then(|binding| self.connectors.by_digest(binding))
+            .is_some_and(|connector| connector.accepts_image_edits)
+    }
+
     pub(super) fn queue_offer_binding(&self, offer: &Offer) -> Option<&str> {
         match offer.adapter {
             Adapter::ConnectorQueue => self.connectors
@@ -180,6 +186,11 @@ fn pin_catalog(
     connectors: &Connectors,
 ) -> anyhow::Result<()> {
     for offer in &catalog.offers {
+        if offer.image_edit {
+            ensure!(offer.local_binding.as_deref().and_then(|binding| connectors.for_offer(binding))
+                .is_some_and(|binding| binding.accepts_image_edits),
+                "offer {} requires a queue binding that accepts image edits", offer.id);
+        }
         if offer.adapter.supports_chat() {
             let binding = offer.local_binding.as_ref().and_then(|name| local_chat.get(name));
             let regions = offer.data_handling.as_ref().and_then(|policy| policy.processing_regions.as_deref());

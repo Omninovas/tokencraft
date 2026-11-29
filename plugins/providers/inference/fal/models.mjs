@@ -1,4 +1,6 @@
 export const legacyModel = 'fal-ai/flux/dev';
+export const imageEditModel = 'fal-ai/flux-general/image-to-image';
+export const imageEditSourceLimit = 2 * 1024 * 1024;
 
 const sizes = new Map([
   ['1:1', [1024, 1024]],
@@ -8,6 +10,20 @@ const sizes = new Map([
   ['9:16', [576, 1024]],
 ]);
 const mediaLimit = 8 * 1024 * 1024;
+const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+
+function imageOptions({ prompt, count, aspect_ratio: aspect }) {
+  const size = sizes.get(aspect);
+  if (!size || prompt.length > 4000 || !Number.isInteger(count) || count < 1 || count > 4) return;
+  const [width, height] = size;
+  return { prompt, image_size: { width, height }, num_images: count, output_format: 'png',
+    enable_safety_checker: true };
+}
+
+function imageFiles(result) {
+  const images = result?.images;
+  return Array.isArray(images) && images.length <= 4 ? images.map((item) => item?.url) : [];
+}
 
 export const models = new Map([
   [legacyModel, {
@@ -15,17 +31,25 @@ export const models = new Map([
     statusPath: 'fal-ai/flux',
     mediaType: 'image/png',
     maxBytes: 2 * 1024 * 1024,
-    input({ prompt, count, aspect_ratio: aspect }) {
-      const size = sizes.get(aspect);
-      if (!size || prompt.length > 4000 || !Number.isInteger(count) || count < 1 || count > 4) return;
-      const [width, height] = size;
-      return { prompt, image_size: { width, height }, num_images: count, output_format: 'png',
-        enable_safety_checker: true };
+    input: imageOptions,
+    files: imageFiles,
+  }],
+  [imageEditModel, {
+    kind: 'image_edit',
+    statusPath: 'fal-ai/flux-general',
+    mediaType: 'image/png',
+    maxBytes: imageEditSourceLimit,
+    input(edit) {
+      const options = imageOptions(edit);
+      const encoded = edit.source_image?.data_base64;
+      if (!options || edit.source_image?.media_type !== 'image/png' || typeof encoded !== 'string'
+          || encoded.length > Math.ceil(imageEditSourceLimit / 3) * 4) return;
+      const bytes = Buffer.from(encoded, 'base64');
+      if (bytes.length > imageEditSourceLimit || bytes.toString('base64') !== encoded
+          || !bytes.subarray(0, pngSignature.length).equals(pngSignature)) return;
+      return { ...options, image_url: `data:image/png;base64,${encoded}` };
     },
-    files(result) {
-      const images = result?.images;
-      return Array.isArray(images) && images.length <= 4 ? images.map((item) => item?.url) : [];
-    },
+    files: imageFiles,
   }],
   ['fal-ai/pixverse/v6/text-to-video', {
     kind: 'video',

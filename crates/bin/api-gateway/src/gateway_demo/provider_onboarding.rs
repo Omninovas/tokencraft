@@ -462,6 +462,7 @@ fn add_models(
         local_binding: Some(binding.to_owned()),
         data_handling: None,
         artcraft_reference: None,
+        image_edit: false,
         pricing: model.pricing,
     }));
     Ok(changed)

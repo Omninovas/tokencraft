@@ -330,6 +330,9 @@ pub struct Quote {
     /// Offer eligibility profile recorded when the request was admitted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub profile: Option<QuoteProfile>,
+    /// The recorded request used a source-image route.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub image_edit: bool,
     pub candidates: Vec<Candidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<Resolution>,
@@ -370,7 +373,7 @@ pub(super) enum QuoteTarget<'a> {
 
 impl Catalog {
     pub fn quote(&self, input: QuoteInput) -> ApiResult<Quote> {
-        self.quote_matching(input, None, None, None, |_| true)
+        self.quote_matching(input, None, None, None, |offer| !offer.image_edit)
     }
 
     #[cfg(test)]
@@ -394,7 +397,7 @@ impl Catalog {
             _ => None,
         };
         self.quote_matching(input, Some((scope, policies)), Some((scope, availability)), pinned_offer, |offer| {
-            !matches!(target, QuoteTarget::Chat) || offer.adapter.supports_chat()
+            !offer.image_edit && (!matches!(target, QuoteTarget::Chat) || offer.adapter.supports_chat())
         })
     }
 
@@ -556,6 +559,7 @@ impl Catalog {
             selected_offer_id,
             pinned_offer_id: pinned_offer.map(str::to_owned),
             profile: None,
+            image_edit: false,
             candidates,
             advisor: None,
             routing: policy.map(|(_, _, resolution)| resolution).or(public_resolution),

@@ -321,11 +321,14 @@ Each request authenticates with `Authorization: Bearer <binding token>`. JSON re
 | Input kind | Additional fields following `prompt` | Artifact type |
 | --- | --- | --- |
 | `image` | `count` from 1 to 8, `aspect_ratio` | PNG |
+| `image_edit` | `count` from 1 to 4, `aspect_ratio`, and `source_image` with `media_type: "image/png"` and `data_base64` | PNG |
 | `video` | `duration_seconds`, `aspect_ratio`, `resolution` such as `720p` | MP4 |
 | `audio` | `duration_seconds`, `format: "wav"` | PCM WAV |
 | `mesh` | `format: "glb"` | GLB with embedded geometry |
 
 The gateway sends the aspect ratio applied by the quote. A video resolution is the short edge, from 240 to 2160 pixels. The gateway derives the long edge from the ratio, rounds down to an even pixel count, and caps it at 4096. Results must match the selected workload and pass the gateway’s format and size checks.
+
+An image edit requires `image_edit: true` on its image offer and `accepts_image_edits: true` on its queue binding. Use a new binding name when enabling this capability so already accepted requests keep their pinned connector identity. Keep the source bytes out of plugin logs and retained job records. [Image edit admission](api-schema.md#quote-and-submit-a-source-image-edit)
 
 Echo the request ID and return one outcome.
 
