@@ -5,7 +5,7 @@ mod stream;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::extract::{rejection::JsonRejection, FromRequestParts, State};
-use axum::http::{header::AUTHORIZATION, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use db_queries::gateway_requests::RequestScope;
@@ -40,6 +40,23 @@ pub(crate) const WEBHOOK_SUBSCRIPTION_ID: &str = "x-tokencraft-webhook-subscript
 
 const WAIT: Duration = Duration::from_secs(8);
 const DEFAULT_OUTPUT_TOKENS: u32 = 512;
+
+pub(super) struct ChatAccess(access::Access);
+
+#[axum::async_trait]
+impl FromRequestParts<AppState> for ChatAccess {
+    type Rejection = ChatError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, ChatError> {
+        let caller = bearer(&parts.headers, state).await?;
+        if let GatewayCaller::Project(key) = &caller {
+            if !key.scopes.iter().any(|scope| scope == Permission::ReadRequests.as_str()) {
+                return Err(ApiError::Forbidden("chat completions require requests:read".into()).into());
+            }
+        }
+        Ok(Self(access::resolve(state, caller, ScopeQuery::default(), Permission::SubmitRequests).await?))
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Wire {
@@ -355,6 +372,7 @@ pub(super) async fn complete(
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Extension(webhooks): Extension<Option<Arc<WebhookConfig>>>,
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
+    access: ChatAccess,
     headers: HeaderMap,
     body: Result<Json<ChatRequest>, JsonRejection>,
 ) -> Result<Response, ChatError> {
@@ -363,6 +381,7 @@ pub(super) async fn complete(
         catalog,
         webhooks,
         providers,
+        access,
         headers,
         WireRequest::Chat(body),
     )
@@ -374,28 +393,10 @@ async fn execute(
     catalog: Arc<CatalogStore>,
     webhooks: Option<Arc<WebhookConfig>>,
     providers: Option<Arc<ProviderRuntime>>,
+    ChatAccess(access): ChatAccess,
     headers: HeaderMap,
     request: WireRequest,
 ) -> Result<Response, ChatError> {
-    let caller = bearer(&headers, &state).await?;
-    if let GatewayCaller::Project(key) = &caller {
-        if !key
-            .scopes
-            .iter()
-            .any(|scope| scope == Permission::ReadRequests.as_str())
-        {
-            return Err(
-                ApiError::Forbidden("chat completions require requests:read".into()).into(),
-            );
-        }
-    }
-    let access = access::resolve(
-        &state,
-        caller,
-        ScopeQuery::default(),
-        Permission::SubmitRequests,
-    )
-    .await?;
     let (body, wire) = request.normalize()?;
     let runtime = providers.as_deref().ok_or_else(|| {
         ChatError::new(

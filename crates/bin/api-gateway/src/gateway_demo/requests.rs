@@ -27,6 +27,9 @@ use crate::error::{ApiError, ApiResult};
 use crate::middleware::trace_context::{TraceContext, TRACE_ID_HEADER};
 
 pub(crate) const APP_REF: &str = "x-tokencraft-app-ref";
+// The 6,000-byte chat input budget can expand sixfold in JSON. Leave room for
+// the message envelopes, routing fields, and generation settings.
+pub(super) const INLINE_JSON_BYTES: usize = 48 * 1024;
 
 pub(super) fn request_status_schema() -> utoipa::openapi::Object {
     use RequestStatus::*;

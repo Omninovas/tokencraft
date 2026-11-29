@@ -263,7 +263,7 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
         access.for_client(single_header(&parts.headers, CLIENT_REF)?)?;
     }
     let edit_slot = editing.then(image_edits::reserve_slot).transpose()?;
-    let limit = if editing { image_edits::MAX_BODY_BYTES } else { 8192 };
+    let limit = if editing { image_edits::MAX_BODY_BYTES } else { requests::INLINE_JSON_BYTES };
     let invalid = || ApiError::BadRequest("invalid media request body or upload size".into());
     let body = tokio::time::timeout(std::time::Duration::from_secs(30), to_bytes(body, limit))
         .await.map_err(|_| invalid())?.map_err(|_| invalid())?;

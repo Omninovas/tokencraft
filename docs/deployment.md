@@ -146,7 +146,9 @@ Migrations 112 and 113 index pending content restores by queue order and by thei
 
 Migration 114 retires pending objects when another object in the same restore fails. The backfill pauses restore-table writes while allowing reads. Schema-113 workers continue to record failures through the new trigger during overlap and rollback.
 
-Migration 115 raises the encrypted provider request payload limit to 32 KiB so maximum-length prompts fit after JSON encoding. It replaces the check under a short exclusive provider-run table lock and skips scanning existing rows, which satisfied the previous limit. Schema-114 gateways can overlap after migration. Roll the bundled fal plugin before relying on requests at the image edit limits.
+Migration 115 raises the encrypted provider request payload limit to 32 KiB for image edits. Schema-114 gateways can overlap on schema 115. Roll the bundled fal plugin before relying on requests at the image edit limits.
+
+Migration 116 raises the encrypted job and retained input limits to 48 KiB for JSON-encoded chat. It takes short exclusive locks on the provider-run and content-history tables and skips scanning rows covered by the earlier limits. Drain and stop the previous API and worker processes before applying it. Older releases cannot archive or retrieve the larger retained inputs.
 
 ### Apply the webhook creation receipt migration
 

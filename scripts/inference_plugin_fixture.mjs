@@ -79,6 +79,7 @@ const supplier = createServer(async (request, response) => {
       assert.equal(request.headers.authorization, 'Key synthetic-fal');
       const { prompt, ...input } = await readJson(request, 3 * 1024 * 1024);
       assert.equal(typeof prompt, 'string');
+      if (prompt.startsWith('Synthetic boundary image ')) assert.equal(prompt, await readFile('boundary-image.txt', 'utf8'));
       const source = submittedModel.source && await readFile(submittedModel.source);
       if (source) assert.equal(prompt, await readFile('edit-prompt.txt', 'utf8'));
       const attachment = source ? { image_url: `data:image/png;base64,${source.toString('base64')}` } : {};
@@ -132,6 +133,8 @@ const supplier = createServer(async (request, response) => {
       assert.equal(request.headers.authorization, 'Bearer synthetic-openrouter');
       const job = await readJson(request);
       assert.equal(job.model, 'openai/gpt-4.1-mini');
+      const prompt = job.messages[0].content;
+      if (prompt.startsWith('Synthetic boundary chat ')) assert.equal(prompt, await readFile('boundary-chat.txt', 'utf8'));
       counts.openrouter += 1;
       const identity = { id: 'fixture-chat', model: job.model };
       const usage = { prompt_tokens: 12, completion_tokens: 5, total_tokens: 17 };
@@ -146,7 +149,7 @@ const supplier = createServer(async (request, response) => {
         const body = frames.map((frame) => `data: ${JSON.stringify(frame)}\n\n`).join('');
         return response.writeHead(200, { 'content-type': 'text/event-stream' }).end(body + 'data: [DONE]\n\n');
       }
-      const provider = job.messages[0].content === 'Unstructured supplier metadata'
+      const provider = prompt === 'Unstructured supplier metadata'
         ? { invalid: true } : 'fixture upstream';
       return send(response, 200, {
         ...identity, provider,

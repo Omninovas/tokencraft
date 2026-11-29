@@ -308,10 +308,14 @@ fn router(config: DemoConfig) -> Router<AppState> {
             "/v1/routing-policy/preview",
             post(routing_settings::preview),
         )
-        .route("/v1/chat/completions", post(chat::complete))
-        .route("/v1/responses", post(chat::responses::create))
-        .route("/v1/requests", post(handlers::submit).get(handlers::list))
-        .route("/v1/model-requests", post(handlers::submit).get(handlers::model_list))
+        .route("/v1/chat/completions", post(chat::complete)
+            .layer(DefaultBodyLimit::max(requests::INLINE_JSON_BYTES)))
+        .route("/v1/responses", post(chat::responses::create)
+            .layer(DefaultBodyLimit::max(requests::INLINE_JSON_BYTES)))
+        .route("/v1/requests", get(handlers::list).post(handlers::submit)
+            .layer(DefaultBodyLimit::max(requests::INLINE_JSON_BYTES)))
+        .route("/v1/model-requests", get(handlers::model_list).post(handlers::submit)
+            .layer(DefaultBodyLimit::max(requests::INLINE_JSON_BYTES)))
         .route("/v1/model-requests/:id", get(handlers::model_detail))
         .route("/v1/model-requests/:id/cancel", post(handlers::model_cancel))
         .route("/v1/model-requests/:id/result", get(handlers::result))

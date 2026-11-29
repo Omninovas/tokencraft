@@ -34,7 +34,7 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"TCH1";
-const MAX_INPUT: usize = 16_384;
+const MAX_INPUT: usize = 48 * 1024;
 const MAX_OUTPUT: usize = 262_144;
 const MAX_BUNDLE: usize = 8 + MAX_INPUT + MAX_OUTPUT;
 const ARTIFACT_SLOTS: std::ops::Range<i16> = 0..8;

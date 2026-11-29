@@ -19,6 +19,8 @@ The reference renders the checked-in [OpenAPI 3.1 contract](../contracts/openapi
 | Pagination | Continue with the cursor and the same filters and scope. Request history uses `next_after`. Some management lists use `next_before`. Export data uses response headers and versioned NDJSON. |
 | Compatibility | The typed REST generation endpoints and OpenAI-compatible text endpoints each have their own wire shape. Both use the durable request lifecycle. Treat the public gateway contract, the connector protocol, and the vendor API as separate versioned interfaces. |
 
+Flat media submissions and previews, native request submissions, Chat Completions, and Responses accept JSON bodies up to 48 KiB. This allows for JSON escaping while preserving the decoded limits for each modality. Chat inputs use a 6,000-byte budget, including eight bytes per message.
+
 ## Follow a request from quote to delivery
 
 1. **Quote.** Send the workload to the scoped quote endpoint. The gateway validates the workload, resolves requester scope, merges request and inherited policy, checks eligible capabilities and provider access, and ranks candidates. Quote previews detail the price and any allowed adjustment. Invalid JSON fields or task combinations can fail before routing.

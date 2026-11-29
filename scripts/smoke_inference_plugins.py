@@ -11,6 +11,7 @@ import re
 from secrets import token_hex
 import struct
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from urllib.parse import unquote, urlsplit
 import wave
 from zlib import crc32
@@ -143,6 +144,15 @@ def verify_fal_media(port, directory, shared, other_client):
     print("PASS corrupted GLB failed validation before any artifact was published")
 
 
+def query_fixture_database(directory, settings, statement):
+    database = urlsplit(settings["DATABASE_URL"])
+    assert database.hostname == "127.0.0.1" and database.path == "/postgres"
+    env = {"PATH": settings["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),
+           "PGUSER": unquote(database.username), "PGPASSWORD": unquote(database.password)}
+    return command(postgres_bin() / "psql", "-XqAtw", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+                   "-c", statement, cwd=directory, env=env)
+
+
 def verify_image_edit(port, directory, shared, other_client, session, account, settings, start_worker):
     path = "/v1/image/edits"
     source = (directory / "edit-source.png").read_bytes()
@@ -203,27 +213,22 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     call(port, path, 409, method="POST", body={**accepted, "prompt": "Changed edit"}, headers=submit_headers)
     request_id = receipt["id"]
     assert re.fullmatch(r"req_[0-9a-z]{26}", request_id)
-    database = urlsplit(settings["DATABASE_URL"])
-    assert database.hostname == "127.0.0.1"
-    pg_env = {"PATH": settings["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),
-              "PGUSER": unquote(database.username), "PGPASSWORD": unquote(database.password)}
-    check = (postgres_bin() / "psql", "-XqAtw", "-d", "postgres", "-v", "ON_ERROR_STOP=1")
-    encrypted = command(*check, "-c", f"""
+    encrypted = query_fixture_database(directory, settings, f"""
         SELECT octet_length(encrypted_png) > {len(source)}
             AND sha256(encrypted_png) <> decode('{intent["source_sha256"]}', 'hex')
         FROM gateway_provider_workflow_frames WHERE request_id = '{request_id}'
-    """, cwd=directory, env=pg_env)
+    """)
     assert encrypted == "t", "The queued source should exist as a sealed attachment"
-    payload_fits = command(*check, "-c", f"""
+    payload_fits = query_fixture_database(directory, settings, f"""
         SELECT octet_length(request_payload) BETWEEN 16385 AND 32768
         FROM gateway_provider_runs WHERE request_id = '{request_id}'
-    """, cwd=directory, env=pg_env)
+    """)
     assert payload_fits == "t", "The escaped prompt should exercise the expanded encrypted job limit"
     start_worker()
     wait_for_status(port, receipt, shared, "succeeded", 20)
-    removed = command(*check, "-c", f"""
+    removed = query_fixture_database(directory, settings, f"""
         SELECT NOT EXISTS (SELECT 1 FROM gateway_provider_workflow_frames WHERE request_id = '{request_id}')
-    """, cwd=directory, env=pg_env)
+    """)
     assert removed == "t", "The source attachment should be removed after provider acknowledgement"
     replay, _ = call(port, path, 200, method="POST", body=accepted, headers=submit_headers)
     assert replay == receipt
@@ -241,6 +246,76 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     print("PASS maximum-size PNG and escaped prompt survive worker restart, scoped replay, and source cleanup")
 
 
+def verify_escaped_inference(port, directory, shared, settings):
+    def prompt_at_limit(prefix, limit, filename):
+        value = prefix + "\x1f" * (limit - len(prefix))
+        (directory / filename).write_text(value, encoding="utf-8")
+        return value
+
+    image_prompt = prompt_at_limit("Synthetic boundary image ", 4_000, "boundary-image.txt")
+    image = {"model": "fal_sample", "task": "text_to_image", "prompt": image_prompt}
+    path = "/v1/image"
+    preview, _ = call(port, path, 200, method="POST", body={**image, "dry_run": True}, headers=shared)
+    assert preview["candidates"][0]["selected"]
+    flat, _ = call(port, path, 202, method="POST", body={**image, "quote_id": preview["id"]},
+                   headers={**shared, "Idempotency-Key": "image-escaped-flat"})
+    wait_for_status(port, flat, shared, "succeeded", 15)
+    call(port, path, 400, method="POST", headers=shared,
+         body={**image, "prompt": image_prompt + "x", "dry_run": True})
+
+    quote, _ = call(port, "/v1/catalog/quotes/scoped", 200, method="POST", body=preview["input"], headers=shared)
+    native = {"quote_id": quote["id"], "input": quote["input"], "image_prompt": image_prompt}
+    native_headers = {**shared, "Idempotency-Key": "image-escaped-native"}
+    accepted, _ = call(port, "/v1/requests", 202, method="POST", body=native, headers=native_headers)
+    replay, _ = call(port, "/v1/model-requests", 200, method="POST", body=native, headers=native_headers)
+    assert replay["id"] == accepted["id"] and replay["status_url"].startswith("/v1/model-requests/")
+    wait_for_status(port, accepted, shared, "succeeded", 15)
+    print("PASS flat and native image submissions preserved the 4,000-byte escaped prompt and the native replay")
+
+    # The existing chat bound counts eight bytes of overhead for each message.
+    prompt = prompt_at_limit("Synthetic boundary chat ", 5_992, "boundary-chat.txt")
+    chat = {"model": "openrouter_sample", "max_tokens": 32, "messages": [{"role": "user", "content": prompt}]}
+    response, headers = call(port, "/v1/chat/completions", 200, method="POST", body=chat,
+                             headers={**shared, "Idempotency-Key": "chat-escaped-completion"})
+    assert response["choices"][0]["message"]["content"] == "Synthetic chat result"
+    chat_id = headers["TokenCraft-Request-Id"]
+    response, _ = call(port, "/v1/responses", 200, method="POST", headers={
+        **shared, "Idempotency-Key": "chat-escaped-responses",
+    }, body={"model": chat["model"], "max_output_tokens": 32, "input": prompt, "store": False})
+    assert response["status"] == "completed"
+    assert response["output"][0]["content"][0]["text"] == "Synthetic chat result"
+    call(port, "/v1/chat/completions", 400, method="POST", body={
+        **chat, "messages": [{"role": "user", "content": prompt + "x"}],
+    }, headers={**shared, "Idempotency-Key": "chat-escaped-above-limit"})
+
+    # Still reject overlarge serialized bodies, even when the trailing bytes are JSON whitespace.
+    beyond_limit = json.dumps(chat).encode().ljust(48 * 1024 + 1)
+    call(port, "/v1/chat/completions", 413, method="POST", body=beyond_limit,
+         headers={**shared, "Content-Type": "application/json"})
+    print("PASS Chat Completions and Responses preserved the escaped input and rejected input and JSON overflow")
+
+    history = f"/v1/requests/{chat_id}/content"
+    warm, _ = call(port, history, 200, headers=shared)
+    assert warm["phase"] == "available" and warm["input"]["messages"] == chat["messages"]
+    assert re.fullmatch(r"req_[0-9a-z]{26}", chat_id)
+    query_fixture_database(directory, settings, f"""
+        UPDATE gateway_content_history SET archive_at = clock_timestamp() - interval '1 second'
+        WHERE request_id = '{chat_id}'
+    """)
+    deadline = monotonic() + 15
+    while monotonic() < deadline:
+        record, _ = call(port, history, 200, headers=shared)
+        if record["phase"] == "archived":
+            break
+        sleep(0.1)
+    else:
+        raise AssertionError("The expanded chat input was not archived")
+    restored, _ = call(port, history + "/retrieve", 200, method="POST", headers=shared)
+    assert restored["input"]["messages"] == chat["messages"]
+    assert restored["result"] == warm["result"]
+    print("PASS the same large chat input and result were readable before and after archival")
+
+
 def verify(gateway, directory, settings, session, account, project):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     plugin_env = {key: settings[key] for key in ("PATH", "LANG")}
@@ -255,7 +330,9 @@ def verify(gateway, directory, settings, session, account, project):
                                    directory, {**plugin_env, **tokens}, addresses.is_file))
         sites = json.loads(addresses.read_bytes())
         supplier_port = urlsplit(sites["supplier"]).port
-        settings = configure(directory, {**settings, **tokens}, sites)
+        content_archive = directory / "content-archive"
+        content_archive.mkdir(mode=0o700)
+        settings = configure(directory, {**settings, **tokens, "TOKENCRAFT_CONTENT_ARCHIVE_DIR": str(content_archive)}, sites)
         worker = dict(settings, API_GATEWAY_PORT=str(worker_port), TOKENCRAFT_PROCESS_ROLE="worker")
         apps.enter_context(service("plugin-api", [gateway], directory, settings, lambda: ready(port)))
         workers = apps.enter_context(ExitStack())
@@ -378,6 +455,8 @@ def verify(gateway, directory, settings, session, account, project):
         workers.close()
         verify_image_edit(port, directory, shared, client_b, session, account, settings, start_worker)
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 7, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
+        verify_escaped_inference(port, directory, shared, settings)
+        assert call(supplier_port, "/counts", 200)[0] == {"fal": 9, "kinovi": 1, "openrouter": 5, "kinovi_throttles": 2}
 
 
 def main():

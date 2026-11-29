@@ -181,6 +181,7 @@ pub(in crate::gateway_demo) async fn create(
     Extension(catalog): Extension<std::sync::Arc<super::CatalogStore>>,
     Extension(webhooks): Extension<Option<std::sync::Arc<super::WebhookConfig>>>,
     Extension(providers): Extension<Option<std::sync::Arc<super::ProviderRuntime>>>,
+    access: super::ChatAccess,
     headers: HeaderMap,
     body: Result<Json<CreateResponse>, JsonRejection>,
 ) -> Result<Response, ChatError> {
@@ -189,6 +190,7 @@ pub(in crate::gateway_demo) async fn create(
         catalog,
         webhooks,
         providers,
+        access,
         headers,
         WireRequest::Responses(body),
     )
