@@ -25,7 +25,7 @@ pub struct PendingVerification {
 /// wasn't minted for. Errors if the email is already verified.
 pub async fn request_email_verification(pool: &db::PgPool, user: &User) -> ApiResult<PendingVerification> {
   let mut tx = pool.begin().await?;
-  let identity = users::lock_email_identity(&mut tx, &user.id)
+  let identity = users::lock_user_identity(&mut tx, &user.id)
     .await?
     .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
   if identity.email != user.email {
@@ -63,7 +63,7 @@ pub async fn confirm_email_verification(pool: &db::PgPool, token: &str, ip: Opti
     .await?
     .ok_or_else(|| ApiError::BadRequest(BAD.into()))?;
   let mut tx = pool.begin().await?;
-  let identity = users::lock_email_identity(&mut tx, &verification.user_id)
+  let identity = users::lock_user_identity(&mut tx, &verification.user_id)
     .await?
     .ok_or_else(|| ApiError::BadRequest(BAD.into()))?;
 

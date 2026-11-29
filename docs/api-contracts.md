@@ -16,6 +16,8 @@ Accept an invitation with a session for the addressed email. Send the short code
 
 Email verification links apply to the address active when the link was requested. An address change clears verification and expires outstanding links. Request a fresh link after changing your email. When you request another link, use the most recently issued one.
 
+Password-reset links stop working when the email or password changes, including after another reset succeeds. A successful reset ends every existing session when `logout_other_sessions` is true. Links issued before the identity-binding upgrade require a fresh request.
+
 ## Manage project webhooks
 
 Rotate using `POST /v1/projects/{project}/webhooks/{subscription}/rotations?account_id=…` with an administrator session, a fresh random `Idempotency-Key` of 32 to 128 allowed characters, and JSON `{"expected_signing_version":1}` using the current version. If the response is lost, the same administrator can repeat that exact request to recover the new signing key during the original 24-hour overlap. Normal subscription reads return metadata. Save the returned key in the receiver's secret store. The console keeps the rotation intent in the current browser tab while recovery is available.

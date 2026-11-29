@@ -152,6 +152,8 @@ Migration 116 raises the encrypted job and retained input limits to 48 KiB for J
 
 Migration 120 records which chat leases are waiting for permission to send. Schema-119 processes can overlap on schema 120. Once all workers are upgraded, an expired chat lease with that evidence can return to the queue within its original admission window. A lease without the marker or with recorded send authorization still requires reconciliation.
 
+Migration 121 binds password-reset links to the account identity at issuance. Stop the prior gateway replicas before applying it, then start the upgraded fleet. Users with an outstanding link can request a fresh one after the cutover.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.

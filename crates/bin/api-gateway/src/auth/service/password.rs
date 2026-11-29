@@ -67,6 +67,12 @@ pub async fn change_password(
 
   let new_hash = hash_password(new_password).await?;
   let mut tx = pool.begin().await?;
+  let identity = users::lock_user_identity(&mut tx, &user.id)
+    .await?
+    .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
+  if identity.password_hash != user.password_hash {
+    return Err(ApiError::Unauthorized("the current password has changed. Try again.".into()));
+  }
   users::set_password_hash(&mut *tx, &user.id, &new_hash).await?;
   let data = first_password.then(|| serde_json::json!({ "first_password": true }));
   write_user_event(&mut *tx, &user.id, AuditEvent::PasswordChanged, data, ip).await?;

@@ -2,23 +2,24 @@ use chrono::{DateTime, Utc};
 use ids::UserId;
 use sqlx::{Postgres, Transaction};
 
-pub struct EmailIdentity {
+pub struct LockedUserIdentity {
   pub email: String,
   pub email_clean: String,
   pub email_original: String,
   pub email_verified_at: Option<DateTime<Utc>>,
   pub password_hash: Option<String>,
+  pub password_reset_generation: i64,
 }
 
-/// Serialize address updates and verification operations on the live user row. Call this
-/// before writing verification rows and hold the lock through the transaction commit.
-pub async fn lock_email_identity(
+/// Serialize changes to the user's identity. Acquire this before writing verification or
+/// password-reset rows and hold the lock through the transaction commit.
+pub async fn lock_user_identity(
   tx: &mut Transaction<'_, Postgres>,
   id: &UserId,
-) -> sqlx::Result<Option<EmailIdentity>> {
+) -> sqlx::Result<Option<LockedUserIdentity>> {
   sqlx::query_as!(
-    EmailIdentity,
-    r#"SELECT email, email_clean, email_original, email_verified_at, password_hash
+    LockedUserIdentity,
+    r#"SELECT email, email_clean, email_original, email_verified_at, password_hash, password_reset_generation
        FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE"#,
     id.as_str(),
   )

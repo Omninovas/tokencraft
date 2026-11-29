@@ -5,11 +5,11 @@ use chrono::{DateTime, Utc};
 use ids::{PasswordResetId, UserId};
 
 mod create_password_reset;
-mod find_password_reset_by_token_hash;
+mod find_live_password_reset;
 mod mark_password_reset_used;
 
 pub use create_password_reset::create_password_reset;
-pub use find_password_reset_by_token_hash::find_password_reset_by_token_hash;
+pub use find_live_password_reset::find_live_password_reset;
 pub use mark_password_reset_used::mark_password_reset_used;
 
 #[derive(Debug, Clone)]

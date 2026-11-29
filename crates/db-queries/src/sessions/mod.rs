@@ -14,7 +14,7 @@ mod revoke_session;
 pub use create_session::{create_session, NewSession};
 pub use find_session_by_id::find_session_by_id;
 pub use list_live_sessions_for_user::list_live_sessions_for_user;
-pub use revoke_other_sessions::revoke_other_sessions;
+pub use revoke_other_sessions::{revoke_all_sessions, revoke_other_sessions};
 pub use revoke_session::revoke_session;
 
 #[derive(Debug, Clone)]

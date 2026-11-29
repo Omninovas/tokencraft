@@ -9,12 +9,12 @@
 
 mod common;
 
-use common::{app_and_pool, body_json, delete, get, post, post_empty, put, session_cookie, unique_email};
+use common::{app_and_pool, body_json, delete, get, post, post_empty, put, session_cookie, unique_email, wait_for_identity_lock};
 
 use axum::http::StatusCode;
 use axum::Router;
 use serde_json::{json, Value};
-use tokio::time::{sleep, timeout, Duration};
+use tokio::time::{timeout, Duration};
 use tower::ServiceExt; // oneshot
 
 use db_queries::{user_avatar_files, user_avatars};
@@ -361,25 +361,10 @@ async fn send_verification_email_full_flow() {
   assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
-async fn wait_for_identity_lock(pool: &db::PgPool, blocker: i32) {
-  timeout(Duration::from_secs(5), async {
-    loop {
-      let waiting: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() \
-          AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))",
-      ).bind(blocker).fetch_one(pool).await.unwrap();
-      if waiting {
-        return;
-      }
-      sleep(Duration::from_millis(10)).await;
-    }
-  }).await.expect("confirmation should wait for the identity transaction");
-}
-
 #[tokio::test]
 async fn verification_rechecks_the_address_and_expiry_after_waiting() {
   use api_gateway::auth::service::request_email_verification;
-  use db_queries::users::{find_user_by_id, lock_email_identity, update_email};
+  use db_queries::users::{find_user_by_id, lock_user_identity, update_email};
 
   let (app, pool) = app_and_pool().await;
   let (_, user_id) = signup(&app).await;
@@ -391,7 +376,7 @@ async fn verification_rechecks_the_address_and_expiry_after_waiting() {
     let pending = request_email_verification(&pool, &user).await.unwrap();
     let mut held = pool.begin().await.unwrap();
     let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
-    assert!(lock_email_identity(&mut held, &user_id).await.unwrap().is_some());
+    assert!(lock_user_identity(&mut held, &user_id).await.unwrap().is_some());
     let confirm = post("/v1/auth/email/verification/confirm", json!({ "token": pending.token }), None);
     let response = tokio::spawn(app.clone().oneshot(confirm));
     wait_for_identity_lock(&pool, blocker).await;

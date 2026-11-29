@@ -3,7 +3,7 @@
 use chrono::Utc;
 
 use db_queries::{
-  password_resets, users,
+  password_resets, sessions, users,
 };
 use enums::AuditEvent;
 use ids::UserId;
@@ -17,8 +17,7 @@ use crate::error::{ApiError, ApiResult};
 use super::*;
 
 /// A minted password reset ready to email. Returned by [`begin_password_reset`] only when the
-/// address actually maps to a user — the handler sends the email and, either way, returns an
-/// identical response so existence is never revealed.
+/// address maps to a current user. The handler gives the same response body for either outcome.
 pub struct PendingReset {
   pub user_id: UserId,
   pub to_email: String,
@@ -33,11 +32,21 @@ pub async fn begin_password_reset(pool: &db::PgPool, email: &str) -> ApiResult<O
   let Some(user) = users::find_user_by_email(pool, &email_canon).await? else {
     return Ok(None);
   };
+  let mut tx = pool.begin().await?;
+  let Some(identity) = users::lock_user_identity(&mut tx, &user.id).await? else {
+    return Ok(None);
+  };
+  if identity.email != email_canon || identity.password_hash != user.password_hash {
+    return Ok(None);
+  }
   let token = gen_token();
   let token_hash = sha256_hex(&token);
   let expires_at = Utc::now() + chrono::Duration::hours(1);
-  password_resets::create_password_reset(pool, &user.id, &token_hash, expires_at).await?;
-  Ok(Some(PendingReset { user_id: user.id, to_email: user.email, token }))
+  password_resets::create_password_reset(
+    &mut *tx, &user.id, identity.password_reset_generation, &token_hash, expires_at,
+  ).await?;
+  tx.commit().await?;
+  Ok(Some(PendingReset { user_id: user.id, to_email: identity.email, token }))
 }
 
 /// Consume a password-reset token (accounts.md §2). Single-use + unexpired; sets the new password,
@@ -50,28 +59,27 @@ pub async fn consume_password_reset(
   logout_others: bool,
   ip: Option<&str>,
 ) -> ApiResult<()> {
+  let invalid = || ApiError::BadRequest("this reset link is invalid or has expired".into());
   if new_password.len() < MIN_PASSWORD_LEN {
     return Err(ApiError::BadRequest(format!("password must be at least {MIN_PASSWORD_LEN} characters")));
   }
   let token_hash = sha256_hex(token);
-  let reset = password_resets::find_password_reset_by_token_hash(pool, &token_hash)
+  let reset = password_resets::find_live_password_reset(pool, &token_hash)
     .await?
-    .ok_or_else(|| ApiError::BadRequest("this reset link is invalid or has expired".into()))?;
-  let user = users::find_user_by_id(pool, &reset.user_id)
-    .await?
-    .ok_or_else(|| ApiError::BadRequest("this reset link is invalid or has expired".into()))?;
+    .ok_or_else(invalid)?;
 
   let new_hash = hash_password(new_password).await?;
   let mut tx = pool.begin().await?;
-  // Atomically claim the token — 0 rows means already used/expired.
+  users::lock_user_identity(&mut tx, &reset.user_id).await?.ok_or_else(invalid)?;
   if !password_resets::mark_password_reset_used(&mut *tx, &reset.id).await? {
-    return Err(ApiError::BadRequest("this reset link is invalid or has expired".into()));
+    return Err(invalid());
   }
-  users::set_password_hash(&mut *tx, &user.id, &new_hash).await?;
-  write_user_event(&mut *tx, &user.id, AuditEvent::PasswordReset, None, ip).await?;
+  users::set_password_hash(&mut *tx, &reset.user_id, &new_hash).await?;
+  write_user_event(&mut *tx, &reset.user_id, AuditEvent::PasswordReset, None, ip).await?;
   if logout_others {
     // No "current" session in an unauthenticated reset — bumping sv ends every existing session.
-    users::bump_session_version(&mut *tx, &user.id).await?;
+    users::bump_session_version(&mut *tx, &reset.user_id).await?;
+    sessions::revoke_all_sessions(&mut *tx, &reset.user_id).await?;
   }
   tx.commit().await?;
   Ok(())
