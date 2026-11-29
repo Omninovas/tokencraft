@@ -425,8 +425,8 @@ impl Stream {
         ]
     }
 
-    pub(super) fn error(&mut self, error: ChatError) -> Event {
-        self.event("error", error.responses_data())
+    pub(super) fn error(error: ChatError, sequence: u64) -> Event {
+        Self { sequence }.event("error", error.responses_data())
     }
 
     fn event(&mut self, kind: &'static str, mut body: Value) -> Event {

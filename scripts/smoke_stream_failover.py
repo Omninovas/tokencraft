@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
 import json
 from pathlib import Path
+from secrets import token_hex
 import socket
 from socketserver import BaseRequestHandler, ThreadingUDPServer
 import struct
@@ -25,6 +26,7 @@ from smoke_workflow_contract import (
 
 
 CHAT = "/v1/chat/completions"
+RESPONSES = "/v1/responses"
 MODEL = "fixture-stream"
 SERVICE = "_tokencraft._tcp.cell.test"
 FIRST, PEER = "first.cell.test", "peer.cell.test"
@@ -192,14 +194,14 @@ def api_states(path):
 
 
 @contextmanager
-def stream(port, headers, body):
+def stream(port, headers, body, path=CHAT):
     with closing(HTTPConnection(HOST, port, timeout=8)) as client:
-        client.request("POST", CHAT, body, headers)
-        response = client.getresponse()
-        assert response.status == 200, response.status
-        assert response.headers.get_content_type() == "text/event-stream"
-        assert_private_response(response.headers)
-        yield response
+        client.request("POST", path, body, headers)
+        with client.getresponse() as response:
+            assert response.status == 200, response.status
+            assert response.headers.get_content_type() == "text/event-stream"
+            assert_private_response(response.headers)
+            yield response
 
 
 def frames(response):
@@ -210,14 +212,11 @@ def frames(response):
 
 
 @contextmanager
-def hold_reporting_and_stream_storage(psql, directory, env):
+def hold_database_locks(psql, directory, env, statement):
     with subprocess.Popen(psql, cwd=directory, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as holder:
         try:
-            holder.stdin.write("SET statement_timeout = '5s';\nBEGIN;\n"
-                               "LOCK TABLE gateway_supplier_settlements, gateway_chat_deltas "
-                               "IN ACCESS EXCLUSIVE MODE;\n"
-                               "SELECT 'held';\n")
+            holder.stdin.write(f"SET statement_timeout = '5s';\nBEGIN;\n{statement}\nSELECT 'held';\n")
             holder.stdin.flush()
             assert holder.stdout.readline().strip() == "held"
             yield
@@ -236,7 +235,9 @@ def verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_e
             **headers, "Origin": f"http://localhost:{ingress}", "Content-Type": "application/json",
         })
         assert supplier.buffered_started.wait(timeout=8)
-    with hold_reporting_and_stream_storage(psql, directory, pg_env):
+    with hold_database_locks(psql, directory, pg_env, """
+        LOCK TABLE gateway_supplier_settlements, gateway_chat_deltas IN ACCESS EXCLUSIVE MODE;
+    """):
         supplier.buffered_release.set()
 
         def completion_time():
@@ -270,12 +271,23 @@ def verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_e
 def run(gateway, directory, settings, session, account, project):
     api = int(settings["API_GATEWAY_PORT"])
     peer, worker, ingress = (loopback_port() for _ in range(3))
+    db = urlsplit(settings["DATABASE_URL"])
+    pg_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
+                  PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
+    psql = (postgres_bin() / "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1")
+    capacity_token = token_hex(32)
+
+    def readers(port):
+        status, _ = call(port, "/internal/capacity", 200, headers={"Authorization": f"Bearer {capacity_token}"})
+        return status["sse_readers"]
+
     with ExitStack() as stack:
         supplier = stack.enter_context(serve(Inference()))
         stack.callback(supplier.release.set)
         stack.callback(supplier.buffered_release.set)
         dns = stack.enter_context(serve(Discovery(api, peer)))
-        settings = dict(settings, **configure_chat(directory, supplier.server_port))
+        settings = dict(settings, TOKENCRAFT_CAPACITY_TOKEN=capacity_token,
+                        **configure_chat(directory, supplier.server_port))
 
         def start_gateway(label, port, role):
             env = dict(settings, TOKENCRAFT_PROCESS_ROLE=role, API_GATEWAY_PORT=str(port))
@@ -300,8 +312,12 @@ def run(gateway, directory, settings, session, account, project):
         auth = project_key("stream-client")
         other = project_key("sibling-client")
         submission = {**auth, "Content-Type": "application/json", "Idempotency-Key": "sse-recovery"}
-        body = json.dumps({"model": MODEL, "stream": True, "stream_options": {"include_usage": True},
-                           "messages": [{"role": "user", "content": "Two fixture chunks"}]}).encode()
+        prompt = "Two fixture chunks"
+        body = json.dumps({"model": MODEL, "stream": True, "max_tokens": 32,
+                           "stream_options": {"include_usage": True},
+                           "messages": [{"role": "user", "content": prompt}]}).encode()
+        responses = {"model": MODEL, "stream": True, "max_output_tokens": 32, "input": prompt, "store": False}
+        responses_body = json.dumps(responses)
 
         with stream(ingress, submission, body) as original:
             request_id = original.headers["TokenCraft-Request-Id"]
@@ -311,6 +327,33 @@ def run(gateway, directory, settings, session, account, project):
             assert preamble["choices"][0]["delta"] == {"role": "assistant"}
             assert first["choices"][0]["delta"] == {"content": "first"}
             assert not supplier.release.is_set()
+
+            request_sql = (*psql, "-v", f"complete={request_id}")
+            assert readers(api) == 1
+            with ExitStack() as lock:
+                with stream(api, submission, body) as disconnecting:
+                    assert disconnecting.headers["TokenCraft-Request-Id"] == request_id
+                    assert next(frames(disconnecting)) == preamble
+                    assert readers(api) == 2
+                    lock.enter_context(hold_database_locks(request_sql, directory, pg_env, r"""
+                        SELECT 1 AS locked FROM gateway_provider_runs WHERE request_id = :'complete'
+                        FOR NO KEY UPDATE
+                        \gset
+                    """))
+                eventually(lambda: readers(api) == 1, "the disconnected reader slot to return", timeout=2)
+                assert supplier.submissions == 1
+            print("PASS a disconnected reader released its slot while its trace row was locked", flush=True)
+
+            with stream(peer, submission, responses_body, RESPONSES) as healthy_trace:
+                assert healthy_trace.headers["TokenCraft-Request-Id"] == request_id
+                assert healthy_trace.readline().rstrip() == b"event: response.created"
+            trace_sql = directory / "stream-detach.sql"
+            trace_sql.write_text("""
+                SELECT stream_detached_at IS NOT NULL
+                FROM gateway_provider_runs WHERE request_id = :'complete';
+            """, encoding="utf-8")
+            eventually(lambda: command(*request_sql, "-f", trace_sql, cwd=directory, env=pg_env) == "t",
+                       "a disconnected stream's trace marker", timeout=3)
 
             dns.publish(FIRST, PEER)
             eventually(lambda: api_states(stats_path) == {api: "UP", peer: "UP"},
@@ -345,30 +388,43 @@ def run(gateway, directory, settings, session, account, project):
         assert receipt["status"] == "succeeded"
         call(ingress, path, 404, headers=other)
 
+        with stream(ingress, submission, responses_body, RESPONSES) as replay:
+            assert replay.headers["TokenCraft-Request-Id"] == request_id
+            events = list(frames(replay))
+            assert [event["sequence_number"] for event in events] == list(range(len(events)))
+            assert [event["delta"] for event in events if event["type"] == "response.output_text.delta"] == [
+                "first", "second",
+            ]
+            assert events[-1]["type"] == "response.completed"
+            assert events[-1]["response"]["usage"]["total_tokens"] == 4
+
         dns.publish(PEER)
         eventually(lambda: api_states(stats_path) == {peer: "UP"}, "obsolete SRV entry removed from the proxy")
         assert call(ingress, path, 200, headers=auth)[0]["id"] == request_id
         assert supplier.submissions == 1
-        print("PASS SRV discovery added and removed replicas while the original scoped stream recovered "
-              "with complete output, exact usage, and one inference call", flush=True)
+        print("PASS SRV discovery added and removed replicas; Chat Completions and Responses "
+              "replayed complete output, exact usage, and one inference call", flush=True)
 
+        partial_prompt = "Interrupt after the first chunk"
         interrupted = json.loads(body)
-        interrupted["messages"][-1]["content"] = "Interrupt after the first chunk"
-        with stream(ingress, {**submission, "Idempotency-Key": "sse-retention"}, json.dumps(interrupted)) as response:
+        interrupted["messages"][-1]["content"] = partial_prompt
+        partial_headers = {**submission, "Idempotency-Key": "sse-retention"}
+        with stream(ingress, partial_headers, json.dumps(interrupted)) as response:
             interrupted_id = response.headers["TokenCraft-Request-Id"]
             delivered = list(frames(response))
             assert any(isinstance(frame, dict) and frame.get("choices") and
                        frame["choices"][0].get("delta") == {"content": "first"} for frame in delivered)
         outcome, _ = call(ingress, f"/v1/requests/{interrupted_id}", 200, headers=auth)
         assert outcome["status"] == "awaiting_reconciliation"
+        with stream(ingress, partial_headers, json.dumps({**responses, "input": partial_prompt}), RESPONSES) as partial:
+            assert partial.headers["TokenCraft-Request-Id"] == interrupted_id
+            events = list(frames(partial))
+            assert [event["sequence_number"] for event in events] == list(range(len(events)))
+            assert events[-1]["type"] == "error" and events[-1]["code"] == "provider_outcome_unconfirmed"
         assert supplier.submissions == 2
 
-        db = urlsplit(settings["DATABASE_URL"])
-        pg_env = dict(PATH=settings["PATH"], PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
-                      PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
         sql = directory / "stream-retention.sql"
-        psql = (postgres_bin() / "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
-                "-v", f"partial={interrupted_id}", "-v", f"complete={request_id}")
+        psql = (*psql, "-v", f"partial={interrupted_id}", "-v", f"complete={request_id}")
 
         def query(statement):
             sql.write_text(statement, encoding="utf-8")

@@ -20,6 +20,8 @@ use crate::gateway_demo::providers::{stream_chunk_purpose, ProviderRuntime};
 use crate::state::AppState;
 
 const WAIT: Duration = Duration::from_secs(45);
+const DELIVERY_WAIT: Duration = Duration::from_secs(10);
+const DETACH_WRITE_WAIT: Duration = Duration::from_secs(1);
 type Sender = mpsc::Sender<Result<Event, Infallible>>;
 
 pub(super) fn response(
@@ -51,37 +53,7 @@ pub(super) fn response(
         wire,
     };
     let (send, receive) = mpsc::channel(8);
-    tokio::spawn(async move {
-        let _permit = permit;
-        let mut responses_stream = responses::Stream::default();
-        let outcome = tokio::select! {
-            result = tokio::time::timeout(WAIT, reader.pump(&send, &mut responses_stream)) => Some(result),
-            _ = send.closed() => None,
-        };
-        if outcome.is_none() || send.is_closed() {
-            if let Err(error) =
-                chat_streams::record_detach(&reader.state.pool, &reader.accepted.id).await
-            {
-                tracing::warn!(sqlstate = ?error.as_database_error().and_then(|error| error.code()),
-                    "could not record chat stream detachment");
-            }
-            return;
-        }
-        let error = match outcome {
-            Some(Ok(Ok(()))) => return,
-            Some(Ok(Err(error))) => error,
-            _ => ChatError::new(
-                StatusCode::GATEWAY_TIMEOUT,
-                "request_pending",
-                "The request is still running. Follow Location to poll its status.",
-            ),
-        };
-        let event = match wire {
-            Wire::Chat { .. } => Event::default().data(error.stream_data()),
-            Wire::Responses(_) => responses_stream.error(error),
-        };
-        let _ = tokio::time::timeout(Duration::from_secs(1), send.send(Ok(event))).await;
-    });
+    tokio::spawn(reader.run(send, permit));
     (
         response,
         Sse::new(ReceiverStream::new(receive)).keep_alive(KeepAlive::default()),
@@ -99,9 +71,71 @@ struct Reader {
 }
 
 impl Reader {
+    async fn run(self, send: Sender, permit: OwnedSemaphorePermit) {
+        let mut responses_stream = responses::Stream::default();
+        let mut delivery = Delivery::new(&send, DELIVERY_WAIT);
+        let outcome = tokio::select! {
+            result = tokio::time::timeout(WAIT, self.pump(&mut delivery, &mut responses_stream)) => Some(result),
+            _ = send.closed() => None,
+        };
+        let (error, mut detached) = match outcome {
+            None => (None, true),
+            Some(_) if send.is_closed() => (None, true),
+            Some(_) if delivery.stalled => (
+                Some(ChatError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "stream_backpressure",
+                    "Stream delivery stalled. Follow Location to poll the accepted request.",
+                )),
+                true,
+            ),
+            Some(Err(_)) => (
+                Some(ChatError::new(
+                    StatusCode::GATEWAY_TIMEOUT,
+                    "request_pending",
+                    "The request is still running. Follow Location to poll its status.",
+                )),
+                true,
+            ),
+            Some(Ok(Err(error))) => (Some(error), false),
+            Some(Ok(Ok(()))) => (None, false),
+        };
+        if let Some(error) = error {
+            let event = match self.wire {
+                Wire::Chat { .. } => Event::default().data(error.stream_data()),
+                // A batch can reserve sequence numbers for frames that never reached the queue.
+                Wire::Responses(_) => responses::Stream::error(error, delivery.queued),
+            };
+            detached |= send
+                .send_timeout(Ok(event), Duration::from_secs(1))
+                .await
+                .is_err();
+        }
+        drop(send);
+        drop(permit);
+        if detached {
+            self.record_detach().await;
+        }
+    }
+
+    async fn record_detach(&self) {
+        let Ok(_slot) = self.runtime.stream_detach_writes.try_acquire() else {
+            return;
+        };
+        let result = tokio::time::timeout(
+            DETACH_WRITE_WAIT,
+            chat_streams::record_detach(&self.state.pool, &self.accepted.id),
+        )
+        .await;
+        if let Ok(Err(error)) = result {
+            tracing::debug!(sqlstate = ?error.as_database_error().and_then(|error| error.code()),
+                "could not record chat stream detachment");
+        }
+    }
+
     async fn pump(
         &self,
-        send: &Sender,
+        delivery: &mut Delivery<'_>,
         responses_stream: &mut responses::Stream,
     ) -> Result<(), ChatError> {
         let id = &self.accepted.id;
@@ -143,17 +177,22 @@ impl Reader {
                 }),
             };
             if let Some(lifecycle) = lifecycle.as_ref().filter(|_| !response_started) {
-                if !emit_all(send, responses_stream.created(lifecycle)).await {
+                if !delivery.emit_all(responses_stream.created(lifecycle)).await {
                     return Ok(());
                 }
                 response_started = true;
             }
-            if !item_started && (!page.chunks.is_empty() || page.status == RequestStatus::Succeeded) {
+            if !item_started && (!page.chunks.is_empty() || page.status == RequestStatus::Succeeded)
+            {
                 let sent = match &lifecycle {
-                    Some(lifecycle) => emit_all(send, responses_stream.start_item(lifecycle)).await,
+                    Some(lifecycle) => {
+                        delivery
+                            .emit_all(responses_stream.start_item(lifecycle))
+                            .await
+                    }
                     None => {
                         self.emit_chat(
-                            send,
+                            delivery,
                             created,
                             json!([choice(json!({"role":"assistant"}), Value::Null)]),
                             None,
@@ -184,12 +223,10 @@ impl Reader {
                 after = chunk.ordinal;
                 sent_bytes += text.len();
                 let sent = match &lifecycle {
-                    Some(lifecycle) => {
-                        emit_all(send, [responses_stream.delta(lifecycle, text)]).await
-                    }
+                    Some(lifecycle) => delivery.emit(responses_stream.delta(lifecycle, text)).await,
                     None => {
                         self.emit_chat(
-                            send,
+                            delivery,
                             created,
                             json!([choice(json!({"content":text}), Value::Null)]),
                             None,
@@ -235,12 +272,12 @@ impl Reader {
                             completed_at,
                             page.token_counts,
                         );
-                        emit_all(send, responses_stream.finish(response)).await;
+                        delivery.emit_all(responses_stream.finish(response)).await;
                         return Ok(());
                     }
                     if !self
                         .emit_chat(
-                            send,
+                            delivery,
                             created,
                             json!([choice(json!({}), json!(result.finish_reason))]),
                             None,
@@ -258,12 +295,15 @@ impl Reader {
                         if let Some((prompt, completion)) = page.token_counts {
                             let usage = json!({"prompt_tokens": prompt, "completion_tokens": completion,
                                 "total_tokens": i64::from(prompt) + i64::from(completion)});
-                            if !self.emit_chat(send, created, json!([]), Some(usage)).await {
+                            if !self
+                                .emit_chat(delivery, created, json!([]), Some(usage))
+                                .await
+                            {
                                 return Ok(());
                             }
                         }
                     }
-                    let _ = send.send(Ok(Event::default().data("[DONE]"))).await;
+                    delivery.emit(Event::default().data("[DONE]")).await;
                     return Ok(());
                 }
                 RequestStatus::AwaitingReconciliation => return Err(ChatError::new(
@@ -291,7 +331,7 @@ impl Reader {
 
     async fn emit_chat(
         &self,
-        send: &Sender,
+        delivery: &mut Delivery<'_>,
         created: i64,
         choices: Value,
         usage: Option<Value>,
@@ -308,19 +348,51 @@ impl Reader {
         ) {
             payload["usage"] = usage.unwrap_or(Value::Null);
         }
-        send.send(Ok(Event::default().data(payload.to_string())))
+        delivery
+            .emit(Event::default().data(payload.to_string()))
             .await
-            .is_ok()
     }
 }
 
-async fn emit_all<const N: usize>(send: &Sender, events: [Event; N]) -> bool {
-    for event in events {
-        if send.send(Ok(event)).await.is_err() {
-            return false;
+struct Delivery<'a> {
+    send: &'a Sender,
+    wait: Duration,
+    queued: u64,
+    stalled: bool,
+}
+
+impl<'a> Delivery<'a> {
+    fn new(send: &'a Sender, wait: Duration) -> Self {
+        Self {
+            send,
+            wait,
+            queued: 0,
+            stalled: false,
         }
     }
-    true
+
+    async fn emit(&mut self, event: Event) -> bool {
+        match self.send.send_timeout(Ok(event), self.wait).await {
+            Ok(()) => {
+                self.queued += 1;
+                true
+            }
+            Err(mpsc::error::SendTimeoutError::Closed(_)) => false,
+            Err(mpsc::error::SendTimeoutError::Timeout(_)) => {
+                self.stalled = true;
+                false
+            }
+        }
+    }
+
+    async fn emit_all<const N: usize>(&mut self, events: [Event; N]) -> bool {
+        for event in events {
+            if !self.emit(event).await {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 fn choice(delta: Value, finish_reason: Value) -> Value {
@@ -333,4 +405,34 @@ fn stream_unavailable() -> ChatError {
         "stream_unavailable",
         "Stored stream data is unavailable. Follow Location to inspect this request.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_full_delivery_queue_times_out_without_dropping_queued_events() {
+        let (send, mut receive) = mpsc::channel(1);
+        let mut delivery = Delivery::new(&send, Duration::from_millis(5));
+        assert!(delivery.emit(Event::default().data("first")).await);
+        assert!(!delivery.emit(Event::default().data("second")).await);
+        assert!(delivery.stalled);
+        assert_eq!(delivery.queued, 1);
+        assert!(receive.try_recv().is_ok());
+        assert!(matches!(
+            receive.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_closed_delivery_queue_is_not_classified_as_stalled() {
+        let (send, receive) = mpsc::channel(1);
+        drop(receive);
+        let mut delivery = Delivery::new(&send, DELIVERY_WAIT);
+        assert!(!delivery.emit(Event::default().data("closed")).await);
+        assert!(!delivery.stalled);
+        assert_eq!(delivery.queued, 0);
+    }
 }

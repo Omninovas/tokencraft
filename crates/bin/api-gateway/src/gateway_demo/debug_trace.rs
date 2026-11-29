@@ -615,7 +615,7 @@ fn add_provider_fields(step: &mut Step, request: &RequestView) {
         };
         step.optional(version_label, upstream.credential_version);
         step.optional("First streamed text (UTC)", upstream.stream_started_at.map(|time| time.to_rfc3339()));
-        step.optional("First stream disconnection (UTC)", upstream.stream_detached_at.map(|time| time.to_rfc3339()));
+        step.optional("First stream detachment (UTC)", upstream.stream_detached_at.map(|time| time.to_rfc3339()));
         step.optional("Normalized error", upstream.error_code.as_deref());
         step.optional("Input tokens", upstream.input_tokens);
         step.optional("Output tokens", upstream.output_tokens);

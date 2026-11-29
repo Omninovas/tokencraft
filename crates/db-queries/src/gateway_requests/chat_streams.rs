@@ -140,14 +140,23 @@ pub async fn read(
 }
 
 pub async fn record_detach(pool: &PgPool, request: &GatewayRequestId) -> sqlx::Result<()> {
+    let Some(mut tx) = pool.try_begin().await? else {
+        return Ok(());
+    };
+    sqlx::query(
+        "SELECT set_config('lock_timeout', '250ms', true),
+                set_config('statement_timeout', '500ms', true)",
+    )
+    .execute(&mut *tx)
+    .await?;
     sqlx::query!(
         "UPDATE gateway_provider_runs SET stream_detached_at = clock_timestamp()
          WHERE request_id = $1 AND stream_detached_at IS NULL",
         request.as_str(),
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    Ok(())
+    tx.commit().await
 }
 
 pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
