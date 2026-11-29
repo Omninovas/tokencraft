@@ -230,18 +230,10 @@ pub async fn resolve(
             if account.as_ref().is_some_and(|id| id != &key.account_id) {
                 return Err(missing());
             }
-            gateway_projects::ensure_default(&state.pool, &key.account_id).await?;
-            let mut entries = gateway_projects::list_projects(
-                &state.pool,
-                &key.account_id,
-                ProjectFilter {
-                    project: project.as_ref(),
-                    default_only: true,
-                    ..Default::default()
-                },
-            )
-            .await?;
-            let entry = entries.pop().ok_or_else(missing)?;
+            let entry = default_project(&state.pool, &key.account_id)
+                .await?
+                .filter(|entry| project.as_ref().is_none_or(|id| id == &entry.id))
+                .ok_or_else(missing)?;
             Ok(Access {
                 account: key.account_id,
                 project: entry.id,
@@ -252,6 +244,16 @@ pub async fn resolve(
             })
         }
     }
+}
+
+async fn default_project(pool: &db::PgPool, account: &AccountId) -> ApiResult<Option<ProjectAccess>> {
+    let defaults = || ProjectFilter { default_only: true, ..Default::default() };
+    let mut entries = gateway_projects::list_projects(pool, account, defaults()).await?;
+    if entries.is_empty() {
+        gateway_projects::ensure_default(pool, account).await?;
+        entries = gateway_projects::list_projects(pool, account, defaults()).await?;
+    }
+    Ok(entries.pop())
 }
 
 pub async fn session_projects(

@@ -1,16 +1,28 @@
 use ids::ApiKeyId;
-use sqlx::PgExecutor;
+use sqlx::{Postgres, Transaction};
 
-/// Coarse `last_used_at` stamp: writes ONLY when the current value is missing or more
-/// than 10 minutes old, so a busy key costs at most one row write per 10 minutes. Finer
-/// freshness comes out-of-band ([`refresh_api_keys_last_used_from_jobs`]).
-pub async fn touch_api_key_last_used<'e, E: PgExecutor<'e>>(exec: E, id: &ApiKeyId) -> sqlx::Result<bool> {
+/// Best-effort, ten-minute usage stamp. Bound database waits and skip a busy key.
+pub async fn touch_api_key_last_used(tx: &mut Transaction<'_, Postgres>, id: &ApiKeyId) -> sqlx::Result<bool> {
+  sqlx::query(
+    "SELECT set_config('lock_timeout', '250ms', true),
+            set_config('statement_timeout', '500ms', true)",
+  )
+  .execute(&mut **tx)
+  .await?;
   let result = sqlx::query!(
-    r#"UPDATE api_keys SET last_used_at = now()
-       WHERE id = $1 AND (last_used_at IS NULL OR last_used_at < now() - interval '10 minutes')"#,
+    r#"WITH eligible AS (
+         SELECT k.id FROM api_keys k JOIN accounts a ON a.id = k.account_id
+         WHERE k.id = $1 AND k.revoked_at IS NULL
+           AND (k.expires_at IS NULL OR k.expires_at > statement_timestamp())
+           AND a.status = 'active' AND a.deleted_at IS NULL
+           AND (k.last_used_at IS NULL OR k.last_used_at < statement_timestamp() - interval '10 minutes')
+         FOR NO KEY UPDATE OF k SKIP LOCKED
+       )
+       UPDATE api_keys k SET last_used_at = clock_timestamp()
+       FROM eligible WHERE k.id = eligible.id"#,
     id.as_str(),
   )
-  .execute(exec)
+  .execute(&mut **tx)
   .await?;
   Ok(result.rows_affected() > 0)
 }

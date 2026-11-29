@@ -1,5 +1,5 @@
 //! Out-of-band `api_keys.last_used_at` freshness. The gateway's hot auth path is
-//! read-only (it stamps inline at most once per 10 minutes per key); this task closes
+//! read-only with a best-effort ten-minute stamp for each key. This task closes
 //! the gap by deriving each key's true latest use from the jobs it created and advancing
 //! any stamp that lags. One UPDATE per pass, however many keys need it.
 

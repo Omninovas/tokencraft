@@ -12,6 +12,8 @@ The [hosted release check](deployment.md#run-behind-an-https-ingress) compares a
 
 Organization-scoped sessions, account and project API keys, workflow app keys, delegated MCP credentials, and invitations require an active organization. Suspended, closed, and soft-deleted organizations deny new access. Workers can finish requests and workflow runs admitted before the change. User identity routes remain available for signing in and managing sessions.
 
+Account API keys use the organization's default project. The key list shows a coarse last-used timestamp. The gateway can defer that write when the database is busy, and the jobs sweeper also updates the timestamp from recorded activity.
+
 Accept an invitation with a session for the addressed email. Send the short code or magic-link token as `{"invitation":"…"}` to `POST /v1/invitations/{id}/accept`. A session whose email is already verified can post without a body. The same address check applies when redeeming an invitation during signup. Issue an invitation to the new address if the recipient uses a different email for TokenCraft.
 
 Email verification links apply to the address active when the link was requested. An address change clears verification and expires outstanding links. Request a fresh link after changing your email. When you request another link, use the most recently issued one.

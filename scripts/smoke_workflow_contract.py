@@ -987,6 +987,60 @@ def verify_mcp_result_delivery(directory, psql, pg_env, port, session, account, 
     print("PASS pending MCP results respected token rotation and revocation, and expired bytes stayed private")
 
 
+def verify_account_key_reads(port, psql, directory, pg_env, query_db):
+    owner, account, sibling = provision(port)
+    key_path = f"/v1/accounts/{account}/api_keys"
+    issued, _ = call(port, key_path, 200, method="POST", headers=owner,
+                     body={"title": "Account-key read fixture"})
+    key_id = issued["api_key"]["id"]
+    headers = {"Authorization": "Bearer " + issued["secret"]}
+    read_path = "/v1/requests"
+    default_query = "SELECT id FROM gateway_projects WHERE account_id = :'account' AND is_default"
+    assert query_db(default_query, account=account) == ""
+    call(port, read_path, 200, headers=headers)
+    default = query_db(default_query, account=account)
+    assert default and default != sibling
+
+    stamp_query = "SELECT last_used_at FROM api_keys WHERE id = :'key'"
+
+    def observed_stamp():
+        until = monotonic() + 5
+        while monotonic() < until:
+            stamp = query_db(stamp_query, key=key_id)
+            if stamp:
+                return stamp
+            call(port, read_path, 200, headers=headers)
+            sleep(0.05)
+        raise AssertionError("An active key did not record use on an available connection")
+
+    observed_stamp()
+    query_db("UPDATE api_keys SET last_used_at = NULL WHERE id = :'key'", key=key_id)
+    with hold_database_locks((*psql, "-q", "-v", f"key={key_id}"), directory, pg_env, r"""
+        LOCK TABLE gateway_projects IN SHARE MODE;
+        SELECT 1 AS key_locked FROM api_keys WHERE id = :'key' FOR NO KEY UPDATE
+        \gset
+    """):
+        for path in (read_path, read_path + f"?project_id={default}"):
+            _, response_headers = call(port, path, 200, headers=headers, timeout=3)
+            assert_private_response(response_headers)
+        call(port, read_path + f"?project_id={sibling}", 404, headers=headers, timeout=3)
+        assert query_db(stamp_query, key=key_id) == ""
+        assert query_db("""
+            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+              AND query LIKE '%UPDATE api_keys k SET last_used_at%'
+        """) == "0"
+
+    # A later request can record use after the optional write was skipped.
+    stamp = observed_stamp()
+    call(port, read_path, 200, headers=headers)
+    assert query_db(stamp_query, key=key_id) == stamp
+    call(port, key_path + f"/{key_id}", 200, method="DELETE", headers=owner)
+    _, denial = call(port, read_path, 401, headers=headers)
+    assert_private_response(denial)
+    print("PASS account-key reads used an existing default with provisioning locked, skipped a busy stamp, "
+          "and preserved first-use provisioning and revocation")
+
+
 def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget):
     owner_email = f"workflow-smoke-{token_hex(8)}@example.test"
     session, account, project = provision(port, email=owner_email)
@@ -1957,6 +2011,7 @@ def rehearse(gateway, admin, directory, *, verification=None):
             denied = subprocess.run([admin, "admissions", "pause"], cwd=directory, env=settings,
                                     capture_output=True, text=True, timeout=10)
             assert denied.returncode and "permission denied for table gateway_admission_control" in denied.stderr
+            verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
             verify_admission_pause(api_port, peer_port, workers.close, start_worker, operator, query_db, hold_budget)
 
             def check_rollout(sibling_project, digest):

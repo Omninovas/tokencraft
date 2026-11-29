@@ -4,8 +4,7 @@ use super::ApiKey;
 
 /// Resolve a presented secret (by its sha256 hex) to a LIVE key — the Bearer front door
 /// (auth.md §5). Live = not revoked and not expired. READ-ONLY: the hot auth path never
-/// writes; `last_used_at` freshness is [`touch_api_key_last_used`] (coarse, inline) plus
-/// the background job's jobs-derived refresh.
+/// writes. A best-effort background stamp and the jobs-derived sweep update `last_used_at`.
 pub async fn find_live_api_key_by_hash<'e, E: PgExecutor<'e>>(
   exec: E,
   key_hash: &str,

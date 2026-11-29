@@ -11,6 +11,8 @@
 //!
 //! Query-param keys are NOT read anywhere — they leak into logs and referrers.
 
+use std::time::Duration;
+
 use axum::async_trait;
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
@@ -18,6 +20,7 @@ use axum::http::HeaderMap;
 use base64::Engine;
 
 use db_queries::ApiKey;
+use tokio::sync::Semaphore;
 
 use crate::auth::service::sha256_hex;
 use crate::error::ApiError;
@@ -26,6 +29,33 @@ use crate::state::AppState;
 use super::current_user::AuthContext;
 
 const KEY_PREFIX: &str = "foundation_api_";
+static KEY_USAGE_WRITES: Semaphore = Semaphore::const_new(1);
+
+fn record_key_use(state: &AppState, key: &ApiKey) {
+  if key.last_used_at.is_some_and(|at| (chrono::Utc::now() - at).num_minutes() < 10) {
+    return;
+  }
+  let Ok(permit) = KEY_USAGE_WRITES.try_acquire() else {
+    return;
+  };
+  let pool = state.pool.clone();
+  let key_id = key.id.clone();
+  tokio::spawn(async move {
+    let _permit = permit;
+    let result = tokio::time::timeout(Duration::from_secs(1), async {
+      let Ok(transaction) = tokio::time::timeout(Duration::from_millis(100), pool.begin()).await else {
+        return Ok(());
+      };
+      let mut tx = transaction?;
+      db_queries::api_keys::touch_api_key_last_used(&mut tx, &key_id).await?;
+      tx.commit().await
+    }).await;
+    if let Ok(Err(error)) = result {
+      tracing::debug!(sqlstate = ?error.as_database_error().and_then(|error| error.code()),
+        "could not record API key use");
+    }
+  });
+}
 
 /// The resolved caller behind one of the two front doors.
 #[derive(Debug, Clone)]
@@ -80,18 +110,7 @@ impl FromRequestParts<AppState> for Caller {
       let key = db_queries::api_keys::find_live_api_key_by_hash(&state.pool, &sha256_hex(&secret))
         .await?
         .ok_or_else(|| ApiError::Unauthorized("invalid API key".into()))?;
-      // Coarse freshness stamp, off the request path: writes at most once per 10 min per
-      // key (the query itself is conditional); the background job keeps it honest.
-      let stale = key.last_used_at.is_none_or(|t| (chrono::Utc::now() - t).num_minutes() >= 10);
-      if stale {
-        let pool = state.pool.clone();
-        let key_id = key.id.clone();
-        tokio::spawn(async move {
-          if let Err(e) = db_queries::api_keys::touch_api_key_last_used(&pool, &key_id).await {
-            tracing::warn!("api key last_used touch failed for {key_id}: {e}");
-          }
-        });
-      }
+      record_key_use(state, &key);
       return Ok(Caller::ApiKey(key));
     }
     Ok(Caller::Session(AuthContext::from_request_parts(parts, state).await?))
