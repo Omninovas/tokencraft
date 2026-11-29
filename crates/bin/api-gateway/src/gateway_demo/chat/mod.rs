@@ -8,7 +8,7 @@ use axum::extract::{rejection::JsonRejection, FromRequestParts, State};
 use axum::http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use db_queries::gateway_requests::RequestScope;
+use db_queries::gateway_requests::{chat_streams, RequestScope};
 use ids::GatewayRequestId;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -27,7 +27,7 @@ use super::{
     providers::ProviderRuntime,
     quote::{QuoteInput, Workload},
     routing_policy::{parse_provider_order, PROVIDER_PREFERENCE_HEADER},
-    requests::{self, AcceptedRequest, AdmissionInput, QuoteSelection, RequestStatus, RequestView},
+    requests::{self, AcceptedRequest, AdmissionInput, QuoteSelection, RequestStatus},
     webhooks::WebhookConfig,
 };
 use error::{request_headers, ChatError, ChatErrorResponse};
@@ -456,8 +456,8 @@ async fn execute(
         ));
     }
     let completion = tokio::time::timeout(WAIT, async {
-        let trace = wait_for_terminal(&state.pool, scope, &accepted.id).await?;
-        match trace.status {
+        let progress = wait_for_terminal(&state.pool, scope, &accepted.id).await?;
+        match progress.status {
             RequestStatus::Succeeded => {
                 let caller = bearer(&headers, &state).await?;
                 let read_access = access::resolve(
@@ -484,8 +484,8 @@ async fn execute(
                 })?
                 .result;
                 let finish_reason = supported_finish_reason(result.finish_reason.as_deref())?;
-                let created = trace.accepted_at().timestamp();
-                let tokens = trace.token_counts();
+                let created = progress.created_at.timestamp();
+                let tokens = progress.token_counts;
                 let response = match wire {
                     Wire::Responses(settings) => {
                         let lifecycle = responses::TextLifecycle {
@@ -494,10 +494,7 @@ async fn execute(
                             created,
                             settings,
                         };
-                        let complete_at = trace
-                            .events
-                            .last()
-                            .map_or(created, |event| event.at.timestamp());
+                        let complete_at = progress.succeeded_at.map_or(created, |at| at.timestamp());
                         Json(lifecycle.terminal(result.text, finish_reason, complete_at, tokens))
                             .into_response()
                     }
@@ -597,12 +594,14 @@ async fn wait_for_terminal(
     pool: &db::PgPool,
     scope: RequestScope<'_>,
     id: &GatewayRequestId,
-) -> ApiResult<RequestView> {
+) -> ApiResult<chat_streams::StreamPage> {
     let mut delay = Duration::from_millis(100);
     loop {
-        let view = requests::get(pool, scope, id).await?;
-        if !matches!(view.status, RequestStatus::Queued | RequestStatus::Running) {
-            return Ok(view);
+        let progress = chat_streams::read(pool, scope, id, None)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("request not found".into()))?;
+        if !matches!(progress.status, RequestStatus::Queued | RequestStatus::Running) {
+            return Ok(progress);
         }
         tokio::time::sleep(delay).await;
         delay = (delay * 2).min(Duration::from_millis(600));

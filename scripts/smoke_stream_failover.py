@@ -11,6 +11,7 @@ from pathlib import Path
 import socket
 from socketserver import BaseRequestHandler, ThreadingUDPServer
 import struct
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from urllib.parse import urlsplit
@@ -84,6 +85,8 @@ class Inference(ThreadingHTTPServer):
     def __init__(self):
         super().__init__((HOST, 0), InferenceRequest)
         self.release = Event()
+        self.buffered_started = Event()
+        self.buffered_release = Event()
         self.lock = Lock()
         self.submissions = 0
 
@@ -94,11 +97,18 @@ class InferenceRequest(BaseHTTPRequestHandler):
 
     def do_POST(self):
         request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        if self.path != CHAT or request["model"] != MODEL or request["stream"] is not True:
+        if self.path != CHAT or request["model"] != MODEL or not isinstance(request["stream"], bool):
             self.send_error(400)
             return
         with self.server.lock:
             self.server.submissions += 1
+        if not request["stream"]:
+            self.server.buffered_started.set()
+            if not self.server.buffered_release.wait(timeout=15):
+                self.send_error(503)
+                return
+            self.buffered()
+            return
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -109,6 +119,18 @@ class InferenceRequest(BaseHTTPRequestHandler):
             self.frame("second", "stop", {"prompt_tokens": 2, "completion_tokens": 2})
             self.wfile.write(b"data: [DONE]\n\n")
             self.wfile.flush()
+
+    def buffered(self):
+        body = json.dumps({
+            "id": "upstream-buffered-fixture", "model": MODEL,
+            "choices": [{"index": 0, "message": {"content": "buffered result"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 7, "completion_tokens": 3},
+        }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def frame(self, content, finish=None, usage=None):
         payload = {
@@ -187,12 +209,65 @@ def frames(response):
             yield data.decode() if data == b"[DONE]" else json.loads(data)
 
 
+@contextmanager
+def hold_supplier_settlements(psql, directory, env):
+    with subprocess.Popen(psql, cwd=directory, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as holder:
+        try:
+            holder.stdin.write("SET statement_timeout = '5s';\nBEGIN;\n"
+                               "LOCK TABLE gateway_supplier_settlements IN ACCESS EXCLUSIVE MODE;\n"
+                               "SELECT 'held';\n")
+            holder.stdin.flush()
+            assert holder.stdout.readline().strip() == "held"
+            yield
+        finally:
+            holder.stdin.close()
+            assert holder.wait(timeout=5) == 0
+
+
+def verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_env, query):
+    prompt = "Recover the original buffered response"
+    responses = {"model": MODEL, "input": prompt, "max_output_tokens": 32, "store": False}
+    headers = {**auth, "Idempotency-Key": "buffered-recovery", "X-TokenCraft-App-Ref": "buffered-recovery"}
+    submissions = supplier.submissions
+    with closing(HTTPConnection(HOST, ingress, timeout=8)) as client:
+        client.request("POST", "/v1/responses", json.dumps(responses), {
+            **headers, "Origin": f"http://localhost:{ingress}", "Content-Type": "application/json",
+        })
+        assert supplier.buffered_started.wait(timeout=8)
+    with hold_supplier_settlements(psql, directory, pg_env):
+        supplier.buffered_release.set()
+        result, receipt = call(ingress, "/v1/responses", 200, method="POST", body=responses, headers=headers, timeout=10)
+        assert_private_response(receipt)
+        assert result["status"] == "completed" and result["output"][0]["content"][0]["text"] == "buffered result"
+        assert (result["usage"]["input_tokens"], result["usage"]["output_tokens"], result["usage"]["total_tokens"]) == (7, 3, 10)
+        assert query("""
+            SELECT extract(epoch FROM date_trunc('second', succeeded_at))::bigint
+            FROM gateway_requests WHERE app_ref = 'buffered-recovery';
+        """) == str(result["completed_at"])
+        chat, same = call(ingress, CHAT, 200, method="POST", headers=headers, body={
+            "model": MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": 32,
+        })
+        assert chat["id"] == receipt["TokenCraft-Request-Id"] == same["TokenCraft-Request-Id"]
+        assert chat["created"] == result["created_at"]
+        assert chat["choices"][0]["message"]["content"] == "buffered result"
+        assert chat["usage"] == {"prompt_tokens": 7, "completion_tokens": 3, "total_tokens": 10}
+        assert supplier.submissions == submissions + 1
+        native_result = receipt["Location"] + "/result"
+        body, _ = call(ingress, native_result, 200, headers=auth)
+        assert body["result"]["text"] == "buffered result"
+        call(ingress, native_result, 404, headers=other)
+    print("PASS buffered Responses and Chat Completions recovered the original text and usage "
+          "after disconnect while supplier settlements were locked")
+
+
 def run(gateway, directory, settings, session, account, project):
     api = int(settings["API_GATEWAY_PORT"])
     peer, worker, ingress = (loopback_port() for _ in range(3))
     with ExitStack() as stack:
         supplier = stack.enter_context(serve(Inference()))
         stack.callback(supplier.release.set)
+        stack.callback(supplier.buffered_release.set)
         dns = stack.enter_context(serve(Discovery(api, peer)))
         settings = dict(settings, **configure_chat(directory, supplier.server_port))
 
@@ -287,11 +362,11 @@ def run(gateway, directory, settings, session, account, project):
                       PGPASSWORD=db.password, PGDATABASE=db.path.lstrip("/"))
         sql = directory / "stream-retention.sql"
         psql = (postgres_bin() / "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1",
-                "-v", f"partial={interrupted_id}", "-v", f"complete={request_id}", "-f", sql)
+                "-v", f"partial={interrupted_id}", "-v", f"complete={request_id}")
 
         def query(statement):
             sql.write_text(statement, encoding="utf-8")
-            return command(*psql, cwd=directory, env=pg_env)
+            return command(*psql, "-f", sql, cwd=directory, env=pg_env)
 
         assert query("""
             SELECT p.stream_cleanup_at = r.uncertain_at + interval '1 hour'
@@ -311,6 +386,7 @@ def run(gateway, directory, settings, session, account, project):
             FROM gateway_provider_runs p WHERE p.request_id = :'partial';
         """) == "t", "only the interrupted stream's expired deltas to be removed")
         print("PASS interrupted streams retained their replay window and expired without deleting successful deltas")
+        verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_env, query)
 
 
 if __name__ == "__main__":

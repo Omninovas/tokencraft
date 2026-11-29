@@ -1202,11 +1202,6 @@ impl RequestView {
         self.events[0].at
     }
 
-    pub(super) fn token_counts(&self) -> Option<(i32, i32)> {
-        let usage = self.upstream.as_ref()?;
-        Some((usage.input_tokens?, usage.output_tokens?))
-    }
-
     pub fn into_events(self) -> RequestEvents {
         RequestEvents {
             id: self.id,

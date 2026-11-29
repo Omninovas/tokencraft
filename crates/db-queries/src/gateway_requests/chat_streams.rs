@@ -62,10 +62,11 @@ pub async fn read(
     pool: &PgPool,
     scope: RequestScope<'_>,
     request: &GatewayRequestId,
-    after: i16,
+    after: Option<i16>,
 ) -> sqlx::Result<Option<StreamPage>> {
-    // Read lifecycle and deltas from one scoped statement snapshot. A poll does
-    // not need the stored quote, provider lineage, or settlement history.
+    // Buffered callers read only lifecycle and usage. Stream readers also
+    // get a page of deltas from the same scoped snapshot.
+    let limit = if after.is_some() { PAGE_SIZE as i64 } else { 0 };
     let rows = sqlx::query_as!(
         StreamRow,
         r#"SELECT CASE
@@ -80,7 +81,7 @@ pub async fn read(
                   usage.input_tokens AS "input_tokens?", usage.output_tokens AS "output_tokens?",
                   d.ordinal AS "ordinal?", d.payload AS "payload?"
          FROM gateway_requests r
-         LEFT JOIN gateway_provider_runs p ON p.request_id = r.id
+         LEFT JOIN gateway_provider_runs p ON p.request_id = r.id AND $6::bigint > 0
          LEFT JOIN LATERAL (
            SELECT input_tokens, output_tokens FROM gateway_usage_observations
            WHERE r.succeeded_at IS NOT NULL AND account_id = r.account_id
@@ -102,8 +103,8 @@ pub async fn read(
            AND ($4::text IS NULL OR r.client_ref = $4)
            AND r.adapter IN ('openrouter_chat', 'openai_compatible_chat')
          ORDER BY d.ordinal"#,
-        request.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref, after,
-        PAGE_SIZE as i64,
+        request.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref,
+        after.unwrap_or_default(), limit,
     ).fetch_all(pool).await?;
     let Some(first) = rows.first() else {
         return Ok(None);

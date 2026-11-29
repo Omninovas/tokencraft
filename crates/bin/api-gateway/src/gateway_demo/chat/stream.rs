@@ -121,7 +121,7 @@ impl Reader {
             )
             .await?;
             let scope = access.for_client(client)?;
-            let page = chat_streams::read(&self.state.pool, scope, id, after)
+            let page = chat_streams::read(&self.state.pool, scope, id, Some(after))
                 .await
                 .map_err(ApiError::from)?
                 .ok_or_else(|| ApiError::NotFound("request not found".into()))?;
