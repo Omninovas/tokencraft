@@ -1,17 +1,19 @@
 """Verify pinned credential rotation and revocation across queued connector calls."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import json
 from pathlib import Path
 from secrets import token_hex
+import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
-from smoke_cell_faults import Connector, ConnectorHandler, PIXELS, serve
+from postgres_tools import postgres_bin
+from smoke_cell_faults import Connector, ConnectorHandler, PIXELS, eventually, serve
 from smoke_connector_recovery import wait_for_status
-from smoke_workflow_contract import HOST, ROOT, call, loopback_port, ready, rehearse, service
+from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, ready, rehearse, service
 
 
 class Gate:
@@ -65,10 +67,32 @@ class TenantConnector(ConnectorHandler):
             self.reply(200, PIXELS, "image/png")
 
 
+@contextmanager
+def hold_dispatch_boundary(directory, settings, account):
+    database = urlsplit(settings["DATABASE_URL"])
+    assert database.hostname == HOST and database.path == "/postgres"
+    env = dict(settings, PGHOST=HOST, PGPORT=str(database.port), PGUSER=database.username,
+               PGPASSWORD=database.password, PGDATABASE="postgres", PGOPTIONS="-c statement_timeout=5000")
+    psql = (postgres_bin() / "psql", "-XqwAt", "-v", "ON_ERROR_STOP=1")
+    with subprocess.Popen([*psql, "-v", f"account={account}"], cwd=directory, env=env, text=True,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as holder:
+        try:
+            holder.stdin.write("BEGIN;\nSELECT pg_backend_pid() FROM (SELECT pg_advisory_xact_lock("
+                               "hashtextextended('gateway_dispatch_boundary:' || :'account', 0))) AS held;\n")
+            holder.stdin.flush()
+            pid = int(holder.stdout.readline())
+            yield lambda: command(*psql, "-c", f"SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                                  f"WHERE {pid} = ANY(pg_blocking_pids(pid)) "
+                                  "AND query LIKE '%gateway_dispatch_boundary:%')", cwd=directory, env=env) == "t"
+        finally:
+            holder.stdin.close()
+            assert holder.wait(timeout=5) == 0
+
+
 def verify(gateway, directory, settings, session, account, project, case):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     account_query = urlencode({"account_id": account})
-    keys = {name: token_hex(24) for name in ("organization", "original", "rotated", "replacement")}
+    keys = {name: token_hex(24) for name in ("organization", "original", "rotated", "replacement", "boundary")}
     connector = Connector()
     connector.RequestHandlerClass = TenantConnector
     connector.labels = {value: name for name, value in keys.items()}
@@ -183,6 +207,41 @@ def verify(gateway, directory, settings, session, account, project, case):
         assert operations(inherited) == [(operation, "organization") for operation in ("submit", "poll", "artifact-0")]
         assert all(count == 1 for count in connector.jobs.values())
         print("PASS a sibling project retained organization inheritance and every job submitted once")
+
+        def check_unsent(receipt, caller, expected_error):
+            try:
+                wait_for_status(port, receipt, caller, "failed", 8)
+            finally:
+                assert operations(receipt) == [], "The connector received a blocked submission"
+            detail, _ = call(port, f"/v1/requests/{receipt['id']}", 200, headers=caller)
+            assert detail["upstream"]["error_code"] == expected_error
+
+        save("boundary", version)
+        with hold_dispatch_boundary(directory, settings, account) as blocked:
+            held = submit(auth, "rotate before authorization", token_hex(16), count=1)
+            eventually(blocked, "submission to wait at the authorization boundary", timeout=5)
+            save("rotated", version + 1)
+        wait_for_status(port, held, auth, "succeeded", 8)
+        assert operations(held) == [(operation, "boundary") for operation in ("submit", "poll", "artifact-0")]
+        print("PASS rotation before authorization kept the pinned key usable")
+
+        with hold_dispatch_boundary(directory, settings, account) as blocked:
+            held = submit(auth, "revoke before authorization", token_hex(16), count=1)
+            eventually(blocked, "submission to wait at the authorization boundary", timeout=5)
+            revoke(version + 2)
+        check_unsent(held, auth, "provider_credential_unavailable")
+        print("PASS a credential revoked before authorization was never sent to the connector")
+
+        with hold_dispatch_boundary(directory, settings, account) as blocked:
+            held = submit(sibling_auth, "exclude before authorization", token_hex(16), count=1)
+            eventually(blocked, "submission to wait at the authorization boundary", timeout=5)
+            call(port, f"/v1/provider-access?{account_query}&project_id={sibling['id']}", 200,
+                 method="PUT", headers=session, body={
+                     "connection_id": "self_hosted/connector_queue/example", "expected_revision": 0,
+                     "change": {"kind": "exclude", "excluded": True},
+                 })
+        check_unsent(held, sibling_auth, "provider_blocked_by_policy")
+        print("PASS a project exclusion committed before authorization stopped the queued submission")
 
 
 def main():

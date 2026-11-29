@@ -17,7 +17,7 @@ use anyhow::{ensure, Context};
 use db_queries::gateway_requests::{
     self,
     queued_runs::{self, ClaimedQueuePoll},
-    ClaimedProviderRun, RequestScope, RunOutcome, UpstreamObservation,
+    ClaimedProviderRun, DispatchPolicyRevisions, RequestScope, RunOutcome, UpstreamObservation,
 };
 use reqwest::Url;
 use serde::Deserialize;
@@ -295,44 +295,44 @@ async fn dispatch(
         offer.id == run.offer_id && offer.adapter.as_str() == run.adapter
             && offer.connection_id() == connection
     });
-    let rejection = match (run.provider.parse(), Policies::load(pool, scope).await) {
-        (Ok(_), Ok(policies)) if active_offer.is_some_and(|offer|
-            !runtime.has_compute_route(offer, &run.account_id, &policies)) =>
-            Some("compute_targets_excluded"),
-        (Ok(provider), Ok(policies)) if active_offer.is_some() && policies.allows_provider(&provider) && policies.allows_connection(catalog, &connection, scope) => {
-            let admitted = run.data_requirements.as_ref()
-                .map(|value| DataRequirements::deserialize(value)).transpose();
-            match admitted {
-                Ok(admitted) => {
-                    let rules = policies.data_requirements(admitted.as_ref());
-                    (!rules.is_empty() && rules.mismatch(offer_data(runtime, catalog, &run)).is_some())
-                        .then_some("provider_data_handling_blocked")
-                }
-                Err(_) => Some("provider_policy_unavailable"),
+    let (Ok(provider), Ok(policies)) = (run.provider.parse(), Policies::load(pool, scope).await) else {
+        tracing::warn!("provider dispatch policy could not be verified");
+        return reject_dispatch(pool, &run, "provider_policy_unavailable").await;
+    };
+    let rejection = if active_offer.is_some_and(|offer| !runtime.has_compute_route(offer, &run.account_id, &policies)) {
+        Some("compute_targets_excluded")
+    } else if active_offer.is_none() || !policies.allows_provider(&provider)
+        || !policies.allows_connection(catalog, &connection, scope)
+    {
+        Some("provider_blocked_by_policy")
+    } else {
+        let admitted = run.data_requirements.as_ref().map(DataRequirements::deserialize).transpose();
+        match admitted {
+            Ok(admitted) => {
+                let rules = policies.data_requirements(admitted.as_ref());
+                (!rules.is_empty() && rules.mismatch(offer_data(runtime, catalog, &run)).is_some())
+                    .then_some("provider_data_handling_blocked")
             }
-        }
-        (Ok(_), Ok(_)) => Some("provider_blocked_by_policy"),
-        _ => {
-            tracing::warn!("provider dispatch policy could not be verified");
-            Some("provider_policy_unavailable")
+            Err(_) => Some("provider_policy_unavailable"),
         }
     };
     if let Some(reason) = rejection {
-        return gateway_requests::finish_provider_run(
-            pool,
-            &run.request_id,
-            run.lease,
-            RunOutcome::Rejected(reason),
-            Default::default(),
-        ).await;
+        return reject_dispatch(pool, &run, reason).await;
     }
+    let revisions = DispatchPolicyRevisions {
+        organization: policies.organization.revision,
+        project: policies.project.revision,
+    };
     if run.adapter == "connector_queue" {
-        return submit_connector(pool, runtime, run).await;
+        return submit_connector(pool, runtime, run, revisions).await;
     }
-    if !gateway_requests::begin_provider_submission(pool, &run).await? {
-        return Ok(());
-    }
-    execute(pool, runtime, run).await
+    execute(pool, runtime, run, revisions).await
+}
+
+async fn reject_dispatch(pool: &db::PgPool, run: &ClaimedProviderRun, reason: &str) -> sqlx::Result<()> {
+    gateway_requests::finish_provider_run(
+        pool, &run.request_id, run.lease, RunOutcome::Rejected(reason), Default::default(),
+    ).await
 }
 
 fn offer_data<'a>(
@@ -359,6 +359,7 @@ async fn execute(
     pool: &db::PgPool,
     runtime: &ProviderRuntime,
     run: ClaimedProviderRun,
+    revisions: DispatchPolicyRevisions,
 ) -> sqlx::Result<()> {
     let id = run.request_id.as_str();
     let binding = runtime.local_chat.values().find(|entry| entry.digest == run.binding_digest);
@@ -368,7 +369,10 @@ async fn execute(
             .open(id, "input", &run.request_payload)
             .and_then(|bytes| serde_json::from_slice::<ChatInput>(&bytes).ok())
         {
-            Some(input) => submit_chat(pool, runtime, binding, &run, input).await?,
+            Some(input) => match submit_chat(pool, runtime, binding, &run, revisions, input).await? {
+                Some(outcome) => outcome,
+                None => return Ok(()),
+            },
             None => SubmitOutcome::Rejected("provider_input_unavailable"),
         },
         None => SubmitOutcome::Rejected("provider_binding_unavailable"),
@@ -448,12 +452,16 @@ async fn submit_chat(
     runtime: &ProviderRuntime,
     binding: &Binding<ChatClient>,
     run: &ClaimedProviderRun,
+    revisions: DispatchPolicyRevisions,
     input: ChatInput,
-) -> sqlx::Result<SubmitOutcome> {
-    let missing = SubmitOutcome::Rejected("provider_credential_unavailable");
+) -> sqlx::Result<Option<SubmitOutcome>> {
+    let missing = Some(SubmitOutcome::Rejected("provider_credential_unavailable"));
     if binding.client.requires_tenant_key() != run.credential_version.is_some() { return Ok(missing); }
     let tenant_key = runtime.pinned_credential(pool, &run.request_id, &run.binding_digest, run.credential_version).await?;
     if binding.client.requires_tenant_key() && tenant_key.is_none() { return Ok(missing); }
+    if !gateway_requests::begin_provider_submission(pool, run, revisions).await? {
+        return Ok(None);
+    }
     if input.stream {
         return binding
             .client
@@ -469,9 +477,9 @@ async fn submit_chat(
                 },
                 tenant_key.as_ref(),
             )
-            .await;
+            .await.map(Some);
     }
-    Ok(binding
+    Ok(Some(binding
         .client
         .submit_for_run(ChatCall {
             model: &run.upstream_model,
@@ -485,13 +493,14 @@ async fn submit_chat(
                 lease: run.lease,
             }),
         })
-        .await)
+        .await))
 }
 
 async fn submit_connector(
     pool: &db::PgPool,
     runtime: &ProviderRuntime,
     run: ClaimedProviderRun,
+    revisions: DispatchPolicyRevisions,
 ) -> sqlx::Result<()> {
     let id = run.request_id.as_str();
     let submitted = match runtime.connectors.by_digest(&run.binding_digest) {
@@ -503,7 +512,7 @@ async fn submit_connector(
                 {
                     Submission::Rejected("provider_credential_unavailable")
                 } else {
-                    if !gateway_requests::begin_provider_submission(pool, &run).await? {
+                    if !gateway_requests::begin_provider_submission(pool, &run, revisions).await? {
                         return Ok(());
                     }
                     connector.submit(&run, input, &runtime.completion_tokens, key.as_ref()).await
