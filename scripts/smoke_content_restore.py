@@ -29,12 +29,17 @@ class RestoreBucketHandler(BucketHandler):
             data = self.server.objects.get(path)
             cold = path in self.server.cold
             hold = self.server.hold_get == path
+            capacity_hold = path == self.server.hold_capacity_path
             if hold:
                 self.server.hold_get = None
+            if capacity_hold:
+                self.server.capacity_reads += 1
         if hold:
             self.server.entered.set()
             self.server.release_get.wait(12)
             self.server.checked.set()
+        if capacity_hold:
+            self.server.release_capacity.wait(10)
         if cold:
             self.reply(403, b"<Error><Code>InvalidObjectState</Code></Error>")
         else:
@@ -70,6 +75,43 @@ class RestoreBucketHandler(BucketHandler):
         self.end_headers()
 
 
+def verify_read_capacity(port, auth, bucket, primary_id, primary_history, legacy_history, audio):
+    prefix = f"/fixture-bucket/tokencraft-content/v1/{primary_id}"
+    for suffix, method, name, attempts in (
+        ("/retrieve", "POST", prefix + ".tch", 4),
+        ("/artifacts/0", "GET", prefix + "-0.tcm", 2),
+    ):
+        bucket.release_capacity.clear()
+        with bucket.lock:
+            bucket.hold_capacity_path = name
+            bucket.capacity_reads = 0
+        with ThreadPoolExecutor(max_workers=attempts) as pool:
+            requests = [pool.submit(call, port, primary_history + suffix, (200, 503),
+                                    method=method, headers=auth, timeout=9) for _ in range(attempts)]
+            try:
+                eventually(lambda: bucket.capacity_reads + sum(request.done() for request in requests) == attempts,
+                           "primary archive reads to reach capacity", timeout=5)
+                manifest, _ = call(port, legacy_history + "/retrieve", 200, method="POST", headers=auth)
+                assert manifest["phase"] == "archived"
+                artifact, _ = call(port, legacy_history + "/artifacts/0", 200, headers=auth)
+                assert artifact == audio
+                assert bucket.capacity_reads == attempts - 1
+            finally:
+                with bucket.lock:
+                    bucket.hold_capacity_path = None
+                bucket.release_capacity.set()
+            results = [request.result(timeout=5)[0] for request in requests]
+            problems = [result["error"]["code"] for result in results if isinstance(result, dict) and "error" in result]
+            if method == "GET":
+                assert problems == ["artifact_download_capacity"]
+                assert [result for result in results if isinstance(result, bytes)] == [audio]
+            else:
+                assert problems == ["service_unavailable"]
+                assert sum(result.get("phase") == "archived" for result in results) == attempts - 1
+    assert call(port, primary_history + "/artifacts/0", 200, headers=auth)[0] == audio
+    print("PASS a stalled bucket left capacity for the filesystem archive's manifest and artifact")
+
+
 def verify(gateway, directory, settings, session, account, project):
     media.DURATION = 1
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
@@ -79,6 +121,7 @@ def verify(gateway, directory, settings, session, account, project):
         bucket.cold, bucket.posts, bucket.heads = set(), Counter(), Counter()
         bucket.hold_get = None
         bucket.entered, bucket.release_get, bucket.checked = Event(), Event(), Event()
+        bucket.hold_capacity_path, bucket.capacity_reads, bucket.release_capacity = None, 0, Event()
         stack.enter_context(serve(bucket))
         connector = Connector()
         connector.RequestHandlerClass = media.AudioConnectorHandler
@@ -275,6 +318,12 @@ def verify(gateway, directory, settings, session, account, project):
         file, _ = call(port, primary_history + "/artifacts/0", 200, headers=auth)
         assert file == connector.audio
         print("PASS the previous filesystem target archived and purged content while primary storage was stalled")
+
+        legacy_id, legacy_history = submit_audio()
+        make_due(legacy_id, sha256(bytes(legacy.resolve())).hexdigest())
+        eventually(lambda: call(port, legacy_history, 200, headers=auth)[0]["phase"] == "archived",
+                   "a filesystem archive for download capacity checks", timeout=8)
+        verify_read_capacity(port, auth, bucket, primary_id, primary_history, legacy_history, connector.audio)
 
         # Hold both storage reads while the metadata expires. Stop cleanup to verify that
         # the read endpoints independently enforce expiry while ciphertext still exists.

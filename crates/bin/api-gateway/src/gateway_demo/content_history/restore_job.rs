@@ -113,7 +113,7 @@ pub(super) fn spawn(pool: db::PgPool, store: Arc<Store>, readiness: Arc<Readines
         let mut timer = tokio::time::interval(Duration::from_secs(2));
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         while readiness.work_tick(&mut timer).await {
-            if let Err(error) = work(&pool, &store.primary).await {
+            if let Err(error) = work(&pool, &store.primary.storage).await {
                 tracing::warn!(sqlstate = ?error.as_database_error().and_then(|e| e.code()),
                     "request content restore deferred");
             }
@@ -167,7 +167,7 @@ async fn verify_object(target: &Target, task: &Task) -> Verification {
     } else {
         artifact_name(&id, task.slot)
     };
-    match target.read(&name, task.byte_limit as usize).await {
+    match target.read(&name, task.byte_limit as usize, None).await {
         Ok(ciphertext) if digest(&ciphertext) == task.checksum => return Verification::Record(Update::Ready),
         Err(IO_ERROR) => return Verification::Record(Update::Wait),
         Err(COLD_OBJECT) => {}

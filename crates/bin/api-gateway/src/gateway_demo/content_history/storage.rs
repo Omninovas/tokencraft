@@ -4,6 +4,7 @@ use std::{
 };
 
 use anyhow::Context;
+use tokio::sync::OwnedSemaphorePermit;
 
 use super::super::{
     archive_blobs::{BAD_OBJECT, COLD_OBJECT, IO_ERROR},
@@ -88,11 +89,20 @@ impl Target {
         (digest(&verified) == expected).then_some(expected)
     }
 
-    pub(super) async fn read(&self, name: &str, limit: usize) -> Result<Vec<u8>, &'static str> {
+    pub(super) async fn read(
+        &self,
+        name: &str,
+        limit: usize,
+        permits: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+    ) -> Result<Vec<u8>, &'static str> {
         match self {
             Self::Directory { root, .. } => {
                 let path = root.join(name);
-                tokio::task::spawn_blocking(move || local_files::read_bounded(&path, limit))
+                tokio::task::spawn_blocking(move || {
+                    // The filesystem read can outlive a disconnected caller.
+                    let _permits = permits;
+                    local_files::read_bounded(&path, limit)
+                })
                     .await
                     .map_err(|_| IO_ERROR)?
                     .map_err(|error| match error.kind() {
@@ -100,7 +110,10 @@ impl Target {
                         _ => IO_ERROR,
                     })
             }
-            Self::Bucket(bucket) => bucket.get(name, limit).await,
+            Self::Bucket(bucket) => {
+                let _permits = permits;
+                bucket.get(name, limit).await
+            }
         }
     }
 

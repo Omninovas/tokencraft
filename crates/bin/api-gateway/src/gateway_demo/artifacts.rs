@@ -37,7 +37,6 @@ pub(super) const MAX_MESH_BYTES: usize = 8 * 1024 * 1024;
 #[derive(Clone)]
 pub(crate) struct DownloadCapacity {
     warm: Arc<Semaphore>,
-    archived: Arc<Semaphore>,
     tools: Arc<Semaphore>,
 }
 
@@ -46,7 +45,6 @@ impl DownloadCapacity {
         Self {
             // A request can publish up to eight images.
             warm: Arc::new(Semaphore::new(8)),
-            archived: Arc::new(Semaphore::new(2)),
             // Workflow tool outputs can be up to 32 MiB each.
             tools: Arc::new(Semaphore::new(2)),
         }
@@ -403,7 +401,6 @@ pub(super) fn verify_payload(
 pub(crate) async fn download_archived(
     State(state): State<AppState>,
     Extension(runtime): Extension<Option<Arc<ProviderRuntime>>>,
-    Extension(capacity): Extension<DownloadCapacity>,
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path((raw, slot)): Path<(String, i16)>,
@@ -419,7 +416,7 @@ pub(crate) async fn download_archived(
     let store = runtime.content_archive.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("retained content storage is unavailable".into())
     })?;
-    let permit = DownloadCapacity::acquire(&capacity.archived)?;
+    let permit = store.download_slot(&record.target)?;
     let plain = store
         .read_artifact(&record.target, &request, slot, record.byte_length as usize + 28)
         .await

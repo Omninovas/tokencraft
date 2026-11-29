@@ -13,7 +13,7 @@ use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Postgres, Transaction};
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use restore_job::RestoreProgress;
 use storage::Target;
@@ -38,12 +38,30 @@ const MAX_INPUT: usize = 48 * 1024;
 const MAX_OUTPUT: usize = 262_144;
 const MAX_BUNDLE: usize = 8 + MAX_INPUT + MAX_OUTPUT;
 const ARTIFACT_SLOTS: std::ops::Range<i16> = 0..8;
+const READ_SLOTS: usize = 4;
+const DOWNLOAD_SLOTS: usize = 2;
+
+struct ArchiveTarget {
+    storage: Arc<Target>,
+    reads: Arc<Semaphore>,
+    downloads: Arc<Semaphore>,
+}
+
+impl ArchiveTarget {
+    fn new(storage: Target, reads: usize, downloads: usize) -> Self {
+        Self {
+            storage: Arc::new(storage),
+            reads: Arc::new(Semaphore::new(reads)),
+            downloads: Arc::new(Semaphore::new(downloads)),
+        }
+    }
+}
 
 pub(super) struct Store {
-    primary: Arc<Target>,
-    previous: Option<Arc<Target>>,
+    primary: ArchiveTarget,
+    previous: Option<ArchiveTarget>,
     pub(super) retain_media: bool,
-    slots: Semaphore,
+    reads: Arc<Semaphore>,
 }
 
 impl Store {
@@ -61,37 +79,44 @@ impl Store {
             (None, Some(directory)) => (directory, None),
             (None, None) => return Ok(None),
         };
+        // With two targets, leave room in the shared read budget and one
+        // buffered download slot for either target even if the other stalls.
+        let (reads, downloads) = if previous.is_some() {
+            (READ_SLOTS - 1, DOWNLOAD_SLOTS / 2)
+        } else {
+            (READ_SLOTS, DOWNLOAD_SLOTS)
+        };
         Ok(Some(Self {
-            primary: Arc::new(primary),
-            previous: previous.map(Arc::new),
+            primary: ArchiveTarget::new(primary, reads, downloads),
+            previous: previous.map(|target| ArchiveTarget::new(target, reads, downloads)),
             retain_media,
-            slots: Semaphore::new(4),
+            reads: Arc::new(Semaphore::new(READ_SLOTS)),
         }))
     }
 
     pub(super) fn target(&self) -> &str {
-        self.primary.id()
+        self.primary.storage.id()
     }
 
-    fn resolve(&self, target: &str) -> Result<&Target, &'static str> {
-        std::iter::once(self.primary.as_ref())
-            .chain(self.previous.as_deref())
-            .find(|candidate| candidate.id() == target)
+    fn resolve(&self, target: &str) -> Result<&ArchiveTarget, &'static str> {
+        std::iter::once(&self.primary)
+            .chain(&self.previous)
+            .find(|candidate| candidate.storage.id() == target)
             .ok_or(IO_ERROR)
     }
 
     fn permits_restore(&self, target: &str) -> bool {
-        self.resolve(target).is_ok_and(Target::permits_restore)
+        self.resolve(target).is_ok_and(|target| target.storage.permits_restore())
     }
 
     pub(super) fn spawn(self: Arc<Self>, pool: db::PgPool, runtime: Arc<ProviderRuntime>, readiness: Arc<Readiness>) {
-        if self.primary.permits_restore() {
+        if self.primary.storage.permits_restore() {
             restore_job::spawn(pool.clone(), Arc::clone(&self), Arc::clone(&readiness));
         }
         // Each configured target has its own bounded work loop and retry cadence.
         for target in std::iter::once(&self.primary).chain(&self.previous) {
             let (target, pool, runtime, readiness) = (
-                Arc::clone(target), pool.clone(), Arc::clone(&runtime), Arc::clone(&readiness),
+                Arc::clone(&target.storage), pool.clone(), Arc::clone(&runtime), Arc::clone(&readiness),
             );
             readiness.tasks().spawn(async move {
                 let mut timer = tokio::time::interval(Duration::from_secs(2));
@@ -199,8 +224,15 @@ impl Store {
     }
 
     async fn read(&self, target: &str, name: String, limit: usize) -> Result<Vec<u8>, &'static str> {
-        let _slot = self.slots.try_acquire().map_err(|_| IO_ERROR)?;
-        self.resolve(target)?.read(&name, limit).await
+        let target = self.resolve(target)?;
+        let target_slot = Arc::clone(&target.reads).try_acquire_owned().map_err(|_| IO_ERROR)?;
+        let shared_slot = Arc::clone(&self.reads).try_acquire_owned().map_err(|_| IO_ERROR)?;
+        target.storage.read(&name, limit, Some((target_slot, shared_slot))).await
+    }
+
+    pub(super) fn download_slot(&self, target: &str) -> ApiResult<OwnedSemaphorePermit> {
+        let target = self.resolve(target).map_err(archive_error)?;
+        Arc::clone(&target.downloads).try_acquire_owned().map_err(|_| ApiError::ArtifactDownloadCapacity)
     }
 
     pub(super) async fn read_artifact(
