@@ -44,10 +44,11 @@ pub async fn me_handler(State(state): State<AppState>, auth: AuthContext) -> Api
     .into_iter()
     .map(|c| c.provider)
     .collect();
+  let impersonation = auth.is_impersonation();
   Ok(Json(MeResponse {
     user,
-    session_id: auth.session.id.clone(),
-    impersonation: auth.is_impersonation(),
+    session_id: auth.session_id,
+    impersonation,
     sso_providers,
   }))
 }

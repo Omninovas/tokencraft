@@ -45,7 +45,7 @@ pub async fn change_password(
 ) -> ApiResult<SessionReminted> {
   let ChangePasswordArgs { current_password, new_password, logout_others, ip } = args;
   let user = &auth.user;
-  let current_session_id = &auth.session.id;
+  let current_session_id = &auth.session_id;
   if new_password.len() < MIN_PASSWORD_LEN {
     return Err(ApiError::BadRequest(format!("password must be at least {MIN_PASSWORD_LEN} characters")));
   }

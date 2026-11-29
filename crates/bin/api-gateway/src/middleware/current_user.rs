@@ -8,7 +8,7 @@ use axum::http::request::Parts;
 use axum::http::HeaderMap;
 use chrono::Utc;
 
-use db_queries::{sessions, users, Session, User};
+use db_queries::{sessions, users, User};
 use ids::{SessionId, UserId};
 
 use crate::auth::cookie::{session_cookie, SessionCookie};
@@ -19,13 +19,14 @@ use crate::state::AppState;
 #[derive(Debug, Clone)]
 pub struct AuthContext {
   pub user: User,
-  pub session: Session,
+  pub session_id: SessionId,
+  impersonating: bool,
 }
 
 impl AuthContext {
   /// True when this is a staff impersonation session (auth.md §6).
   pub fn is_impersonation(&self) -> bool {
-    self.session.impersonator_user_id.is_some()
+    self.impersonating
   }
 
   /// Recheck a session inside a security-sensitive write transaction. Lock the user
@@ -37,7 +38,7 @@ impl AuthContext {
     let invalid = || ApiError::Unauthorized("invalid session".into());
     let identity = users::lock_user_identity(tx, &self.user.id).await?.ok_or_else(invalid)?;
     if identity.session_version != self.user.session_version
-      || !sessions::lock_live_session(tx, &self.user.id, &self.session.id).await?
+      || !sessions::lock_live_session(tx, &self.user.id, &self.session_id).await?
     {
       return Err(invalid());
     }
@@ -57,32 +58,17 @@ impl AuthContext {
       .verify(token)
       .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
 
-    // 2. Online check: the session row is the revocation authority. The claim ids were minted
-    // by us, so they're trusted (no re-validation needed).
+    // Read ownership, revocation, and the current user version from the same snapshot.
     let session_id = SessionId::from_trusted(claims.sid);
-    let session = sessions::find_session_by_id(&state.pool, &session_id)
+    let user_id = UserId::from_trusted(claims.uid);
+    let session = sessions::find_authenticated_session(&state.pool, &session_id, &user_id, claims.sv)
       .await?
-      .ok_or_else(|| ApiError::Unauthorized("session not found".into()))?;
-    if session.revoked_at.is_some() {
-      return Err(ApiError::Unauthorized("session revoked".into()));
-    }
+      .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
     if session.expires_at <= Utc::now() {
       return Err(ApiError::Unauthorized("session expired".into()));
     }
 
-    // 3. session_version vector clock: a stale sv means "logged out everywhere".
-    let user_id = UserId::from_trusted(claims.uid);
-    if session.user_id != user_id {
-      return Err(ApiError::Unauthorized("invalid session".into()));
-    }
-    let user = users::find_user_by_id(&state.pool, &user_id)
-      .await?
-      .ok_or_else(|| ApiError::Unauthorized("user not found".into()))?;
-    if user.session_version != claims.sv {
-      return Err(ApiError::Unauthorized("session superseded".into()));
-    }
-
-    Ok(AuthContext { user, session })
+    Ok(AuthContext { user: session.user, session_id, impersonating: session.impersonating })
   }
 }
 

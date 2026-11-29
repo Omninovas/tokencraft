@@ -3,7 +3,7 @@ use sqlx::PgExecutor;
 
 use super::Session;
 
-/// Looked up on every authenticated request; the caller checks `revoked_at` / `expires_at`.
+/// Look up a device by ID, including sessions that have ended.
 pub async fn find_session_by_id<'e, E: PgExecutor<'e>>(
   exec: E,
   id: &SessionId,

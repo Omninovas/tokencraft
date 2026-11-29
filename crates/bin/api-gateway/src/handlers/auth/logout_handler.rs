@@ -23,7 +23,7 @@ use crate::state::AppState;
   )
 )]
 pub async fn logout_handler(State(state): State<AppState>, auth: AuthContext) -> ApiResult<Response> {
-  service::logout(&state.pool, &auth.session.id).await?;
+  service::logout(&state.pool, &auth.session_id).await?;
   let clear = cookie::clear_cookie(&state.cookie_domain, state.cookie_secure);
   let mut resp = (StatusCode::OK, Json(OkResponse::ok())).into_response();
   set_cookie_header(&mut resp, &clear);

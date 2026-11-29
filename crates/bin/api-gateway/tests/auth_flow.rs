@@ -335,6 +335,64 @@ async fn device_changes_recheck_session_version_and_expiry_after_waiting() {
 }
 
 #[tokio::test]
+async fn browser_auth_uses_current_session_ownership_and_lifecycle() {
+  let (app, pool) = app_and_pool().await;
+  let signup = || app.clone().oneshot(post("/v1/auth/signup", json!({
+    "email": unique_email(), "password": "session-fixture-password",
+  }), None));
+  let second = signup().await.unwrap();
+  assert_eq!(second.status(), StatusCode::CREATED);
+  let other_user = body_json(second).await["user"]["id"].as_str().unwrap().to_owned();
+  for lifecycle in ["revoked", "expired", "superseded", "deleted user", "changed owner", "impersonation"] {
+    let response = signup().await.unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let cookie = session_cookie(&response).unwrap();
+    let details = body_json(response).await;
+    let user: ids::UserId = details["user"]["id"].as_str().unwrap().parse().unwrap();
+    let session: ids::SessionId = details["session_id"].as_str().unwrap().parse().unwrap();
+    assert_eq!(session_id(&app, &cookie).await, session);
+
+    match lifecycle {
+      "revoked" => {
+        assert!(db_queries::sessions::revoke_session(&pool, &session).await.unwrap());
+      }
+      "expired" => {
+        sqlx::query("UPDATE sessions SET expires_at = clock_timestamp() WHERE id = $1")
+          .bind(session.as_str()).execute(&pool).await.unwrap();
+      }
+      "superseded" => {
+        db_queries::users::bump_session_version(&pool, &user).await.unwrap();
+      }
+      "deleted user" => {
+        sqlx::query("UPDATE users SET deleted_at = clock_timestamp() WHERE id = $1")
+          .bind(user.as_str()).execute(&pool).await.unwrap();
+      }
+      "changed owner" => {
+        sqlx::query("UPDATE sessions SET user_id = $2 WHERE id = $1")
+          .bind(session.as_str()).bind(&other_user).execute(&pool).await.unwrap();
+      }
+      "impersonation" => {
+        sqlx::query("UPDATE sessions SET impersonator_user_id = $2 WHERE id = $1")
+          .bind(session.as_str()).bind(&other_user).execute(&pool).await.unwrap();
+      }
+      _ => unreachable!(),
+    }
+
+    let response = app.clone().oneshot(get("/v1/auth/me", Some(&cookie))).await.unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    if lifecycle == "impersonation" {
+      assert_eq!(response.status(), StatusCode::OK);
+      let me = body_json(response).await;
+      assert_eq!(me["user"]["id"], user.as_str());
+      assert_eq!(me["session_id"], session.as_str());
+      assert_eq!(me["impersonation"], true);
+    } else {
+      assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{lifecycle}");
+    }
+  }
+}
+
+#[tokio::test]
 async fn signup_sets_cookie_and_me_returns_user() {
   let (app, _pool) = app_and_pool().await;
   let email = unique_email();

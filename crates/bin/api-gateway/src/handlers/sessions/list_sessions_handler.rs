@@ -45,7 +45,7 @@ pub async fn list_sessions_handler(State(state): State<AppState>, auth: AuthCont
   let sessions = sessions
     .into_iter()
     .map(|s| SessionItem {
-      this_device: s.id == auth.session.id,
+      this_device: s.id == auth.session_id,
       id: s.id,
       ip: s.ip,
       user_agent: s.user_agent,

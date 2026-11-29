@@ -51,7 +51,7 @@ pub async fn revoke_other_sessions(
   ip: Option<&str>,
 ) -> ApiResult<String> {
   let user = &auth.user;
-  let current_session_id = &auth.session.id;
+  let current_session_id = &auth.session_id;
   let mut tx = pool.begin().await?;
   auth.lock_live_identity(&mut tx).await?;
   let new_sv = users::bump_session_version(&mut *tx, &user.id).await?;
