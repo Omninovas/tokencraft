@@ -1,9 +1,7 @@
 //! Email/password login and logout (auth.md §2).
 
 
-use db_queries::{
-  sessions, users,
-};
+use db_queries::{sessions, users, User};
 use enums::SessionCreationType;
 use ids::SessionId;
 
@@ -30,10 +28,26 @@ pub async fn login(
 
   let hash = user.as_ref().and_then(|user| user.password_hash.as_deref());
   let verified = verify_password(password, hash).await?;
-  let Some(user) = user.filter(|_| verified) else {
-    return Err(ApiError::Unauthorized("invalid email or password".into()));
-  };
-  start_session(pool, jwt, user, None, meta, SessionCreationType::Login).await
+  let invalid = || ApiError::Unauthorized("invalid email or password".into());
+  let user = user.filter(|_| verified).ok_or_else(invalid)?;
+  let mut tx = pool.begin().await?;
+  let user = recheck_password_user(&mut tx, &user).await?.ok_or_else(invalid)?;
+  let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::Login).await?;
+  tx.commit().await?;
+  Ok(outcome)
+}
+
+/// Reuse the password proof only while the verified identity is current.
+pub(crate) async fn recheck_password_user(
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  observed: &User,
+) -> sqlx::Result<Option<User>> {
+  let current = users::lock_user_for_sign_in(tx, &observed.id).await?;
+  Ok(current.filter(|user| {
+    user.email == observed.email
+      && user.password_hash == observed.password_hash
+      && user.session_version == observed.session_version
+  }))
 }
 
 /// Log out — revoke the current session (auth.md §3, path 2).

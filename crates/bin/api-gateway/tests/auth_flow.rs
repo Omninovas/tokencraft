@@ -23,6 +23,75 @@ use api_gateway::auth::token::JwtKeys;
 use api_gateway::AppState;
 
 #[tokio::test]
+async fn password_sign_in_rechecks_identity_before_creating_a_session() {
+  const PASSWORD: &str = "signin-fixture-password";
+  let (app, pool) = app_and_pool().await;
+  for change in ["password", "email", "session version"] {
+    let email = unique_email();
+    let signup = app.clone().oneshot(post(
+      "/v1/auth/signup", json!({ "email": email, "password": PASSWORD }), None,
+    )).await.unwrap();
+    assert_eq!(signup.status(), StatusCode::CREATED);
+    let user: ids::UserId = body_json(signup).await["user"]["id"].as_str().unwrap().parse().unwrap();
+    let replacement = api_gateway::auth::password::hash_password("replacement-fixture-password").await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+    assert!(db_queries::users::lock_user_identity(&mut held, &user).await.unwrap().is_some());
+    let request = tokio::spawn(app.clone().oneshot(post(
+      "/v1/auth/login", json!({ "email": email, "password": PASSWORD }), None,
+    )));
+    wait_for_identity_lock(&pool, blocker).await;
+    match change {
+      "password" => {
+        db_queries::users::set_password_hash(&mut *held, &user, &replacement).await.unwrap();
+      }
+      "email" => {
+        let next = unique_email();
+        db_queries::users::update_email(&mut *held, &user, &next, &next, &next).await.unwrap();
+      }
+      "session version" => {
+        db_queries::users::bump_session_version(&mut *held, &user).await.unwrap();
+      }
+      _ => unreachable!(),
+    }
+    held.commit().await.unwrap();
+    let response = timeout(Duration::from_secs(5), request).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{change}");
+    assert!(session_cookie(&response).is_none());
+    let sessions = db_queries::sessions::list_live_sessions_for_user(&pool, &user).await.unwrap();
+    assert_eq!(sessions.len(), 1);
+  }
+}
+
+#[tokio::test]
+async fn sso_sign_in_rechecks_the_link_before_creating_a_session() {
+  let (app, pool) = app_with_google().await;
+  let sub = id_core::mint("g");
+  let email = unique_email();
+  let request = || post("/v1/auth/oauth/google/callback", json!({
+    "credential": google_credential(&sub, &email, "Fixture", true),
+  }), None);
+  let signup = app.clone().oneshot(request()).await.unwrap();
+  assert_eq!(signup.status(), StatusCode::OK);
+  let user: ids::UserId = body_json(signup).await["user"]["id"].as_str().unwrap().parse().unwrap();
+  let existing = db_queries::sso::find_sso_by_provider_sub(&pool, "google", &sub).await.unwrap().unwrap();
+
+  let mut held = pool.begin().await.unwrap();
+  let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+  assert!(db_queries::users::lock_user_identity(&mut held, &user).await.unwrap().is_some());
+  let response = tokio::spawn(app.clone().oneshot(request()));
+  wait_for_identity_lock(&pool, blocker).await;
+  assert_eq!(db_queries::sso::delete_sso_connection(&mut *held, &user, &existing.id).await.unwrap(), 1);
+  held.commit().await.unwrap();
+
+  let response = timeout(Duration::from_secs(5), response).await.unwrap().unwrap().unwrap();
+  assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+  assert!(session_cookie(&response).is_none());
+  let sessions = db_queries::sessions::list_live_sessions_for_user(&pool, &user).await.unwrap();
+  assert_eq!(sessions.len(), 1);
+}
+
+#[tokio::test]
 async fn account_changes_recheck_the_acting_session_inside_the_transaction() {
   const PASSWORD: &str = "identity-fixture-password";
   let (app, pool) = app_with_google().await;
@@ -183,13 +252,21 @@ async fn short_password_is_rejected() {
 
 #[tokio::test]
 async fn login_succeeds_with_correct_password_and_fails_otherwise() {
-  let (app, _pool) = app_and_pool().await;
+  let (app, pool) = app_and_pool().await;
   let email = unique_email();
   let pw = "correct horse staple";
 
-  app.clone().oneshot(post("/v1/auth/signup", json!({ "email": email, "password": pw }), None)).await.unwrap();
-
-  let ok = app.clone().oneshot(post("/v1/auth/login", json!({ "email": email, "password": pw }), None)).await.unwrap();
+  let signup = app.clone().oneshot(post(
+    "/v1/auth/signup", json!({ "email": email, "password": pw }), None,
+  )).await.unwrap();
+  assert_eq!(signup.status(), StatusCode::CREATED);
+  let user: ids::UserId = body_json(signup).await["user"]["id"].as_str().unwrap().parse().unwrap();
+  let mut concurrent = pool.begin().await.unwrap();
+  assert!(db_queries::users::lock_user_for_sign_in(&mut concurrent, &user).await.unwrap().is_some());
+  let ok = timeout(Duration::from_secs(5), app.clone().oneshot(post(
+    "/v1/auth/login", json!({ "email": email, "password": pw }), None,
+  ))).await.expect("sign-ins can share the same identity lock").unwrap();
+  concurrent.commit().await.unwrap();
   assert_eq!(ok.status(), StatusCode::OK);
   assert!(session_cookie(&ok).is_some());
 

@@ -52,16 +52,18 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
 
   // Existing user? signup-as-login when the password is correct; otherwise route to login.
   if let Some(user) = users::find_user_by_email(pool, &email_canon).await? {
-    if verify_password(args.password, user.password_hash.as_deref()).await? {
-      // Flow 2 (accounts.md §4): an existing user redeeming an invite — accept, then log in.
-      if let Some(inv) = &invitation {
-        let mut tx = pool.begin().await?;
-        accept_open_invitation(&mut tx, inv, &user.id, false, meta.ip.as_deref()).await?;
-        tx.commit().await?;
-      }
-      return start_session(pool, jwt, user, None, meta, SessionCreationType::Login).await;
+    let duplicate = || ApiError::Conflict("an account with this email already exists — log in instead".into());
+    if !verify_password(args.password, user.password_hash.as_deref()).await? {
+      return Err(duplicate());
     }
-    return Err(ApiError::Conflict("an account with this email already exists — log in instead".into()));
+    let mut tx = pool.begin().await?;
+    let user = recheck_password_user(&mut tx, &user).await?.ok_or_else(duplicate)?;
+    if let Some(inv) = &invitation {
+      accept_open_invitation(&mut tx, inv, &user.id, false, meta.ip.as_deref()).await?;
+    }
+    let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::Login).await?;
+    tx.commit().await?;
+    return Ok(outcome);
   }
 
   // Genuinely new — create everything atomically.
@@ -101,12 +103,7 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
   }
   let created_via =
     if invitation.is_some() { SessionCreationType::InvitedSignup } else { SessionCreationType::Signup };
-  let session = new_session(&mut tx, &user.id, meta, created_via).await?;
-
+  let outcome = start_session(&mut tx, jwt, user, meta, created_via).await?;
   tx.commit().await?;
-
-  let token = jwt
-    .mint(session.id.as_str(), user.id.as_str(), user.session_version)
-    .map_err(ApiError::Internal)?;
-  Ok(AuthOutcome { user, session, token })
+  Ok(outcome)
 }

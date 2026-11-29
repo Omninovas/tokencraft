@@ -4,7 +4,7 @@ use chrono::Utc;
 use sha2::{Digest, Sha256};
 
 use db_queries::{
-  account_audit_logs, sessions, user_audit_logs, user_avatars, Account, Session, User,
+  account_audit_logs, sessions, user_audit_logs, user_avatars, Account, User,
 };
 use enums::{AuditEvent, SessionCreationType};
 use ids::UserId;
@@ -32,24 +32,23 @@ pub(crate) fn person_letters(name: Option<&str>) -> (Option<String>, Option<Stri
   (first, last)
 }
 
-/// Create a session row for an existing user and mint its token.
+/// Create a session and its token inside the caller's transaction.
 pub(crate) async fn start_session(
-  pool: &db::PgPool,
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   jwt: &JwtKeys,
   user: User,
-  impersonator_user_id: Option<&UserId>,
   meta: &ReqMeta,
   created_via: SessionCreationType,
 ) -> ApiResult<AuthOutcome> {
   let session = sessions::create_session(
-    pool,
+    &mut **tx,
     sessions::NewSession {
       user_id: &user.id,
       expires_at: Utc::now() + SESSION_TTL,
       ip: meta.ip.as_deref(),
       user_agent: meta.user_agent.as_deref(),
       device: None,
-      impersonator_user_id,
+      impersonator_user_id: None,
       created_via,
     },
   )
@@ -142,29 +141,6 @@ pub(crate) fn email_letters(email: &str) -> (Option<String>, Option<String>) {
   let first = chars.first().map(|c| c.to_uppercase().to_string());
   let last = chars.last().map(|c| c.to_uppercase().to_string());
   (first, last)
-}
-
-/// Create a session inside an open transaction (signup flows).
-pub(crate) async fn new_session(
-  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-  user_id: &UserId,
-  meta: &ReqMeta,
-  created_via: SessionCreationType,
-) -> ApiResult<Session> {
-  let session = sessions::create_session(
-    &mut **tx,
-    sessions::NewSession {
-      user_id,
-      expires_at: Utc::now() + SESSION_TTL,
-      ip: meta.ip.as_deref(),
-      user_agent: meta.user_agent.as_deref(),
-      device: None,
-      impersonator_user_id: None,
-      created_via,
-    },
-  )
-  .await?;
-  Ok(session)
 }
 
 pub(crate) fn sha256_hex(input: &str) -> String {

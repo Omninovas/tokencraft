@@ -39,11 +39,17 @@ pub async fn oauth_login(pool: &db::PgPool, jwt: &JwtKeys, args: SsoLoginArgs<'_
 
   // 1. Existing connection → log in.
   if let Some(conn) = sso::find_sso_by_provider_sub(pool, provider, provider_user_id).await? {
-    sso::touch_sso_last_used(pool, &conn.id).await?;
-    let user = users::find_user_by_id(pool, &conn.user_id)
+    let invalid = || ApiError::Unauthorized("this sign-in connection is no longer available".into());
+    let mut tx = pool.begin().await?;
+    let user = users::lock_user_for_sign_in(&mut tx, &conn.user_id)
       .await?
-      .ok_or_else(|| ApiError::Internal("sso connection references missing user".into()))?;
-    return start_session(pool, jwt, user, None, meta, SessionCreationType::SsoLogin).await;
+      .ok_or_else(invalid)?;
+    if !sso::touch_sso_last_used(&mut *tx, &user.id, &conn.id).await? {
+      return Err(invalid());
+    }
+    let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::SsoLogin).await?;
+    tx.commit().await?;
+    return Ok(outcome);
   }
 
   // 2. No connection but the email already has an account → do NOT merge.
@@ -86,13 +92,9 @@ pub async fn oauth_login(pool: &db::PgPool, jwt: &JwtKeys, args: SsoLoginArgs<'_
   .await?;
   members::create_membership(&mut *tx, &account.id, &user.id, enums::MemberRole::Owner).await?;
   provision_new_user(&mut tx, &user, &account, meta).await?;
-  let session = new_session(&mut tx, &user.id, meta, SessionCreationType::SsoSignup).await?;
+  let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::SsoSignup).await?;
   tx.commit().await?;
-
-  let token = jwt
-    .mint(session.id.as_str(), user.id.as_str(), user.session_version)
-    .map_err(ApiError::Internal)?;
-  Ok(AuthOutcome { user, session, token })
+  Ok(outcome)
 }
 
 /// Link a VERIFIED SSO identity to the CURRENT user (accounts.md §5 flow 1/3). Connections

@@ -4,12 +4,16 @@
 
 mod common;
 
-use common::{app_and_pool, body_json, delete, get, post, post_empty, session_cookie, unique_email};
+use common::{
+  app_and_pool, body_json, delete, get, post, post_empty, session_cookie, unique_email,
+  wait_for_identity_lock,
+};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
+use tokio::time::{timeout, Duration};
 use tower::ServiceExt; // oneshot
 
 
@@ -218,16 +222,39 @@ async fn existing_user_redeems_invite_via_signup_as_login() {
   let resolved = app.clone().oneshot(get(&format!("/v1/invitations/{code}"), None)).await.unwrap();
   assert_eq!(body_json(resolved).await["invitee_user_exists"], true);
 
+  let new_password = "updated-fixture-password";
+  let hash = api_gateway::auth::password::hash_password(new_password).await.unwrap();
+  let mut held = pool.begin().await.unwrap();
+  let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+  assert!(db_queries::users::lock_user_identity(&mut held, &joiner_id).await.unwrap().is_some());
+  let waiting = tokio::spawn(app.clone().oneshot(post(
+    "/v1/auth/signup",
+    json!({ "email": joiner_email, "password": "joinerpass1", "invitation": code }),
+    None,
+  )));
+  wait_for_identity_lock(&pool, blocker).await;
+  db_queries::users::set_password_hash(&mut *held, &joiner_id, &hash).await.unwrap();
+  held.commit().await.unwrap();
+  let denied = timeout(Duration::from_secs(5), waiting).await.unwrap().unwrap().unwrap();
+  assert_eq!(denied.status(), StatusCode::CONFLICT);
+  assert!(session_cookie(&denied).is_none());
+  let pending = app.clone().oneshot(get(&format!("/v1/invitations/{code}"), None)).await.unwrap();
+  assert_eq!(pending.status(), StatusCode::OK);
+  assert!(db_queries::members::find_membership(&pool, &account_id, &joiner_id).await.unwrap().is_none());
+
   let redeem = app
     .clone()
     .oneshot(post(
       "/v1/auth/signup",
-      json!({ "email": joiner_email, "password": "joinerpass1", "invitation": code }),
+      json!({ "email": joiner_email, "password": new_password, "invitation": code }),
       None,
     ))
     .await
     .unwrap();
   assert_eq!(redeem.status(), StatusCode::CREATED);
+  let cookie = session_cookie(&redeem).unwrap();
+  let me = app.clone().oneshot(get("/v1/auth/me", Some(&cookie))).await.unwrap();
+  assert_eq!(me.status(), StatusCode::OK);
 
   // Now a member of BOTH orgs — their own plus the inviting one.
   let memberships = db_queries::members::list_memberships_for_user(&pool, &joiner_id).await.unwrap();

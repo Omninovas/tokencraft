@@ -24,6 +24,8 @@ Password-reset links stop working when the email or password changes, including 
 
 Email and password changes, login-method changes, and device revocations recheck the acting session inside the write transaction. If the session ends while the change is waiting to write, the request returns `401` without applying the change.
 
+Password sign-in and signup for an existing user recheck the verified identity before issuing a session. SSO sign-in rechecks the connected provider identity. Existing-user signup commits invitation redemption and session creation together.
+
 Verification and recovery each allow five link issuances per user per rolling hour, with a 60-second cooldown for the same verification address or recovery identity. An authenticated verification request at the limit returns `429` with `Retry-After`. Password-reset requests give the same `200` response whether a link was issued, delivery was suppressed, or the address is unknown. Suppressed requests leave previously issued links usable until their normal expiry or revocation.
 
 ## Manage project webhooks
