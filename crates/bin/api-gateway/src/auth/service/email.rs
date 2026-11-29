@@ -32,7 +32,7 @@ pub async fn change_email(
     .password_hash
     .as_deref()
     .ok_or_else(|| ApiError::BadRequest("set a password before changing your email".into()))?;
-  if !verify_password(current_password, current_hash) {
+  if !verify_password(current_password, Some(current_hash)).await? {
     return Err(ApiError::Unauthorized("current password is incorrect".into()));
   }
 

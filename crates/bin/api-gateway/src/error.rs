@@ -28,6 +28,7 @@ pub(crate) const QUOTE_STALE_MESSAGE: &str = "quote expired or changed; request 
 
 pub(crate) const EXPORT_CAPACITY_MESSAGE: &str = "event exports are busy; retry shortly";
 pub(crate) const ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE: &str = "artifact downloads are busy; retry shortly";
+pub(crate) const PASSWORD_CAPACITY_MESSAGE: &str = "password processing is busy; retry shortly";
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -46,6 +47,7 @@ pub enum ApiError {
   ProviderCredentialUnavailable,
   ExportCapacity,
   ArtifactDownloadCapacity,
+  PasswordCapacity,
   NotImplemented(String),
   ServiceUnavailable(String),
   Internal(String),
@@ -65,7 +67,7 @@ impl ApiError {
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity
-      | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+      | Self::PasswordCapacity | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
       Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
   }
@@ -86,6 +88,7 @@ impl ApiError {
       Self::ProviderCredentialUnavailable => "provider_credential_unavailable",
       Self::ExportCapacity => "export_capacity",
       Self::ArtifactDownloadCapacity => "artifact_download_capacity",
+      Self::PasswordCapacity => "password_capacity",
       Self::NotImplemented(_) => "not_implemented",
       Self::ServiceUnavailable(_) => "service_unavailable",
       Self::Internal(_) => "internal_error",
@@ -102,6 +105,7 @@ impl ApiError {
       Self::ProviderCredentialUnavailable => PROVIDER_CREDENTIAL_MESSAGE,
       Self::ExportCapacity => EXPORT_CAPACITY_MESSAGE,
       Self::ArtifactDownloadCapacity => ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE,
+      Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::BadRequest(m)
       | Self::Unauthorized(m)
       | Self::Forbidden(m)
@@ -121,7 +125,7 @@ impl ApiError {
       }
       Self::SubmissionRateLimit(seconds) => HeaderValue::from_str(&seconds.to_string()).ok(),
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
-      Self::ExportCapacity | Self::ArtifactDownloadCapacity => Some(HeaderValue::from_static("2")),
+      Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity => Some(HeaderValue::from_static("2")),
       _ => None,
     }
   }

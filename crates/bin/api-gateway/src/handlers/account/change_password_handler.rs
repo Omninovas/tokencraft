@@ -35,7 +35,9 @@ pub struct ChangePasswordBody {
   responses(
     (status = 200, description = "Password changed/set (cookie re-minted when other sessions were purged)", body = OkResponse),
     (status = 400, description = "New password too short, or current password missing when one exists"),
-    (status = 401, description = "Current password incorrect")
+    (status = 401, description = "Current password incorrect"),
+    (status = 503, description = "Password processing capacity is busy", body = crate::error::GatewayError,
+      headers(("Retry-After" = u8, description = "Seconds to wait before retrying.")))
   )
 )]
 pub async fn change_password_handler(

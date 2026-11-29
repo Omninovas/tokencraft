@@ -57,7 +57,7 @@ pub async fn change_password(
     Some(current_hash) => {
       let supplied =
         current_password.ok_or_else(|| ApiError::BadRequest("current password is required".into()))?;
-      if !verify_password(supplied, current_hash) {
+      if !verify_password(supplied, Some(current_hash)).await? {
         return Err(ApiError::Unauthorized("current password is incorrect".into()));
       }
       false
@@ -65,7 +65,7 @@ pub async fn change_password(
     None => true,
   };
 
-  let new_hash = hash_password(new_password).map_err(ApiError::Internal)?;
+  let new_hash = hash_password(new_password).await?;
   let mut tx = pool.begin().await?;
   users::set_password_hash(&mut *tx, &user.id, &new_hash).await?;
   let data = first_password.then(|| serde_json::json!({ "first_password": true }));

@@ -61,7 +61,7 @@ pub async fn consume_password_reset(
     .await?
     .ok_or_else(|| ApiError::BadRequest("this reset link is invalid or has expired".into()))?;
 
-  let new_hash = hash_password(new_password).map_err(ApiError::Internal)?;
+  let new_hash = hash_password(new_password).await?;
   let mut tx = pool.begin().await?;
   // Atomically claim the token — 0 rows means already used/expired.
   if !password_resets::mark_password_reset_used(&mut *tx, &reset.id).await? {

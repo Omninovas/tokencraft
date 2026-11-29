@@ -37,7 +37,9 @@ pub struct ChangeEmailResponse {
   responses(
     (status = 200, description = "Email changed; verification reset", body = ChangeEmailResponse),
     (status = 401, description = "Current password incorrect"),
-    (status = 409, description = "Email already in use")
+    (status = 409, description = "Email already in use"),
+    (status = 503, description = "Password processing capacity is busy", body = crate::error::GatewayError,
+      headers(("Retry-After" = u8, description = "Seconds to wait before retrying.")))
   )
 )]
 pub async fn change_email_handler(

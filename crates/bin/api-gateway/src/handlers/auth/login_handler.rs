@@ -25,7 +25,9 @@ pub struct LoginBody {
   request_body = LoginBody,
   responses(
     (status = 200, description = "Logged in; session cookie set", body = AuthSuccessResponse),
-    (status = 401, description = "Invalid email or password")
+    (status = 401, description = "Invalid email or password"),
+    (status = 503, description = "Password processing capacity is busy", body = crate::error::GatewayError,
+      headers(("Retry-After" = u8, description = "Seconds to wait before retrying.")))
   )
 )]
 pub async fn login_handler(

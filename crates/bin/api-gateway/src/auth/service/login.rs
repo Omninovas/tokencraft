@@ -28,18 +28,11 @@ pub async fn login(
   let email_canon = canonicalize(email);
   let user = users::find_user_by_email(pool, &email_canon).await?;
 
-  let user = match user {
-    Some(u) => u,
-    None => return Err(ApiError::Unauthorized("invalid email or password".into())),
-  };
-  let ok = user
-    .password_hash
-    .as_deref()
-    .map(|h| verify_password(password, h))
-    .unwrap_or(false);
-  if !ok {
+  let hash = user.as_ref().and_then(|user| user.password_hash.as_deref());
+  let verified = verify_password(password, hash).await?;
+  let Some(user) = user.filter(|_| verified) else {
     return Err(ApiError::Unauthorized("invalid email or password".into()));
-  }
+  };
   start_session(pool, jwt, user, None, meta, SessionCreationType::Login).await
 }
 

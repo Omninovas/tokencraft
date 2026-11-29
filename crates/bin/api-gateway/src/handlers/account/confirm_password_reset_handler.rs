@@ -27,7 +27,9 @@ pub struct PasswordResetConfirmBody {
   request_body = PasswordResetConfirmBody,
   responses(
     (status = 200, description = "Password set", body = OkResponse),
-    (status = 400, description = "Invalid/expired token or password too short")
+    (status = 400, description = "Invalid/expired token or password too short"),
+    (status = 503, description = "Password processing capacity is busy", body = crate::error::GatewayError,
+      headers(("Retry-After" = u8, description = "Seconds to wait before retrying.")))
   )
 )]
 pub async fn confirm_password_reset_handler(

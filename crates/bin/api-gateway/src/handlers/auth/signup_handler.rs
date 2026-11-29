@@ -36,7 +36,9 @@ pub struct SignupBody {
   responses(
     (status = 201, description = "User created; session cookie set", body = AuthSuccessResponse),
     (status = 400, description = "Password too short, dead invitation, or invitation email mismatch"),
-    (status = 409, description = "Email already registered (with a different password)")
+    (status = 409, description = "Email already registered (with a different password)"),
+    (status = 503, description = "Password processing capacity is busy", body = crate::error::GatewayError,
+      headers(("Retry-After" = u8, description = "Seconds to wait before retrying.")))
   )
 )]
 pub async fn signup_handler(

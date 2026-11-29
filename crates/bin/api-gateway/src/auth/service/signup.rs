@@ -52,26 +52,20 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
 
   // Existing user? signup-as-login when the password is correct; otherwise route to login.
   if let Some(user) = users::find_user_by_email(pool, &email_canon).await? {
-    match &user.password_hash {
-      Some(hash) if verify_password(args.password, hash) => {
-        // Flow 2 (accounts.md §4): an existing user redeeming an invite — accept, then log in.
-        if let Some(inv) = &invitation {
-          let mut tx = pool.begin().await?;
-          accept_open_invitation(&mut tx, inv, &user.id, meta.ip.as_deref()).await?;
-          tx.commit().await?;
-        }
-        return start_session(pool, jwt, user, None, meta, SessionCreationType::Login).await;
+    if verify_password(args.password, user.password_hash.as_deref()).await? {
+      // Flow 2 (accounts.md §4): an existing user redeeming an invite — accept, then log in.
+      if let Some(inv) = &invitation {
+        let mut tx = pool.begin().await?;
+        accept_open_invitation(&mut tx, inv, &user.id, meta.ip.as_deref()).await?;
+        tx.commit().await?;
       }
-      _ => {
-        return Err(ApiError::Conflict(
-          "an account with this email already exists — log in instead".into(),
-        ));
-      }
+      return start_session(pool, jwt, user, None, meta, SessionCreationType::Login).await;
     }
+    return Err(ApiError::Conflict("an account with this email already exists — log in instead".into()));
   }
 
   // Genuinely new — create everything atomically.
-  let hash = hash_password(args.password).map_err(ApiError::Internal)?;
+  let hash = hash_password(args.password).await?;
   let mut tx = pool.begin().await?;
 
   let user = users::create_user(
