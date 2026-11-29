@@ -126,7 +126,7 @@ pub(super) async fn handle(
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
             let gateway = Gateway { state, catalog, providers, quote_seals };
-            tool.call(id, &gateway, &settings, &grant, args).await
+            tool.call(id, &gateway, &settings, &grant, &headers, args).await
         }
         _ => error(Some(id), -32601, "Method not found"),
     }
@@ -249,7 +249,8 @@ impl Tool {
     }
 
     async fn call(
-        self, id: ValueId, gateway: &Gateway, settings: &super::Settings, grant: &Grant, args: &Value,
+        self, id: ValueId, gateway: &Gateway, settings: &super::Settings, grant: &Grant,
+        headers: &HeaderMap, args: &Value,
     ) -> Response {
         macro_rules! call {
             ($operation:ident) => {{
@@ -288,7 +289,26 @@ impl Tool {
             }
             Self::ListRequests => call!(list),
             Self::GetRequest => call!(status),
-            Self::GetResult => call!(result),
+            Self::GetResult => {
+                let Ok(args) = decode(args) else {
+                    return error(Some(id), -32602, "Invalid tool arguments");
+                };
+                let loaded = gateway.load_result(grant, &args).await;
+                let current = match oauth::authenticate(&gateway.state, settings, headers).await {
+                    Ok(current) if current.id == grant.id => current,
+                    Ok(_) => return oauth::challenge(settings, None),
+                    Err(error) => return error,
+                };
+                let permission = Permission::ReadRequests.as_str();
+                if !current.scopes.iter().any(|scope| scope == permission) {
+                    return oauth::challenge(settings, Some(permission));
+                }
+                let result = match loaded {
+                    Ok(result) => gateway.finish_result(&current, args, result).await,
+                    Err(error) => Err(error),
+                };
+                tool_result(id, result)
+            }
             Self::GetTrace => call!(trace),
             Self::Cancel => call!(cancel),
             Self::Usage => call!(usage),

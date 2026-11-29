@@ -314,11 +314,20 @@ impl Gateway {
         self.status_view(&access, request)
     }
 
-    pub async fn result(&self, grant: &Grant, input: RequestInput) -> ApiResult<ResultOutput> {
+    pub(super) async fn load_result(
+        &self, grant: &Grant, input: &RequestInput,
+    ) -> ApiResult<NativeProviderResult> {
         let access = self.access(grant, Permission::ReadRequests).await?;
-        let result = requests::native_provider_result(
+        requests::native_provider_result(
             &self.state.pool, self.providers.as_deref(), access.scope(), &input.request_id,
-        ).await?;
+        ).await
+    }
+
+    pub(super) async fn finish_result(
+        &self, grant: &Grant, input: RequestInput, result: NativeProviderResult,
+    ) -> ApiResult<ResultOutput> {
+        let access = self.access(grant, Permission::ReadRequests).await?;
+        result.confirm_current(&self.state.pool, access.scope(), &input.request_id).await?;
         Ok(ResultOutput {
             dashboard_url: self.dashboard(&access, &input.request_id)?,
             request_id: input.request_id,

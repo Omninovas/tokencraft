@@ -24,7 +24,7 @@ from threading import Thread
 from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from postgres_tools import postgres_bin
+from postgres_tools import hold_database_locks, postgres_bin
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +32,7 @@ FIXTURES = ROOT / ".github/fixtures/container"
 MEDIA = ROOT / "plugins/tools/media"
 MONITOR = ROOT / "deploy/monitoring"
 HOST = "127.0.0.1"
+MCP_FIXTURE_CLIENT = "workflow-smoke"
 CALLER_TRACE_ID = "4bf92f3577b34da6a3ce929d0e0e4736"
 CALLER_SPAN_ID = "00f067aa0ba902b7"
 CALLER_CONTEXT = {
@@ -862,12 +863,12 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     return test_path, trial
 
 
-def mcp_account_fixture(port, session, account, project):
+def mcp_oauth_fixture(port, session, account, project):
     redirect = "http://127.0.0.1:9/callback"
     verifier = token_hex(32)
     challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     oauth = "/mcp/oauth"
-    client = {"client_id": "workflow-smoke"}
+    client = {"client_id": MCP_FIXTURE_CLIENT}
     authorization = oauth + "/authorize?" + urlencode({
         **client, "response_type": "code", "redirect_uri": redirect,
         "code_challenge_method": "S256", "code_challenge": challenge, "scope": "requests:read",
@@ -888,6 +889,11 @@ def mcp_account_fixture(port, session, account, project):
         return form("/token", {**client, "grant_type": "authorization_code", "code": code,
                                "code_verifier": verifier, "redirect_uri": redirect}, expected)[0]
 
+    return authorization, issue_code, exchange, form
+
+
+def mcp_account_fixture(port, session, account, project):
+    authorization, issue_code, exchange, form = mcp_oauth_fixture(port, session, account, project)
     tokens = exchange(issue_code(), 200)
     pending = issue_code()
     access = {"Authorization": f"Bearer {tokens['access_token']}"}
@@ -908,7 +914,7 @@ def mcp_account_fixture(port, session, account, project):
             assert ping(401)["error"] == "invalid_token"
         expected = 200 if enabled else 400
         code_result = exchange(pending, expected)
-        refresh_result, _ = form("/token", {**client, "grant_type": "refresh_token",
+        refresh_result, _ = form("/token", {"client_id": MCP_FIXTURE_CLIENT, "grant_type": "refresh_token",
                                              "refresh_token": tokens["refresh_token"]}, expected)
         if enabled:
             assert all(result["scope"] == "requests:read" for result in (code_result, refresh_result))
@@ -916,6 +922,69 @@ def mcp_account_fixture(port, session, account, project):
             assert all(result["error"] == "invalid_grant" for result in (code_result, refresh_result))
 
     return verify
+
+
+def verify_mcp_result_delivery(directory, psql, pg_env, port, session, account, project, request_id):
+    _, issue_code, exchange, form = mcp_oauth_fixture(port, session, account, project)
+    original = exchange(issue_code(), 200)
+
+    def tool(tokens, name, expected):
+        return call(port, "/mcp", expected, method="POST", timeout=8,
+                    headers={"Authorization": "Bearer " + tokens["access_token"]},
+                    body={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                        "name": name, "arguments": {"request_id": request_id},
+                    }})
+
+    stored, headers = tool(original, "get_result", 200)
+    assert_private_response(headers)
+    result = stored["result"]["structuredContent"]
+    assert result["request_id"] == request_id and result["result"]["text"] == "partner"
+
+    def change_token_during_read(tokens, path, fields):
+        with ThreadPoolExecutor(max_workers=1) as clients:
+            with hold_database_locks((*psql, "-q"), directory, pg_env,
+                                     "LOCK TABLE gateway_provider_runs IN ACCESS EXCLUSIVE MODE;"):
+                pending = clients.submit(tool, tokens, "get_result", 401)
+                until = monotonic() + 4
+                while monotonic() < until:
+                    if command(*psql, "-c", """
+                        SELECT EXISTS (
+                            SELECT FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                            WHERE l.relation = 'gateway_provider_runs'::regclass AND NOT l.granted
+                              AND l.mode = 'AccessShareLock' AND a.query LIKE 'SELECT p.response_payload AS %'
+                        );
+                    """, cwd=directory, env=pg_env) == "t":
+                        break
+                    sleep(0.04)
+                else:
+                    raise AssertionError("The MCP result read did not reach PostgreSQL")
+                updated, _ = form(path, {"client_id": MCP_FIXTURE_CLIENT, **fields}, 200)
+            denied, headers = pending.result(timeout=8)
+        assert denied == {"error": "invalid_token"}
+        assert_private_response(headers)
+        assert 'error="invalid_token"' in headers["WWW-Authenticate"]
+        return updated
+
+    rotated = change_token_during_read(original, "/token", {
+        "grant_type": "refresh_token", "refresh_token": original["refresh_token"],
+    })
+    assert tool(rotated, "get_result", 200)[0] == stored
+    change_token_during_read(rotated, "/revoke", {"token": rotated["access_token"]})
+
+    active = exchange(issue_code(), 200)
+    expiry = directory / "mcp-result-expiry.sql"
+    expiry.write_text("""
+        UPDATE gateway_provider_runs SET result_expires_at = clock_timestamp() - interval '1 second'
+        WHERE request_id = :'request';
+        SELECT response_payload IS NOT NULL FROM gateway_provider_runs WHERE request_id = :'request';
+    """, encoding="utf-8")
+    assert command(*psql, "-q", "-v", f"request={request_id}", "-f", expiry,
+                   cwd=directory, env=pg_env) == "t"
+    expired, _ = tool(active, "get_result", 200)
+    assert expired["result"]["isError"] and "structuredContent" not in expired["result"]
+    status, _ = tool(active, "get_request", 200)
+    assert status["result"]["structuredContent"]["status"] == "succeeded"
+    print("PASS pending MCP results respected token rotation and revocation, and expired bytes stayed private")
 
 
 def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget):
@@ -1682,6 +1751,7 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
                                body={"name": "Cell drain fixture", "destination_id": "fixture"})
         verify_operations_pause(port, api_port, auth, bearer, subscription["id"], operator)
     print("PASS private Operations console, scoped PostgreSQL history, model availability, and compute fallback across providers")
+    verify_mcp_result_delivery(directory, psql, pg_env, api_port, session, account, project, chat_ids["partner"])
 
 
 def verify_operations_pause(port, api_port, monitor_auth, request_auth, subscription, operator):
@@ -1816,7 +1886,7 @@ def rehearse(gateway, admin, directory, *, verification=None):
         settings["TOKENCRAFT_ENABLE_LEGACY_OPERATIONS"] = "true"
         settings["TOKENCRAFT_MCP_ORIGIN"] = f"http://localhost:{api_port}"
         settings["TOKENCRAFT_MCP_CLIENTS"] = json.dumps([{
-            "client_id": "workflow-smoke", "name": "Workflow fixture",
+            "client_id": MCP_FIXTURE_CLIENT, "name": "Workflow fixture",
             "redirect_uris": ["http://127.0.0.1:9/callback"],
         }])
         scoped_catalog = directory / "scoped-catalog.json"

@@ -64,6 +64,8 @@ At day 395, the API reports `expired` and blocks reads before cleanup. An admini
 
 Native results, warm history, archive retrieval, and artifact downloads check current read permission and retention again after loading content. A logout, credential revocation, or loss of project or client access takes effect for a pending response at that check. If warm history crosses its retention deadline during a read, a fresh metadata lookup returns its current phase.
 
+The delegated MCP tool `get_result` also rechecks the original OAuth access token after loading output. If the token was rotated, revoked, or expired, the server returns an OAuth `401` challenge. If the output expired, the tool reports that the result is unavailable. An authorized `get_request` call can still read the receipt.
+
 Keep a filesystem archive directory mounted until its managed history has expired and cleanup has finished. Backups and external copies have their own retention and deletion schedules.
 
 The standard successful-result deadlines apply to previous admissions and requests outside the configured profile. The history endpoint returns 404 for those requests.
