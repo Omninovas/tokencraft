@@ -863,6 +863,7 @@ pub(super) async fn asset(
             slot: 0,
         },
         &downloads,
+        None,
     )
     .await
 }

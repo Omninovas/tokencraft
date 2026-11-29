@@ -3,7 +3,7 @@ use std::str::FromStr;
 use axum::{
     async_trait,
     extract::FromRequestParts,
-    http::{header::AUTHORIZATION, request::Parts, HeaderValue},
+    http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, Request},
 };
 use db_queries::{
     gateway_projects::{self, CredentialScope, ProjectAccess, ProjectFilter},
@@ -138,6 +138,25 @@ impl Access {
         }
         scope.client_ref = scope.client_ref.or(client_ref);
         Ok(scope)
+    }
+}
+
+pub(super) struct ReadRecheck<'a> {
+    pub state: &'a AppState,
+    pub headers: HeaderMap,
+}
+
+impl ReadRecheck<'_> {
+    pub async fn authorize(self, initial: RequestScope<'_>) -> ApiResult<Access> {
+        let (mut parts, ()) = Request::new(()).into_parts();
+        parts.headers = self.headers;
+        let caller = GatewayCaller::from_request_parts(&mut parts, self.state).await?;
+        // Pin the original account and project while evaluating current permissions.
+        let scope = ScopeQuery {
+            account_id: Some(initial.account.as_str().to_owned()),
+            project_id: Some(initial.project.as_str().to_owned()),
+        };
+        resolve(self.state, caller, scope, Permission::ReadRequests).await
     }
 }
 

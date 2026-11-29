@@ -294,6 +294,7 @@ pub(super) async fn download(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path((raw, slot)): Path<(String, i16)>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let request = parse_request_id(&raw)?;
@@ -306,6 +307,7 @@ pub(super) async fn download(
             slot,
         },
         &capacity,
+        Some(access::ReadRecheck { state: &state, headers }),
     )
     .await
 }
@@ -321,13 +323,21 @@ pub(super) struct ScopedDownload<'a> {
 pub(super) async fn download_for_scope(
     input: ScopedDownload<'_>,
     capacity: &DownloadCapacity,
+    recheck: Option<access::ReadRecheck<'_>>,
 ) -> ApiResult<Response> {
     let permit = DownloadCapacity::acquire(&capacity.warm)?;
-    let (bytes, content_type, sha256) = read_verified(input).await?;
+    let (bytes, content_type, sha256) = read_download(input, recheck).await?;
     respond(content_type, sha256, response_bytes::from_vec(bytes, permit))
 }
 
 pub(super) async fn read_verified(input: ScopedDownload<'_>) -> ApiResult<(Vec<u8>, String, String)> {
+    read_download(input, None).await
+}
+
+async fn read_download(
+    input: ScopedDownload<'_>,
+    recheck: Option<access::ReadRecheck<'_>>,
+) -> ApiResult<(Vec<u8>, String, String)> {
     let ScopedDownload { pool, scope, runtime, request, slot } = input;
     let missing = || ApiError::NotFound("request artifact is unavailable or expired".into());
     let runtime = runtime.ok_or_else(missing)?;
@@ -347,8 +357,16 @@ pub(super) async fn read_verified(input: ScopedDownload<'_>) -> ApiResult<(Vec<u
                 runtime, request, slot, &artifact.content_type, artifact.byte_length, &artifact.sha256, &payload,
             ).ok_or_else(invalid)
         });
-    // The storage read can overlap expiry or an administrator removing content.
-    if db_artifacts::read(pool, scope, request, slot, false).await?.is_none() {
+    // Confirm current access and retention after the storage read.
+    let renewed = match recheck {
+        Some(check) => Some(check.authorize(scope).await?),
+        None => None,
+    };
+    let current_scope = renewed.as_ref().map_or(scope, access::Access::scope);
+    let current = db_artifacts::read(pool, current_scope, request, slot, false).await?.ok_or_else(missing)?;
+    if current.sha256 != artifact.sha256 || current.byte_length != artifact.byte_length
+        || current.content_type != artifact.content_type
+    {
         return Err(missing());
     }
     Ok((plain?, artifact.content_type, artifact.sha256))
@@ -404,6 +422,7 @@ pub(crate) async fn download_archived(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path((raw, slot)): Path<(String, i16)>,
+    headers: HeaderMap,
 ) -> ApiResult<Response> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let request = parse_request_id(&raw)?;
@@ -426,19 +445,16 @@ pub(crate) async fn download_archived(
                 return Err(invalid());
             }
             verify_payload(
-                &runtime,
-                &request,
-                slot,
-                &record.content_type,
-                record.byte_length,
-                &record.sha256,
-                &payload,
+                &runtime, &request, slot, &record.content_type, record.byte_length, &record.sha256, &payload,
             )
             .ok_or_else(invalid)
         });
-    if db_artifacts::read_archived(&state.pool, access.scope(), &request, slot)
-        .await?
-        .is_none()
+    let access = access::ReadRecheck { state: &state, headers }.authorize(access.scope()).await?;
+    let current = db_artifacts::read_archived(&state.pool, access.scope(), &request, slot)
+        .await?.ok_or_else(missing)?;
+    if current.target != record.target || current.archive_sha256 != record.archive_sha256
+        || current.sha256 != record.sha256 || current.byte_length != record.byte_length
+        || current.content_type != record.content_type
     {
         return Err(missing());
     }

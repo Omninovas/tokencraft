@@ -5,6 +5,7 @@ use std::{io, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Extension, Path as RequestPath, Query, State},
+    http::HeaderMap,
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -325,11 +326,10 @@ pub(crate) struct HistoryQuery {
     metadata_only: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
     Metadata,
     Warm,
-    Archive,
+    Archive(HeaderMap),
 }
 
 #[utoipa::path(
@@ -373,8 +373,9 @@ pub(crate) async fn retrieve(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     RequestPath(raw): RequestPath<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<ContentHistory>> {
-    read(state, runtime, caller, scope, raw, View::Archive).await
+    read(state, runtime, caller, scope, raw, View::Archive(headers)).await
 }
 
 async fn read(
@@ -391,7 +392,7 @@ async fn read(
     let unavailable =
         || ApiError::ServiceUnavailable("retained content storage is unavailable".into());
     let invalid = || ApiError::Internal("retained content failed integrity verification".into());
-    let row = records::read(&state.pool, access.scope(), &id, requested == View::Warm)
+    let row = records::read(&state.pool, access.scope(), &id, matches!(requested, View::Warm))
         .await?
         .ok_or_else(not_found)?;
     let mut view = ContentHistory {
@@ -410,7 +411,7 @@ async fn read(
             && runtime.as_ref().and_then(|service| service.content_archive.as_ref())
                 .is_some_and(|store| store.permits_restore(&row.target));
     }
-    if requested == View::Metadata || (requested == View::Warm && view.phase != "available") {
+    if matches!(requested, View::Metadata) || (matches!(requested, View::Warm) && view.phase != "available") {
         return Ok(Json(view));
     }
     let runtime = runtime.as_deref().ok_or_else(unavailable)?;
@@ -425,19 +426,23 @@ async fn read(
             })
             .transpose()
     };
-    if requested == View::Archive {
+    if let View::Archive(headers) = requested {
         let checksum = row
             .digest
             .filter(|_| view.phase == "archived")
             .ok_or_else(not_found)?;
         let store = runtime.content_archive.as_ref().ok_or_else(unavailable)?;
         let bytes = store.read(&row.target, format!("{id}.tch"), MAX_BUNDLE).await;
+        let access = access::ReadRecheck { state: &state, headers }.authorize(access.scope()).await?;
         let current = records::read(&state.pool, access.scope(), &id, false)
             .await?
             .ok_or_else(not_found)?;
-        if current.phase != "archived" || current.digest.as_deref() != Some(checksum.as_str()) {
+        if current.phase != "archived" || current.target != row.target
+            || current.digest.as_deref() != Some(checksum.as_str())
+        {
             return Err(not_found());
         }
+        view.can_restore &= access.can_restore_content;
         let bytes = bytes.map_err(archive_error)?;
         if digest(&bytes) != checksum {
             return Err(invalid());

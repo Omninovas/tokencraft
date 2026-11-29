@@ -3,7 +3,7 @@
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -112,6 +112,30 @@ def verify_read_capacity(port, auth, bucket, primary_id, primary_history, legacy
     print("PASS a stalled bucket left capacity for the filesystem archive's manifest and artifact")
 
 
+@contextmanager
+def hold_content_reads(port, bucket, headers, expected, reads):
+    bucket.release_get.clear()
+    with ThreadPoolExecutor(max_workers=len(reads)) as requests:
+        pending = []
+        try:
+            for path, method, object_path in reads:
+                bucket.entered.clear()
+                with bucket.lock:
+                    bucket.hold_get = object_path
+                pending.append(requests.submit(call, port, path, expected, method=method, headers=headers, timeout=9))
+                assert bucket.entered.wait(4), "the content request did not reach storage"
+            yield pending
+        finally:
+            bucket.release_get.set()
+
+
+def assert_private_denials(pending, code):
+    for request in pending:
+        body, headers = request.result(timeout=5)
+        assert body["error"]["code"] == code
+        assert "no-store" in headers["Cache-Control"]
+
+
 def verify(gateway, directory, settings, session, account, project):
     media.DURATION = 1
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
@@ -149,6 +173,10 @@ def verify(gateway, directory, settings, session, account, project):
                         TOKENCRAFT_CONTENT_ARCHIVE_S3_ACCESS_KEY="fixture-access",
                         TOKENCRAFT_CONTENT_ARCHIVE_S3_SECRET_KEY=bucket.secret,
                         TOKENCRAFT_CONTENT_ARCHIVE_S3_AUTO_RESTORE="1")
+        settings.update({
+            f"TOKENCRAFT_ARTIFACT_S3_{part}": settings[f"TOKENCRAFT_CONTENT_ARCHIVE_S3_{part}"]
+            for part in ("ENDPOINT", "BUCKET", "REGION", "ACCESS_KEY", "SECRET_KEY")
+        })
         settings.pop("TOKENCRAFT_LOCAL_CHAT_BINDINGS", None)
         stack.enter_context(service("restore-api", [gateway], directory, settings, lambda: ready(port)))
         worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
@@ -325,36 +353,51 @@ def verify(gateway, directory, settings, session, account, project):
                    "a filesystem archive for download capacity checks", timeout=8)
         verify_read_capacity(port, auth, bucket, primary_id, primary_history, legacy_history, connector.audio)
 
+        warm_id, _ = submit_audio()
+        warm_result, _ = call(port, f"/v1/requests/{warm_id}/result", 200, headers=auth)
+        warm_url = warm_result["result"]["audio"]["url"]
+        with bucket.lock:
+            warm_path, = (path for path in bucket.objects
+                          if path.startswith("/fixture-bucket/tokencraft-artifacts/v1/") and f"/{warm_id}-" in path)
+        routes = f"/v1/requests/{kept}/content"
+        read_key, _ = call(port, f"/v1/projects/{project}/service-principals" + admin_scope, 201,
+                           method="POST", headers=session, body={
+                               "name": "Short-lived archive reader", "client_ref": "client-a",
+                               "scopes": ["requests:read"],
+                           })
+        reader = {"Authorization": "Bearer " + read_key["token"]}
+        reads = (
+            (routes + "/retrieve", "POST", kept_paths[0]),
+            (routes + "/artifacts/0", "GET", kept_paths[1]),
+            (warm_url, "GET", warm_path),
+        )
+        with hold_content_reads(port, bucket, reader, 401, reads) as pending:
+            call(port, f"/v1/projects/{project}/keys/{read_key['id']}" + admin_scope, 204,
+                 method="DELETE", headers=session)
+        assert_private_denials(pending, "unauthorized")
+        assert call(port, warm_url, 200, headers=auth)[0] == connector.audio
+        assert call(port, routes + "/artifacts/0", 200, headers=auth)[0] == connector.audio
+        print("PASS a revoked project credential received private denials for all pending content reads")
+
         # Hold both storage reads while the metadata expires. Stop cleanup to verify that
         # the read endpoints independently enforce expiry while ciphertext still exists.
         archive_worker.terminate()
         assert archive_worker.wait(timeout=8) == 0
         object_prefix = f"/fixture-bucket/tokencraft-content/v1/{primary_id}"
-        bucket.release_get.clear()
-        with ThreadPoolExecutor(max_workers=2) as requests:
-            bucket.entered.clear()
-            bucket.hold_get = object_prefix + "-0.tcm"
-            artifact = requests.submit(call, port, primary_history + "/artifacts/0", 404, headers=auth)
-            try:
-                assert bucket.entered.wait(4), "the artifact request did not reach storage"
-                bucket.entered.clear()
-                bucket.hold_get = object_prefix + ".tch"
-                manifest = requests.submit(call, port, primary_history + "/retrieve", 404, method="POST", headers=auth)
-                assert bucket.entered.wait(4), "the manifest request did not reach storage"
-                query(primary_id, """
-                    UPDATE gateway_content_history
-                    SET archive_at = least(archive_at, now() - interval '2 seconds'),
-                        expires_at = now() - interval '1 second'
-                    WHERE request_id = :'request';
-                """)
-                expired, _ = call(port, primary_history, 200, headers=auth)
-                assert expired["phase"] == "expired" and {"input", "result"}.isdisjoint(expired)
-            finally:
-                bucket.release_get.set()
-            for pending in (artifact, manifest):
-                denied, headers = pending.result(timeout=5)
-                assert denied["error"]["code"] == "not_found"
-                assert "no-store" in headers["Cache-Control"]
+        expiring = (
+            (primary_history + "/artifacts/0", "GET", object_prefix + "-0.tcm"),
+            (primary_history + "/retrieve", "POST", object_prefix + ".tch"),
+        )
+        with hold_content_reads(port, bucket, auth, 404, expiring) as pending:
+            query(primary_id, """
+                UPDATE gateway_content_history
+                SET archive_at = least(archive_at, now() - interval '2 seconds'),
+                    expires_at = now() - interval '1 second'
+                WHERE request_id = :'request';
+            """)
+            expired, _ = call(port, primary_history, 200, headers=auth)
+            assert expired["phase"] == "expired" and {"input", "result"}.isdisjoint(expired)
+        assert_private_denials(pending, "not_found")
         with bucket.lock:
             assert all(object_prefix + suffix in bucket.objects for suffix in (".tch", "-0.tcm"))
         print("PASS in-flight archive reads refused expired content while both objects still existed")
@@ -362,6 +405,14 @@ def verify(gateway, directory, settings, session, account, project):
             assert all(bucket.posts[path] == 0 for path in failed_paths)
         assert query(failed, reserved + " AND state = 'failed' AND retrieval_submissions = 0;") == "2"
         print("PASS a corrupt archived object retired its held sibling without requesting either restore")
+
+        session_read = ((routes + "/retrieve" + scope, "POST", kept_paths[0]),)
+        with hold_content_reads(port, bucket, session, 401, session_read) as pending:
+            call(port, "/v1/auth/logout", 200, method="POST", headers=session)
+        assert_private_denials(pending, "unauthorized")
+        manifest, _ = call(port, routes + "/retrieve", 200, method="POST", headers=auth)
+        assert manifest["phase"] == "archived"
+        print("PASS session logout took effect before a pending archive read returned")
 
 
 def main():
