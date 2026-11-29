@@ -233,13 +233,26 @@ pub async fn events_between<'e, E: PgExecutor<'e>>(
     end: i64,
     limit: i64,
 ) -> sqlx::Result<Vec<ExportEvent>> {
+    // Keep the client equality in its own query so a generic prepared plan
+    // can seek into the client index without scanning the project's feed.
+    if let Some(client) = scope.client_ref {
+        return sqlx::query_as!(
+            ExportEvent,
+            "SELECT id, project_id, request_id, client_ref, event_type, occurred_at, data, archive_id FROM gateway_export_events
+             WHERE account_id = $1 AND project_id = $2 AND client_ref = $3
+               AND published_seq > $4 AND published_seq <= $5
+             ORDER BY published_seq LIMIT $6",
+            scope.account.as_str(), scope.project.as_str(), client, start, end, limit,
+        )
+        .fetch_all(exec)
+        .await;
+    }
     sqlx::query_as!(
         ExportEvent,
         "SELECT id, project_id, request_id, client_ref, event_type, occurred_at, data, archive_id FROM gateway_export_events
-         WHERE account_id = $1 AND project_id = $2 AND ($3::text IS NULL OR client_ref = $3)
-           AND published_seq > $4 AND published_seq <= $5
-         ORDER BY published_seq LIMIT $6",
-        scope.account.as_str(), scope.project.as_str(), scope.client_ref, start, end, limit,
+         WHERE account_id = $1 AND project_id = $2 AND published_seq > $3 AND published_seq <= $4
+         ORDER BY published_seq LIMIT $5",
+        scope.account.as_str(), scope.project.as_str(), start, end, limit,
     )
     .fetch_all(exec)
     .await
