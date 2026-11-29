@@ -10,7 +10,8 @@ use db_queries::gateway_requests::read_snapshot;
 use serde::Deserialize;
 use utoipa::ToSchema;
 
-use super::access::{self, project_key_suffix, GatewayCaller, Permission, ScopeQuery};
+use super::access::{self, GatewayCaller, Permission, ScopeQuery};
+use crate::middleware::api_caller::project_bearer;
 use super::adaptive::{self, AdvisorRoute, AdvisorSelection, AdvisorSource};
 use super::availability::{AvailabilityInput, RouteAvailability};
 use super::catalog::Provider;
@@ -237,7 +238,7 @@ pub(super) async fn project_media(
             .headers()
             .get_all(AUTHORIZATION)
             .iter()
-            .any(|value| project_key_suffix(value).is_some()))
+            .any(|value| project_bearer(value).is_some()))
     {
         return next.run(request).await;
     }
@@ -252,7 +253,6 @@ pub(super) async fn project_media(
 
 async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
     let (mut parts, body) = request.into_parts();
-    single_header(&parts.headers, "authorization")?;
     let caller = GatewayCaller::from_request_parts(&mut parts, &gateway.app).await?;
     let Query(scope) = Query::<ScopeQuery>::try_from_uri(&parts.uri)
         .map_err(|_| ApiError::BadRequest("invalid project scope".into()))?;

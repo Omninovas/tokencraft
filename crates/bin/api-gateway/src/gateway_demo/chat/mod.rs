@@ -5,7 +5,7 @@ mod stream;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::extract::{rejection::JsonRejection, FromRequestParts, State};
-use axum::http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use db_queries::gateway_requests::{
@@ -18,7 +18,7 @@ use utoipa::ToSchema;
 
 use crate::{
     error::{ApiError, ApiResult},
-    middleware::Caller,
+    middleware::api_caller::ensure_single_key_header,
     state::AppState,
 };
 
@@ -319,17 +319,10 @@ fn bearer_header(headers: &HeaderMap) -> Result<HeaderValue, ChatError> {
 }
 
 async fn bearer(headers: &HeaderMap, state: &AppState) -> Result<GatewayCaller, ChatError> {
-    let (mut parts, _) = Request::new(()).into_parts();
-    parts.headers.insert(AUTHORIZATION, bearer_header(headers)?);
-    let caller = GatewayCaller::from_request_parts(&mut parts, state).await?;
-    if matches!(caller, GatewayCaller::Account(Caller::Session(_))) {
-        return Err(ChatError::new(
-            StatusCode::UNAUTHORIZED,
-            "invalid_api_key",
-            "Supply a TokenCraft bearer key.",
-        ));
-    }
-    Ok(caller)
+    ensure_single_key_header(headers)?;
+    let mut authorization = HeaderMap::new();
+    authorization.insert(AUTHORIZATION, bearer_header(headers)?);
+    Ok(GatewayCaller::authenticate(&authorization, state).await?)
 }
 
 struct ReadAccess {

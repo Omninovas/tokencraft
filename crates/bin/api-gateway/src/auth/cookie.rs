@@ -18,16 +18,28 @@ pub fn clear_cookie(domain: &str, secure: bool) -> String {
   set_cookie("", domain, secure, 0)
 }
 
-/// Extract the session token from the request's `Cookie` header, if present.
-pub fn read_session_token(headers: &HeaderMap) -> Option<String> {
-  let cookie_header = headers.get(axum::http::header::COOKIE)?.to_str().ok()?;
-  for pair in cookie_header.split(';') {
-    let pair = pair.trim();
-    if let Some(value) = pair.strip_prefix(&format!("{COOKIE_NAME}=")) {
-      return Some(value.to_string());
+pub(crate) enum SessionCookie<'a> {
+  Missing,
+  Invalid,
+  Token(&'a str),
+}
+
+/// Read the single session cookie across all Cookie fields.
+pub(crate) fn session_cookie(headers: &HeaderMap) -> SessionCookie<'_> {
+  let mut session = None;
+  for header in headers.get_all(axum::http::header::COOKIE).iter() {
+    let Ok(header) = header.to_str() else {
+      return SessionCookie::Invalid;
+    };
+    for pair in header.split(';') {
+      if let Some((name, value)) = pair.trim().split_once('=') {
+        if name == COOKIE_NAME && (value.is_empty() || session.replace(value).is_some()) {
+          return SessionCookie::Invalid;
+        }
+      }
     }
   }
-  None
+  session.map_or(SessionCookie::Missing, SessionCookie::Token)
 }
 
 #[cfg(test)]
@@ -65,13 +77,34 @@ mod tests {
   fn read_extracts_token_among_others() {
     let mut headers = HeaderMap::new();
     headers.insert(COOKIE, HeaderValue::from_static("other=1; foundation_session=abc.def.ghi; x=2"));
-    assert_eq!(read_session_token(&headers).as_deref(), Some("abc.def.ghi"));
+    assert!(matches!(session_cookie(&headers), SessionCookie::Token("abc.def.ghi")));
   }
 
   #[test]
   fn read_none_when_absent() {
     let mut headers = HeaderMap::new();
     headers.insert(COOKIE, HeaderValue::from_static("other=1"));
-    assert!(read_session_token(&headers).is_none());
+    assert!(matches!(session_cookie(&headers), SessionCookie::Missing));
+  }
+
+  #[test]
+  fn accepts_one_session_in_separate_cookie_fields() {
+    let mut headers = HeaderMap::new();
+    headers.append(COOKIE, HeaderValue::from_static("other=first"));
+    headers.append(COOKIE, HeaderValue::from_static("foundation_session=fixture"));
+    headers.append(COOKIE, HeaderValue::from_static("other=last"));
+    assert!(matches!(session_cookie(&headers), SessionCookie::Token("fixture")));
+  }
+
+  #[test]
+  fn rejects_empty_and_repeated_session_cookies() {
+    let mut headers = HeaderMap::new();
+    headers.append(COOKIE, HeaderValue::from_static("foundation_session="));
+    assert!(matches!(session_cookie(&headers), SessionCookie::Invalid));
+    headers.insert(COOKIE, HeaderValue::from_static("foundation_session=first; foundation_session=second"));
+    assert!(matches!(session_cookie(&headers), SessionCookie::Invalid));
+    headers.insert(COOKIE, HeaderValue::from_static("foundation_session=first"));
+    headers.append(COOKIE, HeaderValue::from_static("foundation_session=first"));
+    assert!(matches!(session_cookie(&headers), SessionCookie::Invalid));
   }
 }

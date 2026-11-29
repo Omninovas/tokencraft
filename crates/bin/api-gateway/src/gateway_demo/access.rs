@@ -3,7 +3,7 @@ use std::str::FromStr;
 use axum::{
     async_trait,
     extract::FromRequestParts,
-    http::{header::AUTHORIZATION, request::Parts, HeaderMap, HeaderValue, Request},
+    http::{request::Parts, HeaderMap},
 };
 use db_queries::{
     gateway_projects::{self, CredentialScope, ProjectAccess, ProjectFilter},
@@ -17,20 +17,9 @@ use super::requests::validate_client_ref;
 use crate::{
     auth::service::sha256_hex,
     error::{ApiError, ApiResult},
-    middleware::{AuthContext, Caller},
+    middleware::{api_caller::{presented_key, PresentedKey}, AuthContext, Caller},
     state::AppState,
 };
-
-pub const PROJECT_KEY_PREFIX: &str = "tc_project_";
-
-pub(super) fn project_key_suffix(value: &HeaderValue) -> Option<&str> {
-    let (scheme, key) = value.to_str().ok()?.trim().split_once(' ')?;
-    if scheme.eq_ignore_ascii_case("Bearer") {
-        key.trim_start().strip_prefix(PROJECT_KEY_PREFIX)
-    } else {
-        None
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Permission {
@@ -63,29 +52,26 @@ pub enum GatewayCaller {
     Project(CredentialScope),
 }
 
+impl GatewayCaller {
+    pub(super) async fn authenticate(headers: &HeaderMap, state: &AppState) -> ApiResult<Self> {
+        let key = presented_key(headers)?;
+        if let Some(PresentedKey::Project(token)) = key {
+            let hash = sha256_hex(token);
+            return gateway_projects::find_credential(&state.pool, &hash)
+                .await?
+                .map(Self::Project)
+                .ok_or_else(|| ApiError::Unauthorized("invalid project credential".into()));
+        }
+        Ok(Self::Account(Caller::from_key(key, headers, state).await?))
+    }
+}
+
 #[async_trait]
 impl FromRequestParts<AppState> for GatewayCaller {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> ApiResult<Self> {
-        let project_key = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(project_key_suffix);
-        if let Some(suffix) = project_key {
-            let invalid = || ApiError::Unauthorized("invalid project credential".into());
-            if suffix.len() != 64 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-                return Err(invalid());
-            }
-            let hash = sha256_hex(&format!("{PROJECT_KEY_PREFIX}{suffix}"));
-            return gateway_projects::find_credential(&state.pool, &hash)
-                .await?
-                .map(Self::Project)
-                .ok_or_else(invalid);
-        }
-        Ok(Self::Account(
-            Caller::from_request_parts(parts, state).await?,
-        ))
+        Self::authenticate(&parts.headers, state).await
     }
 }
 
@@ -148,9 +134,7 @@ pub(super) struct ReadRecheck<'a> {
 
 impl ReadRecheck<'_> {
     pub async fn authorize(self, initial: RequestScope<'_>, permission: Permission) -> ApiResult<Access> {
-        let (mut parts, ()) = Request::new(()).into_parts();
-        parts.headers = self.headers;
-        let caller = GatewayCaller::from_request_parts(&mut parts, self.state).await?;
+        let caller = GatewayCaller::authenticate(&self.headers, self.state).await?;
         // Pin the original account and project while evaluating current permissions.
         let scope = ScopeQuery {
             account_id: Some(initial.account.as_str().to_owned()),

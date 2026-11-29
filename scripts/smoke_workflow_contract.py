@@ -3,7 +3,7 @@
 import argparse
 from base64 import b64decode, b64encode, urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import hmac
@@ -987,6 +987,49 @@ def verify_mcp_result_delivery(directory, psql, pg_env, port, session, account, 
     print("PASS pending MCP results respected token rotation and revocation, and expired bytes stayed private")
 
 
+def verify_credential_selection(port, owner, account, project, account_key):
+    path = f"/v1/requests?account_id={account}&project_id={project}"
+    principal, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
+                        method="POST", headers=owner, body={
+                            "name": "Credential selection fixture", "scopes": ["requests:submit", "requests:read"],
+                        })
+    bearer = "Bearer " + principal["token"]
+    cookie = owner["Cookie"]
+
+    def check(fields, status):
+        with closing(HTTPConnection(HOST, port, timeout=5)) as connection:
+            connection.putrequest("GET", path)
+            for name, value in fields:
+                connection.putheader(name, value)
+            connection.endheaders()
+            with connection.getresponse() as response:
+                assert response.status == status, (response.status, status)
+                assert_private_response(response.headers)
+                response.read()
+
+    check([("Cookie", "fixture=1"), ("Cookie", cookie)], 200)
+    check([("Authorization", bearer), ("Cookie", cookie)], 200)
+    check([("X-API-Key", account_key), ("Cookie", cookie)], 404)
+    for fields in (
+        [("Cookie", cookie), ("Cookie", cookie)],
+        [("Cookie", cookie), ("Authorization", "Bearer invalid-fixture")],
+        [("Cookie", cookie), ("X-API-Key", "invalid-fixture")],
+        [("Authorization", bearer), ("Authorization", bearer)],
+        [("Authorization", bearer), ("X-API-Key", account_key)],
+    ):
+        check(fields, 401)
+
+    mixed = {"Authorization": bearer, "X-API-Key": account_key}
+    for endpoint, payload in (
+        ("/v1/image", {"model": "runtime_image", "prompt": "Synthetic credential fixture"}),
+        ("/v1/chat/completions", {"model": "fixture-partner",
+                                 "messages": [{"role": "user", "content": "Synthetic credential fixture"}]}),
+    ):
+        _, denied = call(port, endpoint, 401, method="POST", headers=mixed, body=payload)
+        assert_private_response(denied)
+    print("PASS credential selection handled split cookies and rejected ambiguous or invalid explicit keys")
+
+
 def verify_account_key_reads(port, psql, directory, pg_env, query_db):
     owner, account, sibling = provision(port)
     key_path = f"/v1/accounts/{account}/api_keys"
@@ -1034,6 +1077,7 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
     stamp = observed_stamp()
     call(port, read_path, 200, headers=headers)
     assert query_db(stamp_query, key=key_id) == stamp
+    verify_credential_selection(port, owner, account, sibling, issued["secret"])
     call(port, key_path + f"/{key_id}", 200, method="DELETE", headers=owner)
     _, denial = call(port, read_path, 401, headers=headers)
     assert_private_response(denial)

@@ -11,14 +11,14 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    access::{parse_id, Permission, PROJECT_KEY_PREFIX},
+    access::{parse_id, Permission},
     projects::{audit, managed_project, validate_name, OrganizationQuery},
     requests::validate_client_ref,
 };
 use crate::{
     auth::service::sha256_hex,
     error::{ApiError, ApiResult},
-    middleware::AuthContext,
+    middleware::{api_caller::PROJECT_KEY_PREFIX, AuthContext},
     state::AppState,
 };
 

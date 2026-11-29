@@ -59,7 +59,9 @@ pub(crate) async fn protect_session_origin(
   request: Request,
   next: Next,
 ) -> Result<Response, ApiError> {
-  if !request.method().is_safe() && cookie::read_session_token(request.headers()).is_some() {
+  if !request.method().is_safe()
+    && !matches!(cookie::session_cookie(request.headers()), cookie::SessionCookie::Missing)
+  {
     let mut origins = request.headers().get_all(ORIGIN).iter();
     if origins.next() != Some(&console_origin) || origins.next().is_some() {
       return Err(ApiError::Forbidden("session writes require the configured console origin".into()));
@@ -71,6 +73,28 @@ pub(crate) async fn protect_session_origin(
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[tokio::test]
+  async fn ambiguous_session_cookie_still_requires_the_console_origin() {
+    use axum::{body::Body, http::header::COOKIE, routing::post, Router};
+    use tower::ServiceExt;
+
+    let app = Router::new()
+      .route("/", post(|| async { "accepted" }))
+      .layer(axum::middleware::from_fn_with_state(
+        HeaderValue::from_static("https://console.example"),
+        protect_session_origin,
+      ));
+    let request = Request::builder()
+      .method("POST")
+      .uri("/")
+      .header(COOKIE, "foundation_session=first")
+      .header(COOKIE, "foundation_session=second")
+      .body(Body::empty())
+      .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+  }
 
   #[test]
   fn hosted_database_requires_verified_tls_over_tcp() {

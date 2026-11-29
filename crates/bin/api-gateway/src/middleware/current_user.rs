@@ -11,7 +11,7 @@ use chrono::Utc;
 use db_queries::{sessions, users, Session, User};
 use ids::{SessionId, UserId};
 
-use crate::auth::cookie::read_session_token;
+use crate::auth::cookie::{session_cookie, SessionCookie};
 use crate::error::ApiError;
 use crate::state::AppState;
 
@@ -28,13 +28,16 @@ impl AuthContext {
     self.session.impersonator_user_id.is_some()
   }
   pub(crate) async fn authenticate(headers: &HeaderMap, state: &AppState) -> Result<Self, ApiError> {
-    let token = read_session_token(headers)
-      .ok_or_else(|| ApiError::Unauthorized("authentication required".into()))?;
+    let token = match session_cookie(headers) {
+      SessionCookie::Token(token) => token,
+      SessionCookie::Missing => return Err(ApiError::Unauthorized("authentication required".into())),
+      SessionCookie::Invalid => return Err(ApiError::Unauthorized("invalid session".into())),
+    };
 
     // 1. Signature + expiry (cheap, no DB).
     let claims = state
       .jwt
-      .verify(&token)
+      .verify(token)
       .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
 
     // 2. Online check: the session row is the revocation authority. The claim ids were minted
