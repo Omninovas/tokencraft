@@ -8,8 +8,8 @@ pub async fn mark_email_verification_validated<'e, E: PgExecutor<'e>>(
   id: &EmailVerificationId,
 ) -> sqlx::Result<bool> {
   let result = sqlx::query!(
-    r#"UPDATE email_verifications SET validated_at = now()
-       WHERE id = $1 AND validated_at IS NULL AND expires_at > now()"#,
+    r#"UPDATE email_verifications SET validated_at = clock_timestamp()
+       WHERE id = $1 AND validated_at IS NULL AND expires_at > clock_timestamp()"#,
     id.as_str(),
   )
   .execute(exec)

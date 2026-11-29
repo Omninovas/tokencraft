@@ -19,8 +19,8 @@ pub async fn create_email_verification<'e, E: PgExecutor<'e>>(
   let id = EmailVerificationId::generate();
   sqlx::query_as!(
     EmailVerification,
-    r#"INSERT INTO email_verifications (id, user_id, email, token_hash, expires_at)
-       VALUES ($1, $2, $3, $4, $5)
+    r#"INSERT INTO email_verifications (id, user_id, email, token_hash, expires_at, created_at)
+       VALUES ($1, $2, $3, $4, $5, statement_timestamp())
        RETURNING id AS "id: EmailVerificationId", user_id AS "user_id: UserId",
                  email, token_hash, created_at, expires_at, validated_at"#,
     id.as_str(),

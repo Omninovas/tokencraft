@@ -292,7 +292,8 @@ async fn send_verification_email_flow_at_the_query_level() {
     "a verification token is single-use"
   );
 
-  users::mark_email_verified(&mut *tx, &user.id).await.unwrap();
+  assert_eq!(users::mark_email_verified(&mut *tx, &user.id, "stale@example.test").await.unwrap(), 0);
+  assert_eq!(users::mark_email_verified(&mut *tx, &user.id, &found.email).await.unwrap(), 1);
   let verified = users::find_user_by_id(&mut *tx, &user.id).await.unwrap().unwrap();
   assert!(verified.email_verified_at.is_some());
 

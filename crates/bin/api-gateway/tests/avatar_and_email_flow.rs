@@ -14,6 +14,7 @@ use common::{app_and_pool, body_json, delete, get, post, post_empty, put, sessio
 use axum::http::StatusCode;
 use axum::Router;
 use serde_json::{json, Value};
+use tokio::time::{sleep, timeout, Duration};
 use tower::ServiceExt; // oneshot
 
 use db_queries::{user_avatar_files, user_avatars};
@@ -272,6 +273,17 @@ async fn changing_email_full_flow() {
     .await
     .unwrap();
   assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+  let (_, other_id) = signup(&app).await;
+  let other = db_queries::users::find_user_by_id(&pool, &other_id).await.unwrap().unwrap();
+  let conflict = app.clone().oneshot(put(
+    "/v1/auth/email",
+    json!({ "new_email": other.email, "current_password": "hunter2hunter2" }),
+    Some(&cookie),
+  )).await.unwrap();
+  assert_eq!(conflict.status(), StatusCode::CONFLICT);
+  let current = db_queries::users::find_user_by_id(&pool, &user_id).await.unwrap().unwrap();
+  assert_eq!(current.email, new_email);
 }
 
 /* ── Send verification email + confirm ──
@@ -283,17 +295,16 @@ async fn send_verification_email_full_flow() {
   let (app, pool) = app_and_pool().await;
   let (cookie, user_id) = signup(&app).await;
 
-  // Request the verification email.
-  let resp = app
-    .clone()
-    .oneshot(post_empty("/v1/auth/email/verification", Some(&cookie)))
-    .await
-    .unwrap();
-  assert_eq!(resp.status(), StatusCode::OK);
+  // Concurrent requests both succeed and leave only the last link usable.
+  let request = || app.clone().oneshot(post_empty("/v1/auth/email/verification", Some(&cookie)));
+  let (first, second) = tokio::join!(request(), request());
+  assert_eq!(first.unwrap().status(), StatusCode::OK);
+  assert_eq!(second.unwrap().status(), StatusCode::OK);
 
   // A verification row + an email_sends log row exist.
   let token_rows: i64 =
-    sqlx::query_scalar("SELECT count(*) FROM email_verifications WHERE user_id = $1 AND validated_at IS NULL")
+    sqlx::query_scalar("SELECT count(*) FROM email_verifications WHERE user_id = $1 AND validated_at IS NULL \
+                       AND expires_at > clock_timestamp()")
       .bind(user_id.as_str())
       .fetch_one(&pool)
       .await
@@ -305,7 +316,7 @@ async fn send_verification_email_full_flow() {
       .fetch_one(&pool)
       .await
       .unwrap();
-  assert_eq!(send_rows, 1);
+  assert_eq!(send_rows, 2);
 
   // We can't read the emailed plaintext token (only its hash is stored) — plant a known one,
   // exactly as the email link would deliver it.
@@ -314,7 +325,8 @@ async fn send_verification_email_full_flow() {
     use sha2::Digest;
     hex::encode(sha2::Sha256::digest(token.as_bytes()))
   };
-  sqlx::query("UPDATE email_verifications SET token_hash = $1 WHERE user_id = $2 AND validated_at IS NULL")
+  sqlx::query("UPDATE email_verifications SET token_hash = $1 WHERE user_id = $2 AND validated_at IS NULL \
+               AND expires_at > clock_timestamp()")
     .bind(&token_hash)
     .bind(user_id.as_str())
     .execute(&pool)
@@ -322,12 +334,10 @@ async fn send_verification_email_full_flow() {
     .unwrap();
 
   // Confirm — PUBLIC endpoint, no cookie: the token is the proof.
-  let resp = app
-    .clone()
-    .oneshot(post("/v1/auth/email/verification/confirm", json!({ "token": token }), None))
-    .await
-    .unwrap();
-  assert_eq!(resp.status(), StatusCode::OK);
+  let confirm = || app.clone().oneshot(post("/v1/auth/email/verification/confirm", json!({ "token": token }), None));
+  let (first, retry) = tokio::join!(confirm(), confirm());
+  assert_eq!(first.unwrap().status(), StatusCode::OK);
+  assert_eq!(retry.unwrap().status(), StatusCode::OK);
 
   // Verified now, with the ORG-VISIBLE audit event.
   let resp = app.clone().oneshot(get("/v1/auth/me", Some(&cookie))).await.unwrap();
@@ -349,4 +359,67 @@ async fn send_verification_email_full_flow() {
     .await
     .unwrap();
   assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+}
+
+async fn wait_for_identity_lock(pool: &db::PgPool, blocker: i32) {
+  timeout(Duration::from_secs(5), async {
+    loop {
+      let waiting: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database() \
+          AND wait_event_type = 'Lock' AND $1 = ANY(pg_blocking_pids(pid)))",
+      ).bind(blocker).fetch_one(pool).await.unwrap();
+      if waiting {
+        return;
+      }
+      sleep(Duration::from_millis(10)).await;
+    }
+  }).await.expect("confirmation should wait for the identity transaction");
+}
+
+#[tokio::test]
+async fn verification_rechecks_the_address_and_expiry_after_waiting() {
+  use api_gateway::auth::service::request_email_verification;
+  use db_queries::users::{find_user_by_id, lock_email_identity, update_email};
+
+  let (app, pool) = app_and_pool().await;
+  let (_, user_id) = signup(&app).await;
+  let original = find_user_by_id(&pool, &user_id).await.unwrap().unwrap();
+  let replacement = unique_email();
+
+  for address_changes in [true, false] {
+    let user = find_user_by_id(&pool, &user_id).await.unwrap().unwrap();
+    let pending = request_email_verification(&pool, &user).await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+    assert!(lock_email_identity(&mut held, &user_id).await.unwrap().is_some());
+    let confirm = post("/v1/auth/email/verification/confirm", json!({ "token": pending.token }), None);
+    let response = tokio::spawn(app.clone().oneshot(confirm));
+    wait_for_identity_lock(&pool, blocker).await;
+
+    if address_changes {
+      // Leave the old proof otherwise valid to exercise the address check independently.
+      update_email(&mut *held, &user_id, &replacement, &replacement, &replacement).await.unwrap();
+    } else {
+      // The token deadline follows confirmation's transaction start and precedes its claim.
+      sqlx::query("UPDATE email_verifications SET expires_at = clock_timestamp() + interval '50 milliseconds' \
+                   WHERE user_id = $1 AND email = $2")
+        .bind(user_id.as_str()).bind(&replacement).execute(&mut *held).await.unwrap();
+      sqlx::query("SELECT pg_sleep(0.1)").execute(&mut *held).await.unwrap();
+    }
+    held.commit().await.unwrap();
+    let response = timeout(Duration::from_secs(5), response).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+  }
+
+  assert!(matches!(request_email_verification(&pool, &original).await,
+                   Err(api_gateway::error::ApiError::BadRequest(_))));
+  let current = find_user_by_id(&pool, &user_id).await.unwrap().unwrap();
+  assert_eq!(current.email, replacement);
+  assert!(current.email_verified_at.is_none());
+  let claimed: i64 = sqlx::query_scalar("SELECT count(*) FROM email_verifications WHERE user_id = $1 AND validated_at IS NOT NULL")
+    .bind(user_id.as_str()).fetch_one(&pool).await.unwrap();
+  assert_eq!(claimed, 0);
+  let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM user_audit_logs WHERE user_id = $1 AND event = 'email_verified'")
+    .bind(user_id.as_str()).fetch_one(&pool).await.unwrap();
+  assert_eq!(audit, 0);
 }
