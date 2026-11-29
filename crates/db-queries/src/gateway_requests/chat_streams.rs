@@ -64,12 +64,13 @@ pub async fn read(
     request: &GatewayRequestId,
     after: Option<i16>,
 ) -> sqlx::Result<Option<StreamPage>> {
-    // Buffered callers read only lifecycle and usage. Stream readers also
-    // get a page of deltas from the same scoped snapshot.
-    let limit = if after.is_some() { PAGE_SIZE as i64 } else { 0 };
-    let rows = sqlx::query_as!(
-        StreamRow,
-        r#"SELECT CASE
+    // Keep the scope and lifecycle projection shared. A buffered poll must
+    // avoid referencing the delta table, which takes a lock even at LIMIT 0.
+    macro_rules! select_progress {
+        ($columns:literal, $joins:literal, $order:literal $(, $arg:expr)*) => {
+            sqlx::query_as!(
+                StreamRow,
+                r#"SELECT CASE
                     WHEN r.uncertain_at IS NOT NULL THEN 'awaiting_reconciliation'
                     WHEN r.failed_at IS NOT NULL THEN 'failed'
                     WHEN r.canceled_at IS NOT NULL THEN 'canceled'
@@ -79,9 +80,8 @@ pub async fn read(
                   END AS "status!: RequestStatus",
                   r.created_at, r.succeeded_at, r.content_removed_at,
                   usage.input_tokens AS "input_tokens?", usage.output_tokens AS "output_tokens?",
-                  d.ordinal AS "ordinal?", d.payload AS "payload?"
+                  "# + $columns + r#"
          FROM gateway_requests r
-         LEFT JOIN gateway_provider_runs p ON p.request_id = r.id AND $6::bigint > 0
          LEFT JOIN LATERAL (
            SELECT input_tokens, output_tokens FROM gateway_usage_observations
            WHERE r.succeeded_at IS NOT NULL AND account_id = r.account_id
@@ -90,6 +90,21 @@ pub async fn read(
                             'local_chat_report', 'local_chat_stream_partial')
            ORDER BY source LIMIT 1
          ) usage ON true
+         "# + $joins + r#"
+         WHERE r.id = $1 AND r.account_id = $2 AND r.project_id = $3
+           AND ($4::text IS NULL OR r.client_ref = $4)
+           AND r.adapter IN ('openrouter_chat', 'openai_compatible_chat')
+         "# + $order,
+                request.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref
+                $(, $arg)*,
+            )
+        };
+    }
+
+    let rows = match after {
+        Some(after) => select_progress!(
+            r#"d.ordinal AS "ordinal?", d.payload AS "payload?""#,
+            r#"LEFT JOIN gateway_provider_runs p ON p.request_id = r.id
          LEFT JOIN LATERAL (
            SELECT ordinal, payload FROM gateway_chat_deltas
            WHERE request_id = p.request_id AND ordinal > $5
@@ -98,14 +113,17 @@ pub async fn read(
                  coalesce(r.succeeded_at, r.failed_at, r.uncertain_at, r.canceled_at, statement_timestamp())
                      + interval '1 hour') > statement_timestamp()
            ORDER BY ordinal LIMIT $6
-         ) d ON true
-         WHERE r.id = $1 AND r.account_id = $2 AND r.project_id = $3
-           AND ($4::text IS NULL OR r.client_ref = $4)
-           AND r.adapter IN ('openrouter_chat', 'openai_compatible_chat')
-         ORDER BY d.ordinal"#,
-        request.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref,
-        after.unwrap_or_default(), limit,
-    ).fetch_all(pool).await?;
+         ) d ON true"#,
+            "ORDER BY d.ordinal",
+            after,
+            PAGE_SIZE as i64
+        ).fetch_all(pool).await?,
+        None => select_progress!(
+            r#"NULL::smallint AS "ordinal?", NULL::bytea AS "payload?""#,
+            "",
+            ""
+        ).fetch_all(pool).await?,
+    };
     let Some(first) = rows.first() else {
         return Ok(None);
     };

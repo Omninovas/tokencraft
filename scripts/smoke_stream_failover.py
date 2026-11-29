@@ -210,12 +210,13 @@ def frames(response):
 
 
 @contextmanager
-def hold_supplier_settlements(psql, directory, env):
+def hold_reporting_and_stream_storage(psql, directory, env):
     with subprocess.Popen(psql, cwd=directory, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as holder:
         try:
             holder.stdin.write("SET statement_timeout = '5s';\nBEGIN;\n"
-                               "LOCK TABLE gateway_supplier_settlements IN ACCESS EXCLUSIVE MODE;\n"
+                               "LOCK TABLE gateway_supplier_settlements, gateway_chat_deltas "
+                               "IN ACCESS EXCLUSIVE MODE;\n"
                                "SELECT 'held';\n")
             holder.stdin.flush()
             assert holder.stdout.readline().strip() == "held"
@@ -235,16 +236,21 @@ def verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_e
             **headers, "Origin": f"http://localhost:{ingress}", "Content-Type": "application/json",
         })
         assert supplier.buffered_started.wait(timeout=8)
-    with hold_supplier_settlements(psql, directory, pg_env):
+    with hold_reporting_and_stream_storage(psql, directory, pg_env):
         supplier.buffered_release.set()
+
+        def completion_time():
+            return query("""
+                SELECT extract(epoch FROM date_trunc('second', succeeded_at))::bigint
+                FROM gateway_requests WHERE app_ref = 'buffered-recovery';
+            """)
+
+        eventually(completion_time, "the result to commit while reporting and stream storage are locked", timeout=8)
         result, receipt = call(ingress, "/v1/responses", 200, method="POST", body=responses, headers=headers, timeout=10)
         assert_private_response(receipt)
         assert result["status"] == "completed" and result["output"][0]["content"][0]["text"] == "buffered result"
         assert (result["usage"]["input_tokens"], result["usage"]["output_tokens"], result["usage"]["total_tokens"]) == (7, 3, 10)
-        assert query("""
-            SELECT extract(epoch FROM date_trunc('second', succeeded_at))::bigint
-            FROM gateway_requests WHERE app_ref = 'buffered-recovery';
-        """) == str(result["completed_at"])
+        assert completion_time() == str(result["completed_at"])
         chat, same = call(ingress, CHAT, 200, method="POST", headers=headers, body={
             "model": MODEL, "messages": [{"role": "user", "content": prompt}], "max_tokens": 32,
         })
@@ -258,7 +264,7 @@ def verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_e
         assert body["result"]["text"] == "buffered result"
         call(ingress, native_result, 404, headers=other)
     print("PASS buffered Responses and Chat Completions recovered the original text and usage "
-          "after disconnect while supplier settlements were locked")
+          "after disconnect while reporting and stream storage were locked")
 
 
 def run(gateway, directory, settings, session, account, project):
