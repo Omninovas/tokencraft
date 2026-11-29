@@ -205,12 +205,14 @@ async fn invitation_create_resolve_and_accept() {
 
   // Accept as a newly-created user → membership.
   let joiner = users::create_user(&mut *tx, new_user("invitee@example.com", Some("h"))).await.unwrap();
-  let accepted = invitations::mark_invitation_accepted(&mut *tx, &inv.id, &joiner.id).await.unwrap();
+  assert_eq!(invitations::mark_invitation_accepted(&mut *tx, &inv.id, &inviter.id, false).await.unwrap(), 0);
+  assert_eq!(invitations::mark_invitation_accepted(&mut *tx, &inv.id, &joiner.id, true).await.unwrap(), 0);
+  let accepted = invitations::mark_invitation_accepted(&mut *tx, &inv.id, &joiner.id, false).await.unwrap();
   assert_eq!(accepted, 1);
   members::create_membership(&mut *tx, &account.id, &joiner.id, by_code.role).await.unwrap();
 
   // Second accept is a no-op.
-  let again = invitations::mark_invitation_accepted(&mut *tx, &inv.id, &joiner.id).await.unwrap();
+  let again = invitations::mark_invitation_accepted(&mut *tx, &inv.id, &joiner.id, false).await.unwrap();
   assert_eq!(again, 0);
 
   let mems = members::list_memberships_for_user(&mut *tx, &joiner.id).await.unwrap();

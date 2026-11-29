@@ -56,7 +56,7 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
       // Flow 2 (accounts.md §4): an existing user redeeming an invite — accept, then log in.
       if let Some(inv) = &invitation {
         let mut tx = pool.begin().await?;
-        accept_open_invitation(&mut tx, inv, &user.id, meta.ip.as_deref()).await?;
+        accept_open_invitation(&mut tx, inv, &user.id, false, meta.ip.as_deref()).await?;
         tx.commit().await?;
       }
       return start_session(pool, jwt, user, None, meta, SessionCreationType::Login).await;
@@ -96,7 +96,7 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
     // would be a lie here, so provisioning is just the avatar.
     Some(inv) => {
       create_default_avatar(&mut tx, &user).await?;
-      accept_open_invitation(&mut tx, inv, &user.id, meta.ip.as_deref()).await?;
+      accept_open_invitation(&mut tx, inv, &user.id, false, meta.ip.as_deref()).await?;
     }
   }
   let created_via =

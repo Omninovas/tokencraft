@@ -551,9 +551,9 @@ export const api = {
   resolveInvitation: (codeOrToken: string) =>
     request<ApiInvitation>("GET", `/v1/invitations/${encodeURIComponent(codeOrToken)}`),
 
-  /** Accept an invitation as the logged-in user (creates the membership). */
-  acceptInvitation: (invitationId: string) =>
-    request<{ ok: boolean; invitation_id: string }>("POST", `/v1/invitations/${invitationId}/accept`),
+  /** Accept for the invited address using the original code or token. */
+  acceptInvitation: (invitationId: string, invitation: string) =>
+    request<{ ok: boolean; invitation_id: string }>("POST", `/v1/invitations/${invitationId}/accept`, { invitation }),
 
   /* ── API keys (any member may list/create/delete) ── */
 

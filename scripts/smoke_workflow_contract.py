@@ -1045,12 +1045,15 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
                      body={"email": invitee_email, "role": "member"})
     control, _ = call(port, f"/v1/accounts/{other_account}/invitations", 200, method="POST", headers=invitee,
                       body={"email": owner_email, "role": "admin"})
-    call(port, f"/v1/invitations/{control['invitation_id']}/accept", 200, method="POST", headers=session)
+    call(port, f"/v1/invitations/{control['invitation_id']}/accept", 200, method="POST", headers=session,
+         body={"invitation": control["code"]})
     invite_code = f"/v1/invitations/{invite['code']}"
     invite_token = "/v1/invitations/" + parse_qs(urlsplit(invite["join_url"]).query)["token"][0]
     accept_invite = f"/v1/invitations/{invite['invitation_id']}/accept"
     call(port, invite_code, 200)
     call(port, invite_token, 200)
+    call(port, accept_invite, 404, method="POST", headers=invitee)
+    call(port, accept_invite, 403, method="POST", headers=session, body={"invitation": invite["code"]})
     verify_mcp = mcp_account_fixture(port, session, account, project)
 
     stop_worker()
@@ -1084,7 +1087,7 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
         call(peer, f"/v1/projects?account_id={other_account}", 200, headers=session)
         call(peer, invite_code, 404)
         call(peer, invite_token, 404)
-        call(peer, accept_invite, 400, method="POST", headers=invitee)
+        call(peer, accept_invite, 404, method="POST", headers=invitee, body={"invitation": invite["code"]})
         verify_mcp(False, f"{other_account}/{other_project}")
 
     start_worker()
@@ -1097,7 +1100,7 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
     assert call(peer, queued_run["status_url"], 200, headers=app_key)[0]["status"] == "succeeded"
     call(peer, "/v1/requests", 200, headers=account_auth)
     call(peer, session_history, 200, headers=session)
-    call(peer, accept_invite, 200, method="POST", headers=invitee)
+    call(peer, accept_invite, 200, method="POST", headers=invitee, body={"invitation": invite["code"]})
     verify_mcp(True, f"{other_account}/{other_project}")
     print("PASS organization status gates scoped sessions, API keys, invitations and MCP "
           "while admitted requests and workflows complete", flush=True)

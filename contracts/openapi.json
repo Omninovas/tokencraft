@@ -3054,6 +3054,22 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AcceptInvitationBody"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Membership created",
@@ -3066,10 +3082,13 @@
             }
           },
           "400": {
-            "description": "Invalid invitation id"
+            "description": "Invalid ID or invitation no longer open"
+          },
+          "403": {
+            "description": "Session email does not match the invitation"
           },
           "404": {
-            "description": "Unknown, expired, revoked, or already-accepted invitation"
+            "description": "Invitation or recipient proof unavailable"
           }
         },
         "security": [
@@ -6646,6 +6665,18 @@
   },
   "components": {
     "schemas": {
+      "AcceptInvitationBody": {
+        "type": "object",
+        "properties": {
+          "invitation": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Short code or magic-link token. Optional when the session has verified the invited email."
+          }
+        }
+      },
       "AcceptInvitationResponse": {
         "type": "object",
         "required": [

@@ -3,7 +3,7 @@
 use chrono::Utc;
 
 use db_queries::{
-  account_audit_logs, accounts, invitations, members, users, Invitation,
+  account_audit_logs, accounts, invitations, members, users, Invitation, User,
 };
 use enums::AuditEvent;
 use ids::{AccountId, InvitationId, UserId};
@@ -188,15 +188,35 @@ pub async fn cancel_invitation(
   Ok(())
 }
 
-/// Accept an invitation as an authenticated user → create the membership (accounts.md §4).
-pub async fn accept_invitation(pool: &db::PgPool, invitation_id: &InvitationId, user_id: &UserId) -> ApiResult<()> {
-  let inv = invitations::find_invitation_by_id(pool, invitation_id)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("invitation not found".into()))?;
+/// Accept for the addressed recipient with the original invitation secret or a verified email.
+pub async fn accept_invitation(
+  pool: &db::PgPool,
+  invitation_id: &InvitationId,
+  user: &User,
+  credential: Option<&str>,
+) -> ApiResult<()> {
+  let unavailable = || ApiError::NotFound("invitation not found".into());
+  let inv = match credential {
+    Some(credential) => {
+      let inv = resolve_invitation(pool, credential).await?;
+      if &inv.id != invitation_id {
+        return Err(unavailable());
+      }
+      if inv.email != user.email {
+        return Err(ApiError::Forbidden("sign in with the email address on the invitation".into()));
+      }
+      inv
+    }
+    None if user.email_verified_at.is_some() => invitations::find_invitation_by_id(pool, invitation_id)
+      .await?
+      .filter(|inv| inv.email == user.email)
+      .ok_or_else(unavailable)?,
+    None => return Err(unavailable()),
+  };
   ensure_invitation_open(&inv)?;
 
   let mut tx = pool.begin().await?;
-  accept_open_invitation(&mut tx, &inv, user_id, None).await?;
+  accept_open_invitation(&mut tx, &inv, &user.id, credential.is_none(), None).await?;
   tx.commit().await?;
   Ok(())
 }
@@ -208,9 +228,10 @@ pub(crate) async fn accept_open_invitation(
   tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   inv: &Invitation,
   user_id: &UserId,
+  require_verified_email: bool,
   ip: Option<&str>,
 ) -> ApiResult<()> {
-  let marked = invitations::mark_invitation_accepted(&mut **tx, &inv.id, user_id).await?;
+  let marked = invitations::mark_invitation_accepted(&mut **tx, &inv.id, user_id, require_verified_email).await?;
   if marked == 0 {
     return Err(ApiError::BadRequest("invitation is no longer acceptable".into()));
   }

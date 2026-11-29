@@ -275,7 +275,7 @@ async fn invite_create_resolve_and_accept() {
   let joiner_cookie = session_cookie(&joiner_signup).unwrap();
   let joiner_id: ids::UserId = body_json(joiner_signup).await["user"]["id"].as_str().unwrap().parse().unwrap();
 
-  let accept = app.clone().oneshot(post(&format!("/v1/invitations/{invitation_id}/accept"), json!({}), Some(&joiner_cookie))).await.unwrap();
+  let accept = app.clone().oneshot(post(&format!("/v1/invitations/{invitation_id}/accept"), json!({ "invitation": code }), Some(&joiner_cookie))).await.unwrap();
   assert_eq!(accept.status(), StatusCode::OK);
 
   // The joiner is now a member of the owner's account.

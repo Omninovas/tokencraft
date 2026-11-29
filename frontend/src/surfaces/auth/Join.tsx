@@ -4,7 +4,7 @@ import { Button, Input, Label } from "@/components/ui";
 import { api, ApiError, type ApiInvitation } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { rememberLastAccount } from "@/lib/org";
-import { AuthCard } from "./AuthCard";
+import { AuthCard, Divider, SsoRow } from "./AuthCard";
 
 /**
  * The join page (accounts.md §4). Entry: the emailed magic link (`/join?token=…`), the
@@ -12,9 +12,8 @@ import { AuthCard } from "./AuthCard";
  * invitation, then branches on the visitor's state:
  *
  *   1. signed out, no user for the invite email → signup form, email LOCKED to the invite's;
- *   2. signed out, a user exists for that email  → login form, then accept;
- *   3. signed in → "join {account} as {role}?" confirmation (mismatched email allowed —
- *      membership binds to the authenticated user; the server records the mismatch).
+ *   2. signed out, a user exists for that email → sign in and accept in one request;
+ *   3. signed in → confirm with the invited address or switch accounts.
  */
 export default function Join() {
   const [params] = useSearchParams();
@@ -61,7 +60,7 @@ export default function Join() {
     );
   }
 
-  if (!invite) {
+  if (!invite || !credential) {
     return (
       <AuthCard
         title="Join an organization"
@@ -102,23 +101,38 @@ export default function Join() {
   }
 
   const orgName = invite.account_name ?? "the organization";
-  if (user) return <ConfirmJoin invite={invite} orgName={orgName} sessionEmail={user.email} />;
-  if (invite.invitee_user_exists) return <LoginAndJoin invite={invite} orgName={orgName} />;
-  return <SignupAndJoin invite={invite} orgName={orgName} credential={credential!} />;
+  const join = { invite, orgName, credential };
+  if (user) return <ConfirmJoin {...join} sessionEmail={user.email} />;
+  if (invite.invitee_user_exists) return <LoginAndJoin {...join} />;
+  return <SignupAndJoin {...join} />;
 }
 
+type JoinProps = { invite: ApiInvitation; orgName: string; credential: string };
+
 /** State 3: signed in — confirm and accept. */
-function ConfirmJoin({ invite, orgName, sessionEmail }: { invite: ApiInvitation; orgName: string; sessionEmail: string }) {
+function ConfirmJoin({ invite, orgName, credential, sessionEmail }: JoinProps & { sessionEmail: string }) {
   const navigate = useNavigate();
+  const { logout } = useAuth();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const mismatch = sessionEmail.toLowerCase() !== invite.email.toLowerCase();
+  const mismatch = sessionEmail !== invite.email;
+
+  const switchAccount = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await logout();
+    } catch (error) {
+      setErr(error instanceof ApiError ? error.message : "Couldn't sign out. Try again.");
+      setBusy(false);
+    }
+  };
 
   const accept = async () => {
     setBusy(true);
     setErr(null);
     try {
-      await api.acceptInvitation(invite.invitation_id);
+      await api.acceptInvitation(invite.invitation_id, credential);
       rememberLastAccount(invite.account_id); // scope the dashboard to the org just joined
       navigate("/dashboard/organization", { replace: true });
     } catch (e) {
@@ -131,34 +145,31 @@ function ConfirmJoin({ invite, orgName, sessionEmail }: { invite: ApiInvitation;
     <AuthCard
       title={`Join ${orgName}?`}
       subtitle={`You've been invited as ${invite.role}.`}
-      footer={
-        <>
-          Wrong account?{" "}
-          <Link to="/login" className="font-medium text-brand hover:underline">
-            Switch user
-          </Link>
-        </>
-      }
+      footer={null}
     >
       {mismatch && (
         <p className="rounded-lg bg-amber-500/10 px-3 py-2 text-sm text-amber-600">
-          This invitation was sent to <strong>{invite.email}</strong>, but you're signed in as{" "}
-          <strong>{sessionEmail}</strong>. Joining will add <strong>{sessionEmail}</strong> to {orgName}.
+          Sign in as <strong>{invite.email}</strong> to join. Your current account is <strong>{sessionEmail}</strong>.
         </p>
       )}
       {err && <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-500">{err}</p>}
-      <Button className="w-full" onClick={() => void accept()} disabled={busy}>
-        {busy ? "Joining…" : `Join as ${invite.role}`}
-      </Button>
+      {mismatch ? (
+        <Button className="w-full" onClick={() => void switchAccount()} disabled={busy}>
+          {busy ? "Signing out…" : "Switch account"}
+        </Button>
+      ) : (
+        <Button className="w-full" onClick={() => void accept()} disabled={busy}>
+          {busy ? "Joining…" : `Join as ${invite.role}`}
+        </Button>
+      )}
     </AuthCard>
   );
 }
 
-/** State 2: signed out but a user exists for the invited email — log in, then accept. */
-function LoginAndJoin({ invite, orgName }: { invite: ApiInvitation; orgName: string }) {
+/** State 2: sign in and accept the invitation after verifying the account's password. */
+function LoginAndJoin({ invite, orgName, credential }: JoinProps) {
   const navigate = useNavigate();
-  const { login } = useAuth();
-  const [email, setEmail] = useState(invite.email);
+  const { signup, refresh } = useAuth();
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -168,8 +179,7 @@ function LoginAndJoin({ invite, orgName }: { invite: ApiInvitation; orgName: str
     setBusy(true);
     setErr(null);
     try {
-      await login(email, password);
-      await api.acceptInvitation(invite.invitation_id);
+      await signup(invite.email, password, undefined, credential);
       rememberLastAccount(invite.account_id); // scope the dashboard to the org just joined
       navigate("/dashboard/organization", { replace: true });
     } catch (e2) {
@@ -191,10 +201,15 @@ function LoginAndJoin({ invite, orgName }: { invite: ApiInvitation; orgName: str
         </>
       }
     >
+      <SsoRow
+        destination={`/join?token=${encodeURIComponent(credential)}`}
+        onSignedIn={() => void refresh()}
+      />
+      <Divider />
       <form className="space-y-4" onSubmit={submit}>
         <div>
           <Label>Email</Label>
-          <Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required />
+          <Input type="email" autoComplete="username" value={invite.email} readOnly />
         </div>
         <div>
           <Label>Password</Label>
@@ -210,7 +225,7 @@ function LoginAndJoin({ invite, orgName }: { invite: ApiInvitation; orgName: str
 }
 
 /** State 1: signed out, no user for the invited email — locked-email signup that also joins. */
-function SignupAndJoin({ invite, orgName, credential }: { invite: ApiInvitation; orgName: string; credential: string }) {
+function SignupAndJoin({ invite, orgName, credential }: JoinProps) {
   const navigate = useNavigate();
   const { signup } = useAuth();
   const [name, setName] = useState("");

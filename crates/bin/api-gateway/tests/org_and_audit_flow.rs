@@ -13,11 +13,15 @@ use tower::ServiceExt; // oneshot
 
 /// Sign up over HTTP → (cookie, user_id).
 async fn signup(app: &Router) -> (String, String) {
+  signup_with_email(app, &unique_email()).await
+}
+
+async fn signup_with_email(app: &Router, email: &str) -> (String, String) {
   let resp = app
     .clone()
     .oneshot(post(
       "/v1/auth/signup",
-      json!({ "email": unique_email(), "password": "hunter2hunter2" }),
+      json!({ "email": email, "password": "hunter2hunter2" }),
       None,
     ))
     .await
@@ -40,23 +44,25 @@ async fn org_with_two(app: &Router, invitee_role: enums::MemberRole) -> (String,
   let (owner_cookie, owner_id) = signup(app).await;
   let (_, accounts) = get_json(app, "/v1/accounts", &owner_cookie).await;
   let account_id = accounts["accounts"][0]["account_id"].as_str().unwrap().to_string();
+  let invitee_email = unique_email();
 
   let resp = app
     .clone()
     .oneshot(post(
       &format!("/v1/accounts/{account_id}/invitations"),
-      json!({ "email": unique_email(), "role": invitee_role }),
+      json!({ "email": invitee_email, "role": invitee_role }),
       Some(&owner_cookie),
     ))
     .await
     .unwrap();
   assert_eq!(resp.status(), StatusCode::OK);
-  let invitation_id = body_json(resp).await["invitation_id"].as_str().unwrap().to_string();
+  let invite = body_json(resp).await;
+  let invitation_id = invite["invitation_id"].as_str().unwrap();
 
-  let (member_cookie, member_id) = signup(app).await;
+  let (member_cookie, member_id) = signup_with_email(app, &invitee_email).await;
   let resp = app
     .clone()
-    .oneshot(post(&format!("/v1/invitations/{invitation_id}/accept"), json!({}), Some(&member_cookie)))
+    .oneshot(post(&format!("/v1/invitations/{invitation_id}/accept"), json!({ "invitation": invite["code"] }), Some(&member_cookie)))
     .await
     .unwrap();
   assert_eq!(resp.status(), StatusCode::OK);
@@ -137,22 +143,25 @@ async fn admins_can_remove_members_but_not_admins() {
   let (owner_cookie, _owner_id, admin_cookie, admin_id, account_id) = org_with_two(&app, enums::MemberRole::Admin).await;
 
   // Bring in a plain member too.
+  let invitee_email = unique_email();
   let resp = app
     .clone()
     .oneshot(post(
       &format!("/v1/accounts/{account_id}/invitations"),
-      json!({ "email": unique_email(), "role": "member" }),
+      json!({ "email": invitee_email, "role": "member" }),
       Some(&owner_cookie),
     ))
     .await
     .unwrap();
-  let invitation_id = body_json(resp).await["invitation_id"].as_str().unwrap().to_string();
-  let (member_cookie, member_id) = signup(&app).await;
-  app
+  let invite = body_json(resp).await;
+  let invitation_id = invite["invitation_id"].as_str().unwrap();
+  let (member_cookie, member_id) = signup_with_email(&app, &invitee_email).await;
+  let accepted = app
     .clone()
-    .oneshot(post(&format!("/v1/invitations/{invitation_id}/accept"), json!({}), Some(&member_cookie)))
+    .oneshot(post(&format!("/v1/invitations/{invitation_id}/accept"), json!({ "invitation": invite["code"] }), Some(&member_cookie)))
     .await
     .unwrap();
+  assert_eq!(accepted.status(), StatusCode::OK);
 
   // Admin can remove the member…
   let resp = app

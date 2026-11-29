@@ -12,6 +12,8 @@ The [hosted release check](deployment.md#run-behind-an-https-ingress) compares a
 
 Organization-scoped sessions, account and project API keys, workflow app keys, delegated MCP credentials, and invitations require an active organization. Suspended, closed, and soft-deleted organizations deny new access. Workers can finish requests and workflow runs admitted before the change. User identity routes remain available for signing in and managing sessions.
 
+Accept an invitation with a session for the addressed email. Send the short code or magic-link token as `{"invitation":"…"}` to `POST /v1/invitations/{id}/accept`. A session whose email is already verified can post without a body. The same address check applies when redeeming an invitation during signup. Issue an invitation to the new address if the recipient uses a different email for TokenCraft.
+
 ## Manage project webhooks
 
 Rotate using `POST /v1/projects/{project}/webhooks/{subscription}/rotations?account_id=…` with an administrator session, a fresh random `Idempotency-Key` of 32 to 128 allowed characters, and JSON `{"expected_signing_version":1}` using the current version. If the response is lost, the same administrator can repeat that exact request to recover the new signing key during the original 24-hour overlap. Normal subscription reads return metadata. Save the returned key in the receiver's secret store. The console keeps the rotation intent in the current browser tab while recovery is available.

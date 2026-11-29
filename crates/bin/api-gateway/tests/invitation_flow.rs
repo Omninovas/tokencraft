@@ -4,10 +4,10 @@
 
 mod common;
 
-use common::{app_and_pool, body_json, delete, get, post, session_cookie, unique_email};
+use common::{app_and_pool, body_json, delete, get, post, post_empty, session_cookie, unique_email};
 
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt; // oneshot
@@ -75,6 +75,57 @@ async fn resolve_reports_join_page_context() {
   let resolved = app.clone().oneshot(get(&format!("/v1/invitations/{token}"), None)).await.unwrap();
   assert_eq!(resolved.status(), StatusCode::OK);
   assert_eq!(body_json(resolved).await["invitation_id"], inv["invitation_id"]);
+}
+
+#[tokio::test]
+async fn signed_in_acceptance_requires_the_address_and_recipient_proof() {
+  let email = unique_email();
+  let (local, domain) = email.split_once('@').unwrap();
+  let alias = format!("{local}+team@{domain}");
+  let (app, pool, account, invite) = owner_with_invite(&email, enums::MemberRole::Admin).await;
+  let (_, _, other_account, other_invite) = owner_with_invite(&email, enums::MemberRole::Member).await;
+  let accept = format!("/v1/invitations/{}/accept", invite["invitation_id"].as_str().unwrap());
+  let other_accept = format!("/v1/invitations/{}/accept", other_invite["invitation_id"].as_str().unwrap());
+
+  let sign_up = |email: &str| app.clone().oneshot(post(
+    "/v1/auth/signup", json!({ "email": email, "password": "joinerpass1" }), None,
+  ));
+  let recipient = sign_up(&email).await.unwrap();
+  assert_eq!(recipient.status(), StatusCode::CREATED);
+  let recipient_cookie = session_cookie(&recipient).unwrap();
+  let recipient_id: ids::UserId = body_json(recipient).await["user"]["id"].as_str().unwrap().parse().unwrap();
+  let other_user = sign_up(&alias).await.unwrap();
+  assert_eq!(other_user.status(), StatusCode::CREATED);
+  let other_cookie = session_cookie(&other_user).unwrap();
+
+  let id_only = app.clone().oneshot(post_empty(&accept, Some(&recipient_cookie))).await.unwrap();
+  assert_eq!(id_only.status(), StatusCode::NOT_FOUND);
+  let null_body = app.clone().oneshot(post(&accept, Value::Null, Some(&recipient_cookie))).await.unwrap();
+  assert_eq!(null_body.status(), StatusCode::NOT_FOUND);
+  let wrong_recipient = app.clone().oneshot(post(
+    &accept, json!({ "invitation": invite["code"] }), Some(&other_cookie),
+  )).await.unwrap();
+  assert_eq!(wrong_recipient.status(), StatusCode::FORBIDDEN);
+  let wrong_invitation = app.clone().oneshot(post(
+    &accept, json!({ "invitation": other_invite["code"] }), Some(&recipient_cookie),
+  )).await.unwrap();
+  assert_eq!(wrong_invitation.status(), StatusCode::NOT_FOUND);
+  assert_eq!(db_queries::members::list_members_of_account(&pool, &account).await.unwrap().len(), 1);
+
+  let token = invite["join_url"].as_str().unwrap().strip_prefix("/join?token=").unwrap();
+  let accepted = app.clone().oneshot(post(
+    &accept, json!({ "invitation": token }), Some(&recipient_cookie),
+  )).await.unwrap();
+  assert_eq!(accepted.status(), StatusCode::OK);
+  let membership = db_queries::members::find_membership(&pool, &account, &recipient_id).await.unwrap().unwrap();
+  assert_eq!(membership.role, enums::MemberRole::Admin);
+
+  sqlx::query("UPDATE users SET email_verified_at = clock_timestamp() WHERE id = $1")
+    .bind(recipient_id.as_str()).execute(&pool).await.unwrap();
+  let verified = app.clone().oneshot(post_empty(&other_accept, Some(&recipient_cookie))).await.unwrap();
+  assert_eq!(verified.status(), StatusCode::OK);
+  let membership = db_queries::members::find_membership(&pool, &other_account, &recipient_id).await.unwrap().unwrap();
+  assert_eq!(membership.role, enums::MemberRole::Member);
 }
 
 #[tokio::test]
