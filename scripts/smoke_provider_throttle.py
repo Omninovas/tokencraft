@@ -57,6 +57,22 @@ def hold_provider_run(psql, directory, env, request):
             holder.wait(timeout=5)
 
 
+@contextmanager
+def hold_routing_policies(psql, directory, env):
+    # The claim does not read routing policies. The worker does, before authorizing a supplier call.
+    with subprocess.Popen(psql, cwd=directory, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as holder:
+        try:
+            holder.stdin.write("BEGIN;\nLOCK TABLE gateway_routing_policies IN ACCESS EXCLUSIVE MODE;\n"
+                               "SELECT 'held';\n")
+            holder.stdin.flush()
+            assert holder.stdout.readline().strip() == "held"
+            yield
+        finally:
+            holder.stdin.close()
+            assert holder.wait(timeout=5) == 0
+
+
 def verify(gateway, directory, settings, session, account, project):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     db = urlsplit(settings["DATABASE_URL"])
@@ -85,6 +101,8 @@ def verify(gateway, directory, settings, session, account, project):
     offer["pricing"]["usd_nanos_per_image"] = price
     config["offers"].append({**offer, "id": "callback_image", "model": "callback_image",
                              "upstream_model": "callback-image"})
+    config["offers"].append({**offer, "id": "boundary_image", "model": "boundary_image",
+                             "upstream_model": "boundary-image"})
     catalog.write_text(json.dumps(config))
     settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(catalog), TOKENCRAFT_CONNECTORS=str(bindings),
                     TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=connector.token)
@@ -176,6 +194,65 @@ def verify(gateway, directory, settings, session, account, project):
             "SELECT count(*) FROM gateway_queue_cooldowns WHERE upstream_model = 'callback-image'"
         ) == "0", "A conflicting throttle response paused a model after its callback was recorded"
         print("PASS callback recovery completed with one submission and no spurious cooldown")
+
+        control_path = f"/v1/operations/dispatch?account_id={account}"
+        dispatch_revision = 0
+
+        def set_paused(paused):
+            nonlocal dispatch_revision
+            row, _ = call(port, control_path, 200, method="PUT", headers=session, body={
+                "expected_revision": dispatch_revision, "pause_all": False,
+                "paused_providers": ["self_hosted"] if paused else [],
+            })
+            dispatch_revision = row["revision"]
+
+        for gate in ("pause", "cooldown"):
+            set_paused(True)
+            pending = submit("boundary_image", key="dispatch-boundary-" + gate, prompt="Healthy follow-on")
+            request = pending["id"]
+            with hold_routing_policies(psql, directory, pg_env):
+                set_paused(False)
+                eventually(lambda: query(
+                    "SELECT dispatched_at IS NOT NULL AND connector_submit_started_at IS NULL "
+                    "AND billable_dispatch_at IS NULL FROM gateway_requests WHERE id = :'request'",
+                    request=request,
+                ) == "t", "a claim waiting before supplier authorization", timeout=5)
+                if gate == "pause":
+                    set_paused(True)
+                else:
+                    query(
+                        "INSERT INTO gateway_queue_cooldowns "
+                        "(account_id, project_id, binding_digest, upstream_model, available_after) "
+                        "SELECT r.account_id, r.project_id, p.binding_digest, p.upstream_model, "
+                        "clock_timestamp() + interval '1 minute' FROM gateway_requests r "
+                        "JOIN gateway_provider_runs p ON p.request_id = r.id WHERE r.id = :'request' "
+                        "ON CONFLICT (account_id, project_id, binding_digest, upstream_model) DO UPDATE "
+                        "SET available_after = excluded.available_after",
+                        request=request,
+                    )
+            wait_for_status(port, pending, auth, "queued", 8)
+            assert query(
+                "SELECT r.connector_submit_started_at IS NULL AND r.billable_dispatch_at IS NULL "
+                "AND p.lease_until IS NULL AND p.request_payload IS NOT NULL FROM gateway_requests r "
+                "JOIN gateway_provider_runs p ON p.request_id = r.id WHERE r.id = :'request'",
+                request=request,
+            ) == "t"
+            with connector.lock:
+                assert connector.jobs[request] == 0
+            if gate == "pause":
+                set_paused(False)
+            else:
+                query(
+                    "DELETE FROM gateway_queue_cooldowns c USING gateway_requests r, gateway_provider_runs p "
+                    "WHERE r.id = :'request' AND p.request_id = r.id "
+                    "AND (c.account_id, c.project_id, c.binding_digest, c.upstream_model) "
+                    "= (r.account_id, r.project_id, p.binding_digest, p.upstream_model)",
+                    request=request,
+                )
+            wait_for_status(port, pending, auth, "succeeded", 8)
+            with connector.lock:
+                assert connector.jobs[request] == 1
+            print(f"PASS a {gate} committed after claim requeued the job before sending it")
 
 
 def main():

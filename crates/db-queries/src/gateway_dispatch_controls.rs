@@ -1,5 +1,5 @@
 use ids::AccountId;
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
 #[derive(Default)]
 pub struct DispatchControl {
@@ -29,6 +29,7 @@ pub async fn save(
     pause_all: bool,
     paused_providers: &[String],
 ) -> sqlx::Result<Option<DispatchControl>> {
+    lock_boundary(tx, account, false).await?;
     crate::gateway_requests::lock_submission_lanes(tx).await?;
     sqlx::query_as!(
         DispatchControl,
@@ -49,4 +50,21 @@ pub async fn save(
     )
     .fetch_optional(&mut **tx)
     .await
+}
+
+pub(crate) async fn lock_boundary(
+    conn: &mut PgConnection,
+    account: &AccountId,
+    shared: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT CASE WHEN $2 THEN pg_advisory_xact_lock_shared(key)
+            ELSE pg_advisory_xact_lock(key) END
+         FROM (SELECT hashtextextended('gateway_dispatch_boundary:' || $1::text, 0) AS key) scope",
+    )
+    .bind(account.as_str())
+    .bind(shared)
+    .execute(conn)
+    .await?;
+    Ok(())
 }

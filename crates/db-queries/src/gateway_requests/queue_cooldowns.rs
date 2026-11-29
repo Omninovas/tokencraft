@@ -30,13 +30,7 @@ pub(super) async fn lock_for_record(
     conn: &mut PgConnection,
     run: &ClaimedProviderRun,
 ) -> sqlx::Result<bool> {
-    sqlx::query!(
-        "SELECT pg_advisory_xact_lock(hashtextextended('gateway_queue_cooldown:' ||
-             jsonb_build_array($1::text, $2::text, $3::text, $4::text)::text, 0))",
-        run.account_id.as_str(), run.project_id.as_str(), run.binding_digest, run.upstream_model,
-    )
-    .execute(&mut *conn)
-    .await?;
+    lock_scope(conn, run, false).await?;
     sqlx::query_scalar!(
         r#"SELECT EXISTS (
              SELECT 1 FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
@@ -50,6 +44,27 @@ pub(super) async fn lock_for_record(
     )
     .fetch_one(conn)
     .await
+}
+
+pub(super) async fn lock_scope(
+    conn: &mut PgConnection,
+    run: &ClaimedProviderRun,
+    shared: bool,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "SELECT CASE WHEN $5 THEN pg_advisory_xact_lock_shared(key)
+            ELSE pg_advisory_xact_lock(key) END
+         FROM (SELECT hashtextextended('gateway_queue_cooldown:' ||
+             jsonb_build_array($1::text, $2::text, $3::text, $4::text)::text, 0) AS key) scope",
+    )
+    .bind(run.account_id.as_str())
+    .bind(run.project_id.as_str())
+    .bind(&run.binding_digest)
+    .bind(&run.upstream_model)
+    .bind(shared)
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// The original lease and scope have been locked and their outcome saved.

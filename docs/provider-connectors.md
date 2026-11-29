@@ -347,6 +347,8 @@ Echo the request ID and return one outcome.
 
 When a connector reports `unavailable`, the gateway commits the model's cooldown for that project and binding together with the retry or terminal failure. Workers defer new claims in the same scope while PostgreSQL saves that outcome. Other projects and models can continue. The delay starts when the database can save the outcome. The retry keeps the admitted offer and estimated price. If a completion notification was already recorded, the gateway verifies the original receipt before proceeding. Run the updated workers throughout the cell to coordinate concurrent writes and claims.
 
+Before authorizing a supplier submission, workers recheck organization dispatch controls and connector cooldowns. A job claimed before a pause or cooldown returns to the queue with its original receipt and payload. A submission already authorized can finish, and accepted jobs continue polling and recovering their results.
+
 The fal and Kinovi plugins close unused supplier response bodies promptly when an upstream response fails. For a supplier `429`, they persist the delay from a valid `Retry-After` in seconds or as an HTTP date. A missing or invalid hint uses a two-second delay. A matching replay after that delay can make the one permitted supplier retry. A delay beyond 60 seconds produces a bounded route cooldown without retrying the submission. A second throttle also propagates its cooldown. A retry without a conclusive outcome remains in reconciliation. A fresh quote during a recorded cooldown can select another eligible offer.
 
 ### Observe and fetch

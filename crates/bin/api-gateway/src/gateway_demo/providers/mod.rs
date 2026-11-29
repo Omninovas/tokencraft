@@ -329,7 +329,7 @@ async fn dispatch(
     if run.adapter == "connector_queue" {
         return submit_connector(pool, runtime, run).await;
     }
-    if !gateway_requests::begin_provider_submission(pool, &run.request_id, run.lease).await? {
+    if !gateway_requests::begin_provider_submission(pool, &run).await? {
         return Ok(());
     }
     execute(pool, runtime, run).await
@@ -503,7 +503,7 @@ async fn submit_connector(
                 {
                     Submission::Rejected("provider_credential_unavailable")
                 } else {
-                    if !gateway_requests::begin_provider_submission(pool, id, run.lease).await? {
+                    if !gateway_requests::begin_provider_submission(pool, &run).await? {
                         return Ok(());
                     }
                     connector.submit(&run, input, &runtime.completion_tokens, key.as_ref()).await
