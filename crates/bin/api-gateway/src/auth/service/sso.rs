@@ -4,13 +4,14 @@ use chrono::Utc;
 
 use db_queries::{
   accounts, members,
-  sso, user_audit_logs, users, User,
+  sso, user_audit_logs, users,
 };
 use enums::{AuditEvent, SessionCreationType};
 
 use crate::auth::email::{canonicalize, canonicalize_clean};
 use crate::auth::token::JwtKeys;
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::AuthContext;
 
 
 #[allow(unused_imports)]
@@ -97,14 +98,16 @@ pub async fn oauth_login(pool: &db::PgPool, jwt: &JwtKeys, args: SsoLoginArgs<'_
 /// Link a VERIFIED SSO identity to the CURRENT user (accounts.md §5 flow 1/3). Connections
 /// are never moved implicitly: (provider, sub) already linked to a different user is a hard
 /// 409. Idempotent for the same user. Audited (`sso_connected`, org-visible).
-pub async fn link_sso(pool: &db::PgPool, user: &User, args: SsoLoginArgs<'_>, ip: Option<&str>) -> ApiResult<()> {
-  if let Some(existing) = sso::find_sso_by_provider_sub(pool, args.provider, args.provider_user_id).await? {
+pub async fn link_sso(pool: &db::PgPool, auth: &AuthContext, args: SsoLoginArgs<'_>, ip: Option<&str>) -> ApiResult<()> {
+  let user = &auth.user;
+  let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
+  if let Some(existing) = sso::find_sso_by_provider_sub(&mut *tx, args.provider, args.provider_user_id).await? {
     if existing.user_id == user.id {
       return Ok(()); // already linked here — nothing to do
     }
     return Err(ApiError::Conflict("this account is already connected to a different user".into()));
   }
-  let mut tx = pool.begin().await?;
   let conn = sso::create_sso_connection(
     &mut *tx,
     sso::NewSsoConnection {
@@ -138,23 +141,25 @@ pub async fn link_sso(pool: &db::PgPool, user: &User, args: SsoLoginArgs<'_>, ip
 /// Neither = removal would risk a lockout, so it's refused). 404 for unknown/foreign ids.
 pub async fn unlink_sso(
   pool: &db::PgPool,
-  user: &User,
+  auth: &AuthContext,
   sso_id: &ids::SsoConnectionId,
   ip: Option<&str>,
 ) -> ApiResult<()> {
-  let connections = sso::list_sso_for_user(pool, &user.id).await?;
+  let user = &auth.user;
+  let mut tx = pool.begin().await?;
+  let identity = auth.lock_live_identity(&mut tx).await?;
+  let connections = sso::list_sso_for_user(&mut *tx, &user.id).await?;
   let conn = connections
     .iter()
     .find(|c| &c.id == sso_id)
     .ok_or_else(|| ApiError::NotFound("connection not found".into()))?;
 
-  if user.password_hash.is_none() && user.email_verified_at.is_none() {
+  if identity.password_hash.is_none() && identity.email_verified_at.is_none() {
     return Err(ApiError::Forbidden(
       "set a password or verify your email first — removing this connection could lock you out".into(),
     ));
   }
 
-  let mut tx = pool.begin().await?;
   let deleted = sso::delete_sso_connection(&mut *tx, &user.id, sso_id).await?;
   if deleted == 0 {
     return Err(ApiError::NotFound("connection not found".into()));

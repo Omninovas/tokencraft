@@ -8,6 +8,7 @@ pub struct LockedUserIdentity {
   pub email_original: String,
   pub email_verified_at: Option<DateTime<Utc>>,
   pub password_hash: Option<String>,
+  pub session_version: i32,
   pub password_reset_generation: i64,
 }
 
@@ -19,7 +20,8 @@ pub async fn lock_user_identity(
 ) -> sqlx::Result<Option<LockedUserIdentity>> {
   sqlx::query_as!(
     LockedUserIdentity,
-    r#"SELECT email, email_clean, email_original, email_verified_at, password_hash, password_reset_generation
+    r#"SELECT email, email_clean, email_original, email_verified_at, password_hash,
+              session_version, password_reset_generation
        FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE"#,
     id.as_str(),
   )

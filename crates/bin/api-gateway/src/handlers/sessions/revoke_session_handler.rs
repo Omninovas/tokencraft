@@ -29,6 +29,6 @@ pub async fn revoke_session_handler(
 ) -> ApiResult<Json<OkResponse>> {
   let session_id: ids::SessionId = id.parse().map_err(|_| ApiError::BadRequest("invalid session id".into()))?;
   let meta = req_meta(&headers);
-  service::revoke_session(&state.pool, &auth.user, &session_id, meta.ip.as_deref()).await?;
+  service::revoke_session(&state.pool, &auth, &session_id, meta.ip.as_deref()).await?;
   Ok(Json(OkResponse::ok()))
 }

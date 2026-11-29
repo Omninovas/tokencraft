@@ -65,7 +65,7 @@ pub async fn link_sso_handler(
   let meta = req_meta(&headers);
   service::link_sso(
     &state.pool,
-    &auth.user,
+    &auth,
     service::SsoLoginArgs {
       provider: verified.provider,
       provider_user_id: &verified.sub,

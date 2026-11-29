@@ -22,6 +22,8 @@ Email verification links apply to the address active when the link was requested
 
 Password-reset links stop working when the email or password changes, including after another reset succeeds. A successful reset ends every existing session when `logout_other_sessions` is true. Links issued before the identity-binding upgrade require a fresh request.
 
+Email and password changes, login-method changes, and device revocations recheck the acting session inside the write transaction. If the session ends while the change is waiting to write, the request returns `401` without applying the change.
+
 Verification and recovery each allow five link issuances per user per rolling hour, with a 60-second cooldown for the same verification address or recovery identity. An authenticated verification request at the limit returns `429` with `Retry-After`. Password-reset requests give the same `200` response whether a link was issued, delivery was suppressed, or the address is unknown. Suppressed requests leave previously issued links usable until their normal expiry or revocation.
 
 ## Manage project webhooks

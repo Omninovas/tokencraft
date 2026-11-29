@@ -8,12 +8,14 @@ use ids::{SessionId, UserId};
 mod create_session;
 mod find_session_by_id;
 mod list_live_sessions_for_user;
+mod lock_live_session;
 mod revoke_other_sessions;
 mod revoke_session;
 
 pub use create_session::{create_session, NewSession};
 pub use find_session_by_id::find_session_by_id;
 pub use list_live_sessions_for_user::list_live_sessions_for_user;
+pub use lock_live_session::lock_live_session;
 pub use revoke_other_sessions::{revoke_all_sessions, revoke_other_sessions};
 pub use revoke_session::revoke_session;
 

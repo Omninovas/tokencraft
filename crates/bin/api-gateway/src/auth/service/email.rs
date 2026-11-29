@@ -2,13 +2,14 @@
 
 
 use db_queries::{
-  email_changes, email_verifications, user_avatars, users, User,
+  email_changes, email_verifications, user_avatars, users,
 };
 use enums::AuditEvent;
 
 use crate::auth::email::{canonicalize, canonicalize_clean};
 use crate::auth::password::verify_password;
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::AuthContext;
 
 
 #[allow(unused_imports)]
@@ -20,11 +21,12 @@ use super::*;
 /// new canonical email.
 pub async fn change_email(
   pool: &db::PgPool,
-  user: &User,
+  auth: &AuthContext,
   new_email: &str,
   current_password: &str,
   ip: Option<&str>,
 ) -> ApiResult<String> {
+  let user = &auth.user;
   if !new_email.contains('@') {
     return Err(ApiError::BadRequest("that doesn't look like an email address".into()));
   }
@@ -47,9 +49,7 @@ pub async fn change_email(
   let gravatar_hash = sha256_hex(&new_canon);
 
   let mut tx = pool.begin().await?;
-  let identity = users::lock_user_identity(&mut tx, &user.id)
-    .await?
-    .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
+  let identity = auth.lock_live_identity(&mut tx).await?;
   if identity.password_hash.as_deref() != Some(current_hash) {
     return Err(ApiError::Unauthorized("the current password has changed. Try again.".into()));
   }

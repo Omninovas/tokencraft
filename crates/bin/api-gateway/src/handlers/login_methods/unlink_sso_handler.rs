@@ -35,6 +35,6 @@ pub async fn unlink_sso_handler(
 ) -> ApiResult<Json<OkResponse>> {
   let sso_id: SsoConnectionId = sso_id.parse().map_err(|_| ApiError::BadRequest("invalid connection id".into()))?;
   let meta = req_meta(&headers);
-  service::unlink_sso(&state.pool, &auth.user, &sso_id, meta.ip.as_deref()).await?;
+  service::unlink_sso(&state.pool, &auth, &sso_id, meta.ip.as_deref()).await?;
   Ok(Json(OkResponse::ok()))
 }

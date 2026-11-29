@@ -1,15 +1,13 @@
 //! Password change (with session remint) — auth.md §3.
 
 
-use db_queries::{
-  sessions, users, User,
-};
+use db_queries::{sessions, users};
 use enums::AuditEvent;
-use ids::SessionId;
 
 use crate::auth::password::{hash_password, verify_password};
 use crate::auth::token::JwtKeys;
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::AuthContext;
 
 
 #[allow(unused_imports)]
@@ -36,17 +34,18 @@ pub struct ChangePasswordArgs<'a> {
   pub new_password: &'a str,
   /// Also revoke every OTHER session (bumps the session-version clock; this cookie re-mints).
   pub logout_others: bool,
-  pub current_session_id: &'a SessionId,
   pub ip: Option<&'a str>,
 }
 
 pub async fn change_password(
   pool: &db::PgPool,
   jwt: &JwtKeys,
-  user: &User,
+  auth: &AuthContext,
   args: ChangePasswordArgs<'_>,
 ) -> ApiResult<SessionReminted> {
-  let ChangePasswordArgs { current_password, new_password, logout_others, current_session_id, ip } = args;
+  let ChangePasswordArgs { current_password, new_password, logout_others, ip } = args;
+  let user = &auth.user;
+  let current_session_id = &auth.session.id;
   if new_password.len() < MIN_PASSWORD_LEN {
     return Err(ApiError::BadRequest(format!("password must be at least {MIN_PASSWORD_LEN} characters")));
   }
@@ -67,9 +66,7 @@ pub async fn change_password(
 
   let new_hash = hash_password(new_password).await?;
   let mut tx = pool.begin().await?;
-  let identity = users::lock_user_identity(&mut tx, &user.id)
-    .await?
-    .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
+  let identity = auth.lock_live_identity(&mut tx).await?;
   if identity.password_hash != user.password_hash {
     return Err(ApiError::Unauthorized("the current password has changed. Try again.".into()));
   }

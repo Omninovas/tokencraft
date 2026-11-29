@@ -2,13 +2,14 @@
 
 
 use db_queries::{
-  sessions, users, Session, User,
+  sessions, users, Session,
 };
 use enums::AuditEvent;
 use ids::{SessionId, UserId};
 
 use crate::auth::token::JwtKeys;
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::AuthContext;
 
 
 #[allow(unused_imports)]
@@ -23,16 +24,18 @@ pub async fn list_sessions(pool: &db::PgPool, user_id: &UserId) -> ApiResult<Vec
 /// (user-private) `session_revoked` audit event.
 pub async fn revoke_session(
   pool: &db::PgPool,
-  user: &User,
+  auth: &AuthContext,
   target_session_id: &SessionId,
   ip: Option<&str>,
 ) -> ApiResult<()> {
-  let session = sessions::find_session_by_id(pool, target_session_id)
+  let user = &auth.user;
+  let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
+  let session = sessions::find_session_by_id(&mut *tx, target_session_id)
     .await?
     .filter(|s| s.user_id == user.id)
     .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
 
-  let mut tx = pool.begin().await?;
   sessions::revoke_session(&mut *tx, &session.id).await?;
   write_user_event(&mut *tx, &user.id, AuditEvent::SessionRevoked, None, ip).await?;
   tx.commit().await?;
@@ -44,11 +47,13 @@ pub async fn revoke_session(
 pub async fn revoke_other_sessions(
   pool: &db::PgPool,
   jwt: &JwtKeys,
-  user: &User,
-  current_session_id: &SessionId,
+  auth: &AuthContext,
   ip: Option<&str>,
 ) -> ApiResult<String> {
+  let user = &auth.user;
+  let current_session_id = &auth.session.id;
   let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
   let new_sv = users::bump_session_version(&mut *tx, &user.id).await?;
   sessions::revoke_other_sessions(&mut *tx, &user.id, current_session_id).await?;
   let data = serde_json::json!({ "scope": "others" });

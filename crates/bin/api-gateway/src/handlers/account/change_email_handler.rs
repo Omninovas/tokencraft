@@ -50,6 +50,6 @@ pub async fn change_email_handler(
 ) -> ApiResult<Json<ChangeEmailResponse>> {
   let meta = req_meta(&headers);
   let email =
-    service::change_email(&state.pool, &auth.user, &body.new_email, &body.current_password, meta.ip.as_deref()).await?;
+    service::change_email(&state.pool, &auth, &body.new_email, &body.current_password, meta.ip.as_deref()).await?;
   Ok(Json(ChangeEmailResponse { ok: true, email, email_verified: false }))
 }

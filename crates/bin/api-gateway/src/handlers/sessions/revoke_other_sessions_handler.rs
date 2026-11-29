@@ -42,6 +42,6 @@ pub async fn revoke_other_sessions_handler(
   }
   let meta = req_meta(&headers);
   let token =
-    service::revoke_other_sessions(&state.pool, &state.jwt, &auth.user, &auth.session.id, meta.ip.as_deref()).await?;
+    service::revoke_other_sessions(&state.pool, &state.jwt, &auth, meta.ip.as_deref()).await?;
   Ok(with_reminted_cookie(&state, &token, OkResponse::ok()))
 }

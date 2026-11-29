@@ -5,7 +5,10 @@
 
 mod common;
 
-use common::{app_and_pool, body_json, get, post, put, session_cookie, test_state, unique_email, JWT_SECRET};
+use common::{
+  app_and_pool, body_json, delete, get, post, put, session_cookie, test_state, unique_email,
+  wait_for_identity_lock, JWT_SECRET,
+};
 
 use std::sync::Arc;
 
@@ -13,10 +16,132 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
+use tokio::time::{timeout, Duration};
 use tower::ServiceExt; // oneshot
 
 use api_gateway::auth::token::JwtKeys;
 use api_gateway::AppState;
+
+#[tokio::test]
+async fn account_changes_recheck_the_acting_session_inside_the_transaction() {
+  const PASSWORD: &str = "identity-fixture-password";
+  let (app, pool) = app_with_google().await;
+  let email = unique_email();
+  let signup = app.clone().oneshot(post(
+    "/v1/auth/signup", json!({ "email": email, "password": PASSWORD }), None,
+  )).await.unwrap();
+  assert_eq!(signup.status(), StatusCode::CREATED);
+  let keeper = session_cookie(&signup).unwrap();
+  let user_id: ids::UserId = body_json(signup).await["user"]["id"].as_str().unwrap().parse().unwrap();
+  let original = db_queries::users::find_user_by_id(&pool, &user_id).await.unwrap().unwrap();
+  let keeper_id = session_id(&app, &keeper).await;
+
+  let linked_sub = id_core::mint("g");
+  let link = app.clone().oneshot(post("/v1/auth/login_methods/google", json!({
+    "credential": google_credential(&linked_sub, &email, "Fixture", true),
+  }), Some(&keeper))).await.unwrap();
+  assert_eq!(link.status(), StatusCode::OK);
+  let connected = db_queries::sso::list_sso_for_user(&pool, &user_id).await.unwrap().remove(0);
+  let new_sub = id_core::mint("g");
+  let login = || app.clone().oneshot(post(
+    "/v1/auth/login", json!({ "email": email, "password": PASSWORD }), None,
+  ));
+
+  for operation in ["email", "password", "link", "unlink", "device", "other devices"] {
+    let acting = session_cookie(&login().await.unwrap()).unwrap();
+    let acting_id = session_id(&app, &acting).await;
+    let cookie = Some(acting.as_str());
+    let request = match operation {
+      "email" => put("/v1/auth/email", json!({
+        "new_email": unique_email(), "current_password": PASSWORD,
+      }), cookie),
+      "password" => put("/v1/auth/password", json!({
+        "current_password": PASSWORD, "new_password": "replacement-fixture-password",
+        "logout_other_sessions": true,
+      }), cookie),
+      "link" => post("/v1/auth/login_methods/google", json!({
+        "credential": google_credential(&new_sub, &email, "Fixture", true),
+      }), cookie),
+      "unlink" => delete(&format!("/v1/auth/login_methods/{}", connected.id), cookie),
+      "device" => delete(&format!("/v1/auth/sessions/{keeper_id}"), cookie),
+      "other devices" => delete("/v1/auth/sessions?others=true", cookie),
+      _ => unreachable!(),
+    };
+
+    let mut held = pool.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+    assert!(db_queries::users::lock_user_identity(&mut held, &user_id).await.unwrap().is_some());
+    let response = tokio::spawn(app.clone().oneshot(request));
+    wait_for_identity_lock(&pool, blocker).await;
+    assert!(db_queries::sessions::revoke_session(&mut *held, &acting_id).await.unwrap());
+    held.commit().await.unwrap();
+    let response = timeout(Duration::from_secs(5), response).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{operation}");
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert!(session_cookie(&response).is_none());
+  }
+
+  let user = db_queries::users::find_user_by_id(&pool, &user_id).await.unwrap().unwrap();
+  assert_eq!(user.email, original.email);
+  assert_eq!(user.session_version, original.session_version);
+  assert!(user.password_hash == original.password_hash);
+  let methods = db_queries::sso::list_sso_for_user(&pool, &user_id).await.unwrap();
+  assert_eq!(methods.len(), 1);
+  assert_eq!(methods[0].id, connected.id);
+  assert_eq!(session_id(&app, &keeper).await, keeper_id);
+
+  let other = session_cookie(&login().await.unwrap()).unwrap();
+  let signed_out = app.clone().oneshot(delete("/v1/auth/sessions?others=true", Some(&keeper))).await.unwrap();
+  assert_eq!(signed_out.status(), StatusCode::OK);
+  let reminted = session_cookie(&signed_out).unwrap();
+  assert_eq!(session_id(&app, &reminted).await, keeper_id);
+  for old in [keeper, other] {
+    let response = app.clone().oneshot(get("/v1/auth/me", Some(&old))).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+  }
+}
+
+async fn session_id(app: &Router, cookie: &str) -> ids::SessionId {
+  let response = app.clone().oneshot(get("/v1/auth/me", Some(cookie))).await.unwrap();
+  assert_eq!(response.status(), StatusCode::OK);
+  body_json(response).await["session_id"].as_str().unwrap().parse().unwrap()
+}
+
+#[tokio::test]
+async fn device_changes_recheck_session_version_and_expiry_after_waiting() {
+  let (app, pool) = app_and_pool().await;
+  for superseded in [false, true] {
+    let signup = app.clone().oneshot(post(
+      "/v1/auth/signup",
+      json!({ "email": unique_email(), "password": "device-fixture-password" }),
+      None,
+    )).await.unwrap();
+    assert_eq!(signup.status(), StatusCode::CREATED);
+    let cookie = session_cookie(&signup).unwrap();
+    let session = session_id(&app, &cookie).await;
+    let user: ids::UserId = body_json(signup).await["user"]["id"].as_str().unwrap().parse().unwrap();
+
+    let mut held = pool.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+    let original = db_queries::users::lock_user_identity(&mut held, &user).await.unwrap().unwrap();
+    let request = tokio::spawn(app.clone().oneshot(delete("/v1/auth/sessions?others=true", Some(&cookie))));
+    wait_for_identity_lock(&pool, blocker).await;
+    let expected = if superseded {
+      db_queries::users::bump_session_version(&mut *held, &user).await.unwrap()
+    } else {
+      sqlx::query("UPDATE sessions SET expires_at = clock_timestamp() WHERE id = $1")
+        .bind(session.as_str()).execute(&mut *held).await.unwrap();
+      original.session_version
+    };
+    held.commit().await.unwrap();
+
+    let response = timeout(Duration::from_secs(5), request).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    assert!(session_cookie(&response).is_none());
+    let current = db_queries::users::find_user_by_id(&pool, &user).await.unwrap().unwrap();
+    assert_eq!(current.session_version, expected);
+  }
+}
 
 #[tokio::test]
 async fn signup_sets_cookie_and_me_returns_user() {

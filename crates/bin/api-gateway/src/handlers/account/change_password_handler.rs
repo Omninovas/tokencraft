@@ -50,12 +50,11 @@ pub async fn change_password_handler(
   let reminted = service::change_password(
     &state.pool,
     &state.jwt,
-    &auth.user,
+    &auth,
     service::ChangePasswordArgs {
       current_password: body.current_password.as_deref(),
       new_password: &body.new_password,
       logout_others: body.logout_other_sessions,
-      current_session_id: &auth.session.id,
       ip: meta.ip.as_deref(),
     },
   )
