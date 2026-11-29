@@ -1251,7 +1251,27 @@
             }
           },
           "400": {
-            "description": "Already verified"
+            "description": "Already verified or the address changed"
+          },
+          "429": {
+            "description": "Verification email request limit reached",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds until another link can be requested."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1662,7 +1682,7 @@
         },
         "responses": {
           "200": {
-            "description": "Identical whether or not the account exists",
+            "description": "Generic response for all addresses, including limited requests",
             "content": {
               "application/json": {
                 "schema": {

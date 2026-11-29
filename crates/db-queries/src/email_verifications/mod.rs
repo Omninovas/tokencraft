@@ -8,11 +8,13 @@ use ids::{EmailVerificationId, UserId};
 mod create_email_verification;
 mod find_email_verification_by_token_hash;
 mod invalidate_email_verifications_for_user;
+mod list_recent_issues;
 mod mark_email_verification_validated;
 
 pub use create_email_verification::{create_email_verification, NewEmailVerification};
 pub use find_email_verification_by_token_hash::find_email_verification_by_token_hash;
 pub use invalidate_email_verifications_for_user::invalidate_email_verifications_for_user;
+pub use list_recent_issues::list_recent_issues;
 pub use mark_email_verification_validated::mark_email_verification_validated;
 
 #[derive(Debug, Clone)]

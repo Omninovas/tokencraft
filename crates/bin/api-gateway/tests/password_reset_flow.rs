@@ -25,6 +25,11 @@ async fn signup(app: &Router, email: &str) -> (String, ids::UserId) {
   (cookie, user_id)
 }
 
+async fn elapse_reset_cooldown(pool: &db::PgPool, user: &ids::UserId) {
+  sqlx::query("UPDATE password_resets SET created_at = created_at - interval '61 seconds' WHERE user_id = $1")
+    .bind(user.as_str()).execute(pool).await.unwrap();
+}
+
 fn confirm(token: &str, password: &str, logout: bool) -> Request<Body> {
   post("/v1/auth/password-reset/confirm", json!({
     "token": token, "new_password": password, "logout_other_sessions": logout,
@@ -55,6 +60,7 @@ async fn reset_links_are_bound_to_current_identity_and_preserve_optional_session
   let rejected = app.clone().oneshot(confirm(&legacy, NEXT_PASSWORD, false)).await.unwrap();
   assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
 
+  elapse_reset_cooldown(&pool, &user_id).await;
   let before_email_change = begin_password_reset(&pool, &email).await.unwrap().unwrap();
   for address in [unique_email(), email.clone()] {
     let changed = app.clone().oneshot(put("/v1/auth/email", json!({
@@ -97,6 +103,7 @@ async fn one_reset_wins_and_global_sign_out_revokes_session_rows() {
   let second_cookie = session_cookie(&login).unwrap();
 
   let first = begin_password_reset(&pool, &email).await.unwrap().unwrap();
+  elapse_reset_cooldown(&pool, &user_id).await;
   let second = begin_password_reset(&pool, &email).await.unwrap().unwrap();
   let (one, two) = tokio::join!(
     app.clone().oneshot(confirm(&first.token, NEXT_PASSWORD, true)),
@@ -150,4 +157,48 @@ async fn reset_rechecks_identity_and_expiry_after_waiting() {
   let claimed: i64 = sqlx::query_scalar("SELECT count(*) FROM password_resets WHERE user_id = $1 AND used_at IS NOT NULL")
     .bind(user_id.as_str()).fetch_one(&pool).await.unwrap();
   assert_eq!(claimed, 0);
+}
+
+#[tokio::test]
+async fn reset_retries_share_limits_without_disclosing_or_consuming_the_link() {
+  let (app, pool) = app_and_pool().await;
+  let (peer, _peer_pool) = app_and_pool().await;
+  let email = unique_email();
+  let (_, user_id) = signup(&app, &email).await;
+  let request = |address: &str| post("/v1/auth/password-reset", json!({ "email": address }), None);
+  let (first, second) = tokio::join!(app.clone().oneshot(request(&email)), peer.clone().oneshot(request(&email)));
+  let unknown = peer.clone().oneshot(request(&unique_email())).await.unwrap();
+  assert_eq!(unknown.status(), StatusCode::OK);
+  assert!(unknown.headers().get("Retry-After").is_none());
+  let generic_body = body_json(unknown).await;
+  for response in [first.unwrap(), second.unwrap()] {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(response.headers().get("Retry-After").is_none());
+    assert_eq!(body_json(response).await, generic_body);
+  }
+  let (links, sends): (i64, i64) = sqlx::query_as(
+    "SELECT (SELECT count(*) FROM password_resets WHERE user_id = $1), \
+            (SELECT count(*) FROM email_sends WHERE user_id = $1 AND template = 'password_reset')",
+  ).bind(user_id.as_str()).fetch_one(&pool).await.unwrap();
+  assert_eq!((links, sends), (1, 1));
+
+  let mut newest = None;
+  for _ in 1..5 {
+    elapse_reset_cooldown(&pool, &user_id).await;
+    newest = begin_password_reset(&pool, &email).await.unwrap();
+    assert!(newest.is_some());
+  }
+  elapse_reset_cooldown(&pool, &user_id).await;
+  let limited = peer.clone().oneshot(request(&email)).await.unwrap();
+  assert_eq!(limited.status(), StatusCode::OK);
+  assert!(limited.headers().get("Retry-After").is_none());
+  assert_eq!(body_json(limited).await, generic_body);
+  assert!(begin_password_reset(&pool, &email).await.unwrap().is_none());
+
+  sqlx::query("UPDATE password_resets SET created_at = clock_timestamp() - interval '3601 seconds' \
+     WHERE id = (SELECT id FROM password_resets WHERE user_id = $1 ORDER BY created_at LIMIT 1)")
+    .bind(user_id.as_str()).execute(&pool).await.unwrap();
+  assert!(begin_password_reset(&pool, &email).await.unwrap().is_some());
+  let recovery = app.oneshot(confirm(&newest.unwrap().token, NEXT_PASSWORD, false)).await.unwrap();
+  assert_eq!(recovery.status(), StatusCode::OK);
 }

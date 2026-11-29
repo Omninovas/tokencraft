@@ -44,6 +44,7 @@ pub enum ApiError {
   BudgetExceeded,
   ActiveRequestLimit { retry_after_seconds: Option<u8> },
   SubmissionRateLimit(i64),
+  TooManyRequests { code: &'static str, message: String, retry_after_seconds: i64 },
   AdmissionsPaused,
   ProviderCredentialUnavailable,
   ExportCapacity,
@@ -65,7 +66,8 @@ impl ApiError {
       Self::Conflict(_) => StatusCode::CONFLICT,
       Self::ArchiveRetrievalRequired(_) => StatusCode::CONFLICT,
       Self::QuoteStale | Self::BudgetExceeded => StatusCode::CONFLICT,
-      Self::ActiveRequestLimit { .. } | Self::SubmissionRateLimit(_) => StatusCode::TOO_MANY_REQUESTS,
+      Self::ActiveRequestLimit { .. } | Self::SubmissionRateLimit(_)
+      | Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity
@@ -86,6 +88,7 @@ impl ApiError {
       Self::BudgetExceeded => "monthly_budget_exceeded",
       Self::ActiveRequestLimit { .. } => "active_request_limit",
       Self::SubmissionRateLimit(_) => "submission_rate_limit",
+      Self::TooManyRequests { code, .. } => code,
       Self::AdmissionsPaused => "admissions_paused",
       Self::ProviderCredentialUnavailable => "provider_credential_unavailable",
       Self::ExportCapacity => "export_capacity",
@@ -104,6 +107,7 @@ impl ApiError {
       Self::BudgetExceeded => MONTHLY_BUDGET_MESSAGE,
       Self::ActiveRequestLimit { .. } => ACTIVE_REQUEST_LIMIT_MESSAGE,
       Self::SubmissionRateLimit(_) => SUBMISSION_RATE_MESSAGE,
+      Self::TooManyRequests { message, .. } => message,
       Self::AdmissionsPaused => ADMISSIONS_PAUSED_MESSAGE,
       Self::ProviderCredentialUnavailable => PROVIDER_CREDENTIAL_MESSAGE,
       Self::ExportCapacity => EXPORT_CAPACITY_MESSAGE,
@@ -127,7 +131,9 @@ impl ApiError {
       Self::ActiveRequestLimit { retry_after_seconds: Some(seconds) } => {
         HeaderValue::from_str(&seconds.to_string()).ok()
       }
-      Self::SubmissionRateLimit(seconds) => HeaderValue::from_str(&seconds.to_string()).ok(),
+      Self::SubmissionRateLimit(seconds) | Self::TooManyRequests { retry_after_seconds: seconds, .. } => {
+        HeaderValue::from_str(&seconds.to_string()).ok()
+      }
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
       Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity | Self::ImageCapacity => {
         Some(HeaderValue::from_static("2"))

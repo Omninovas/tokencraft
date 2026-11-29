@@ -18,6 +18,8 @@ Email verification links apply to the address active when the link was requested
 
 Password-reset links stop working when the email or password changes, including after another reset succeeds. A successful reset ends every existing session when `logout_other_sessions` is true. Links issued before the identity-binding upgrade require a fresh request.
 
+Verification and recovery each allow five link issuances per user per rolling hour, with a 60-second cooldown for the same verification address or recovery identity. An authenticated verification request at the limit returns `429` with `Retry-After`. Password-reset requests give the same `200` response whether a link was issued, delivery was suppressed, or the address is unknown. Suppressed requests leave previously issued links usable until their normal expiry or revocation.
+
 ## Manage project webhooks
 
 Rotate using `POST /v1/projects/{project}/webhooks/{subscription}/rotations?account_id=…` with an administrator session, a fresh random `Idempotency-Key` of 32 to 128 allowed characters, and JSON `{"expected_signing_version":1}` using the current version. If the response is lost, the same administrator can repeat that exact request to recover the new signing key during the original 24-hour overlap. Normal subscription reads return metadata. Save the returned key in the receiver's secret store. The console keeps the rotation intent in the current browser tab while recovery is available.

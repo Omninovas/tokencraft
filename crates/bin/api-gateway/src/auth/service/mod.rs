@@ -10,6 +10,7 @@ mod business;
 mod email;
 mod email_verification;
 mod invitations;
+mod link_issuance;
 mod login;
 mod members;
 mod password;

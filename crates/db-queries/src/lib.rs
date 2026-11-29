@@ -67,5 +67,11 @@ pub use user_avatar_files::UserAvatarFile;
 pub use user_avatars::UserAvatar;
 pub use users::User;
 
+/// The age and recipient match of a recorded authentication link issuance.
+pub struct RecentLinkIssue {
+  pub age_seconds: i64,
+  pub same_identity: bool,
+}
+
 pub mod model_review_briefs;
 pub mod model_reviews;

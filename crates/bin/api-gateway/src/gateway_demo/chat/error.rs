@@ -140,6 +140,9 @@ impl From<ApiError> for ChatError {
                 "submission_rate_limit",
                 SUBMISSION_RATE_MESSAGE.into(),
             ),
+            ApiError::TooManyRequests { code, message, .. } => {
+                (StatusCode::TOO_MANY_REQUESTS, code, message)
+            }
             ApiError::AdmissionsPaused => (
                 StatusCode::SERVICE_UNAVAILABLE,
                 "admissions_paused",

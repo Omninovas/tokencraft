@@ -295,11 +295,19 @@ async fn send_verification_email_full_flow() {
   let (app, pool) = app_and_pool().await;
   let (cookie, user_id) = signup(&app).await;
 
-  // Concurrent requests both succeed and leave only the last link usable.
-  let request = || app.clone().oneshot(post_empty("/v1/auth/email/verification", Some(&cookie)));
-  let (first, second) = tokio::join!(request(), request());
-  assert_eq!(first.unwrap().status(), StatusCode::OK);
-  assert_eq!(second.unwrap().status(), StatusCode::OK);
+  // Separate gateway instances share the same issuance budget.
+  let (peer, _peer_pool) = app_and_pool().await;
+  let request = || post_empty("/v1/auth/email/verification", Some(&cookie));
+  let (first, second) = tokio::join!(app.clone().oneshot(request()), peer.oneshot(request()));
+  let mut responses = [first.unwrap(), second.unwrap()];
+  responses.sort_by_key(|response| response.status());
+  let [accepted, limited] = responses;
+  assert_eq!(accepted.status(), StatusCode::OK);
+  assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+  assert_eq!(limited.headers()["Cache-Control"], "private, no-store");
+  let retry: u32 = limited.headers()["Retry-After"].to_str().unwrap().parse().unwrap();
+  assert!((1..=60).contains(&retry));
+  assert_eq!(body_json(limited).await["error"]["code"], "email_verification_rate_limit");
 
   // A verification row + an email_sends log row exist.
   let token_rows: i64 =
@@ -316,7 +324,7 @@ async fn send_verification_email_full_flow() {
       .fetch_one(&pool)
       .await
       .unwrap();
-  assert_eq!(send_rows, 2);
+  assert_eq!(send_rows, 1);
 
   // We can't read the emailed plaintext token (only its hash is stored) — plant a known one,
   // exactly as the email link would deliver it.
@@ -407,4 +415,32 @@ async fn verification_rechecks_the_address_and_expiry_after_waiting() {
   let audit: i64 = sqlx::query_scalar("SELECT count(*) FROM user_audit_logs WHERE user_id = $1 AND event = 'email_verified'")
     .bind(user_id.as_str()).fetch_one(&pool).await.unwrap();
   assert_eq!(audit, 0);
+}
+
+#[tokio::test]
+async fn verification_hourly_budget_applies_after_an_address_change() {
+  let (app, pool) = app_and_pool().await;
+  let (cookie, user_id) = signup(&app).await;
+  let request = |cookie: &str| app.clone().oneshot(post_empty("/v1/auth/email/verification", Some(cookie)));
+
+  for _ in 0..5 {
+    assert_eq!(request(&cookie).await.unwrap().status(), StatusCode::OK);
+    sqlx::query("UPDATE email_verifications SET created_at = created_at - interval '61 seconds' WHERE user_id = $1")
+      .bind(user_id.as_str()).execute(&pool).await.unwrap();
+  }
+  let changed = app.clone().oneshot(put("/v1/auth/email", json!({
+    "new_email": unique_email(), "current_password": "hunter2hunter2",
+  }), Some(&cookie))).await.unwrap();
+  assert_eq!(changed.status(), StatusCode::OK);
+  let limited = request(&cookie).await.unwrap();
+  assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+  let retry: u32 = limited.headers()["Retry-After"].to_str().unwrap().parse().unwrap();
+  assert!((61..=3_600).contains(&retry));
+
+  let (unrelated, _) = signup(&app).await;
+  assert_eq!(request(&unrelated).await.unwrap().status(), StatusCode::OK);
+  sqlx::query("UPDATE email_verifications SET created_at = clock_timestamp() - interval '3601 seconds' \
+     WHERE id = (SELECT id FROM email_verifications WHERE user_id = $1 ORDER BY created_at LIMIT 1)")
+    .bind(user_id.as_str()).execute(&pool).await.unwrap();
+  assert_eq!(request(&cookie).await.unwrap().status(), StatusCode::OK);
 }

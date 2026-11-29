@@ -154,6 +154,8 @@ Migration 120 records which chat leases are waiting for permission to send. Sche
 
 Migration 121 binds password-reset links to the account identity at issuance. Stop the prior gateway replicas before applying it, then start the upgraded fleet. Users with an outstanding link can request a fresh one after the cutover.
 
+Migration 122 indexes recent authentication link issuances. Apply it in the rollout window because index creation can pause writes to the verification and reset tables. Schema-121 gateways can overlap on schema 122. Send limits apply across the fleet once all API replicas run the upgraded build.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.

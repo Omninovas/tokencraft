@@ -11,6 +11,7 @@ use ids::UserId;
 use crate::auth::email::canonicalize;
 use crate::auth::password::hash_password;
 use crate::error::{ApiError, ApiResult};
+use super::link_issuance;
 
 
 #[allow(unused_imports)]
@@ -37,6 +38,12 @@ pub async fn begin_password_reset(pool: &db::PgPool, email: &str) -> ApiResult<O
     return Ok(None);
   };
   if identity.email != email_canon || identity.password_hash != user.password_hash {
+    return Ok(None);
+  }
+  let recent = password_resets::list_recent_issues(
+    &mut *tx, &user.id, identity.password_reset_generation, link_issuance::RECENT_ISSUE_LIMIT,
+  ).await?;
+  if link_issuance::retry_after(&recent).is_some() {
     return Ok(None);
   }
   let token = gen_token();

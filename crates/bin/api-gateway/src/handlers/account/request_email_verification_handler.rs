@@ -16,7 +16,9 @@ use crate::state::AppState;
   security(("session_cookie" = [])),
   responses(
     (status = 200, description = "Verification email sent", body = MessageResponse),
-    (status = 400, description = "Already verified")
+    (status = 400, description = "Already verified or the address changed"),
+    (status = 429, description = "Verification email request limit reached", body = crate::error::GatewayError,
+      headers(("Retry-After" = u32, description = "Seconds until another link can be requested.")))
   )
 )]
 pub async fn request_email_verification_handler(

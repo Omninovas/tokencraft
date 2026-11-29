@@ -8,6 +8,7 @@ use db_queries::{
 use enums::AuditEvent;
 
 use crate::error::{ApiError, ApiResult};
+use super::link_issuance;
 
 
 #[allow(unused_imports)]
@@ -33,6 +34,15 @@ pub async fn request_email_verification(pool: &db::PgPool, user: &User) -> ApiRe
   }
   if identity.email_verified_at.is_some() {
     return Err(ApiError::BadRequest("this email is already verified".into()));
+  }
+  let recent = email_verifications::list_recent_issues(&mut *tx, &user.id, &identity.email, link_issuance::RECENT_ISSUE_LIMIT)
+    .await?;
+  if let Some(delay) = link_issuance::retry_after(&recent) {
+    return Err(ApiError::TooManyRequests {
+      code: "email_verification_rate_limit",
+      message: format!("You can request another verification email in {delay} seconds."),
+      retry_after_seconds: delay,
+    });
   }
   let token = gen_token();
   let token_hash = sha256_hex(&token);

@@ -21,7 +21,7 @@ pub struct PasswordResetRequestBody {
   post, path = "/v1/auth/password-reset",
   tag = "account",
   request_body = PasswordResetRequestBody,
-  responses((status = 200, description = "Identical whether or not the account exists", body = MessageResponse))
+  responses((status = 200, description = "Generic response for all addresses, including limited requests", body = MessageResponse))
 )]
 pub async fn request_password_reset_handler(
   State(state): State<AppState>,
