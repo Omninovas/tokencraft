@@ -39,6 +39,13 @@ async function close(server) {
   await new Promise((resolve) => server.close(resolve));
 }
 
+test('enforces the image prompt limit in UTF-8 bytes', () => {
+  const provider = fal({ origin: 'http://127.0.0.1', key: 'test-vendor-key', artifactOrigins: [] });
+  const prompt = 'é'.repeat(2_000);
+  assert.equal(provider.input({ model, input: { ...jobInput, prompt } }).prompt, prompt);
+  assert.equal(provider.input({ model, input: { ...jobInput, prompt: prompt + 'x' } }), undefined);
+});
+
 test('validates the state path with a trailing separator', async (t) => {
   const parent = await mkdtemp(join(tmpdir(), 'tokencraft-fal-state-'));
   t.after(() => rm(parent, { recursive: true }));

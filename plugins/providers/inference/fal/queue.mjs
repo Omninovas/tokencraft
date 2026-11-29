@@ -1,6 +1,6 @@
 import { logRequestTrace, monitoringProbe, serviceAuthorization } from './service-auth.mjs';
 import { delegatedKey, keyTag, matchesKey } from './tenant-keys.mjs';
-import { imageEditSourceLimit, legacyModel } from './models.mjs';
+import { imageEditSourceLimit, imagePromptByteLimit, legacyModel } from './models.mjs';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -12,7 +12,8 @@ const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const hexToken = /^[a-f0-9]{64}$/;
 const baseHeaders = { 'cache-control': 'no-store' };
 const maxBackoffMs = 60_000;
-const maxSubmissionBytes = Math.ceil(imageEditSourceLimit / 3) * 4 + 8192;
+// Allow the source's base64 expansion, six bytes per escaped prompt byte, and the job metadata.
+const maxSubmissionBytes = Math.ceil(imageEditSourceLimit / 3) * 4 + imagePromptByteLimit * 6 + 8 * 1024;
 
 export function send(response, code, value, headers = {}) {
   response.writeHead(code, { ...baseHeaders, 'content-type': 'application/json', ...headers });

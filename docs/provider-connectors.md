@@ -328,7 +328,7 @@ Each request authenticates with `Authorization: Bearer <binding token>`. JSON re
 
 The gateway sends the aspect ratio applied by the quote. A video resolution is the short edge, from 240 to 2160 pixels. The gateway derives the long edge from the ratio, rounds down to an even pixel count, and caps it at 4096. Results must match the selected workload and pass the gateway’s format and size checks.
 
-An image edit requires `image_edit: true` on its image offer and `accepts_image_edits: true` on its queue binding. Use a new binding name when enabling this capability so already accepted requests keep their pinned connector identity. Keep the source bytes out of plugin logs and retained job records. [Image edit admission](api-schema.md#quote-and-submit-a-source-image-edit)
+An image edit requires `image_edit: true` on its image offer and `accepts_image_edits: true` on its queue binding. The source limit is 2 MiB before base64, and the prompt limit is 4,000 UTF-8 bytes before JSON encoding. Allow for both encodings and the job metadata when limiting the connector request body. Use a new binding name when enabling this capability so already accepted requests keep their pinned connector identity. Keep the source bytes out of plugin logs and retained job records. [Image edit admission](api-schema.md#quote-and-submit-a-source-image-edit)
 
 Echo the request ID and return one outcome.
 

@@ -80,6 +80,7 @@ const supplier = createServer(async (request, response) => {
       const { prompt, ...input } = await readJson(request, 3 * 1024 * 1024);
       assert.equal(typeof prompt, 'string');
       const source = submittedModel.source && await readFile(submittedModel.source);
+      if (source) assert.equal(prompt, await readFile('edit-prompt.txt', 'utf8'));
       const attachment = source ? { image_url: `data:image/png;base64,${source.toString('base64')}` } : {};
       assert.deepEqual(input, { ...submittedModel.input, ...attachment, enable_safety_checker: true });
       const handle = `fal-${++counts.fal}`;

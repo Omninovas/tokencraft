@@ -1,6 +1,7 @@
 export const legacyModel = 'fal-ai/flux/dev';
 export const imageEditModel = 'fal-ai/flux-general/image-to-image';
 export const imageEditSourceLimit = 2 * 1024 * 1024;
+export const imagePromptByteLimit = 4_000;
 
 const sizes = new Map([
   ['1:1', [1024, 1024]],
@@ -14,7 +15,7 @@ const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
 
 function imageOptions({ prompt, count, aspect_ratio: aspect }) {
   const size = sizes.get(aspect);
-  if (!size || prompt.length > 4000 || !Number.isInteger(count) || count < 1 || count > 4) return;
+  if (!size || Buffer.byteLength(prompt) > imagePromptByteLimit || !Number.isInteger(count) || count < 1 || count > 4) return;
   const [width, height] = size;
   return { prompt, image_size: { width, height }, num_images: count, output_format: 'png',
     enable_safety_checker: true };

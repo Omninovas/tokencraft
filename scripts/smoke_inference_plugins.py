@@ -13,6 +13,7 @@ import struct
 from tempfile import TemporaryDirectory
 from urllib.parse import unquote, urlsplit
 import wave
+from zlib import crc32
 
 from smoke_connector_recovery import fixture_png, wait_for_status
 from postgres_tools import postgres_bin
@@ -23,15 +24,24 @@ from smoke_workflow_contract import (
 
 PLUGINS = ROOT / "plugins/providers/inference"
 WORKLOAD = {"kind": "video", "duration_seconds": 5, "aspect_ratio": "16:9", "resolution": "720p"}
+IMAGE_SOURCE_LIMIT = 2 * 1024 * 1024
+IMAGE_PROMPT_LIMIT = 4_000
 
 
 def make_media_fixtures(directory, env):
     command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=1280x720:r=2:d=5",
             "-an", "-c:v", "mpeg4", "-threads", "1", "fixture.mp4", cwd=directory, env=env)
     (directory / "fixture.png").write_bytes(fixture_png((35, 95, 210), 1024, 1024))
-    source = (ROOT / "frontend/public/cdn/samples/google_nano_banana_2/edit-season-in.png").read_bytes()
-    assert len(b64encode(source)) > 65_536
+    source = fixture_png((95, 35, 210), 1024, 1024)
+    # Fill a valid ancillary PNG chunk so the source is exactly at the wire contract's byte limit.
+    assert source[-8:-4] == b"IEND"
+    chunk_size = IMAGE_SOURCE_LIMIT - len(source) - 12
+    text = b"Fixture\0".ljust(chunk_size, b"x")
+    chunk = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", crc32(b"tEXt" + text))
+    source = source[:-12] + chunk + source[-12:]
+    assert len(source) == IMAGE_SOURCE_LIMIT
     (directory / "edit-source.png").write_bytes(source)
+    (directory / "edit-prompt.txt").write_text("Synthetic color edit", encoding="utf-8")
     with wave.open(str(directory / "fixture.wav"), "wb") as audio:
         audio.setparams((1, 2, 8_000, 0, "NONE", "not compressed"))
         audio.writeframes(bytes(5 * 8_000 * 2))
@@ -136,22 +146,33 @@ def verify_fal_media(port, directory, shared, other_client):
 def verify_image_edit(port, directory, shared, other_client, session, account, settings, start_worker):
     path = "/v1/image/edits"
     source = (directory / "edit-source.png").read_bytes()
+    # A valid JSON string can use six wire bytes for each escaped ASCII control character.
+    prefix = "Synthetic color edit "
+    prompt = prefix + "\x1f" * (IMAGE_PROMPT_LIMIT - len(prefix))
+    (directory / "edit-prompt.txt").write_text(prompt, encoding="utf-8")
     headers = {**shared, "x-tokencraft-client-ref": "studio_a"}
     intent = {
         "input": {"model": "flux_general_edit", "workload": {"kind": "image", "count": 1, "aspect_ratio": "1:1"}},
-        "prompt": "Synthetic color edit",
+        "prompt": prompt,
         "source_sha256": sha256(source).hexdigest(),
     }
     models, _ = call(port, "/v1/catalog/models/scoped", 200, headers=shared)
     model = next(row for row in models["models"] if row["id"] == "flux_general_edit")
     assert not model["image"] and "1:1" in model["image_edit_aspect_ratios"]
     call(port, "/v1/image", 404, method="POST", headers=headers, body={
-        "model": "flux_general_edit", "task": "text_to_image", "prompt": intent["prompt"], "dry_run": True,
+        "model": "flux_general_edit", "task": "text_to_image", "prompt": "Synthetic color edit", "dry_run": True,
     })
     preview, _ = call(port, path, 200, method="POST", body={**intent, "dry_run": True}, headers=headers)
     assert preview["expires_at"] and preview["candidates"][0]["selected"]
     accepted = {**intent, "quote_id": preview["id"], "source_image_base64": b64encode(source).decode()}
+    assert len(json.dumps(accepted).encode()) > len(accepted["source_image_base64"]) + 8192
     submit_headers = {**headers, "Idempotency-Key": "studio-image-edit-test"}
+    call(port, path, 400, method="POST", body={**intent, "prompt": prompt + "x", "dry_run": True}, headers=headers)
+    too_large = source + b"\0"
+    call(port, path, 400, method="POST", headers=submit_headers, body={
+        **accepted, "source_image_base64": b64encode(too_large).decode(),
+        "source_sha256": sha256(too_large).hexdigest(),
+    })
 
     different = (directory / "fixture.png").read_bytes()
     different_bytes = b64encode(different).decode()
@@ -193,6 +214,11 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
         FROM gateway_provider_workflow_frames WHERE request_id = '{request_id}'
     """, cwd=directory, env=pg_env)
     assert encrypted == "t", "The queued source should exist as a sealed attachment"
+    payload_fits = command(*check, "-c", f"""
+        SELECT octet_length(request_payload) BETWEEN 16385 AND 32768
+        FROM gateway_provider_runs WHERE request_id = '{request_id}'
+    """, cwd=directory, env=pg_env)
+    assert payload_fits == "t", "The escaped prompt should exercise the expanded encrypted job limit"
     start_worker()
     wait_for_status(port, receipt, shared, "succeeded", 20)
     removed = command(*check, "-c", f"""
@@ -212,7 +238,7 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     current, _ = call(port, f"/v1/requests/{receipt['id']}/route-preview", 200, method="POST", body={}, headers=shared)
     assert current["recorded"]["image_edit"] and current["current"]["image_edit"]
     assert current["current"]["selected_offer_id"] == "fal_image_edit_sample"
-    print("PASS sealed image edits survive worker restart, replay within scope, and drop the private source after dispatch")
+    print("PASS maximum-size PNG and escaped prompt survive worker restart, scoped replay, and source cleanup")
 
 
 def verify(gateway, directory, settings, session, account, project):
