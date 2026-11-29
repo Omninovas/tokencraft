@@ -168,6 +168,11 @@ impl From<ApiError> for ChatError {
                 "password_capacity",
                 crate::error::PASSWORD_CAPACITY_MESSAGE.into(),
             ),
+            ApiError::ImageCapacity => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                "image_processing_capacity",
+                crate::error::IMAGE_CAPACITY_MESSAGE.into(),
+            ),
             ApiError::Internal(message) => {
                 tracing::error!(detail = %message, "chat compatibility handler failed");
                 (

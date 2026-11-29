@@ -143,7 +143,7 @@ pub(super) fn document(graph: &Graph, endpoint: &str, version: i32) -> Value {
         let busy = retry_response("This API process is busy. Retry the same upload.");
         contract["paths"][format!("{endpoint}/uploads")] = json!({"post":{
             "operationId":"uploadWorkflowInput", "x-workflow-required-scope":"runs:submit",
-            "description":format!("Send the raw file with its exact Content-Length, up to {MAX_ARTIFACT} bytes. Use the returned upload_id in a run submitted with the same application credential."),
+            "description":format!("Send the raw file with its exact Content-Length, up to {MAX_ARTIFACT} bytes. Images must decode within the gateway's image upload limits. Use the returned upload_id in a run submitted with the same application credential."),
             "parameters":[{"in":"header","name":"X-TokenCraft-Content-Sha256","required":true,"schema":{"type":"string","pattern":"^[0-9a-f]{64}$"}}],
             "requestBody":{"required":true,"content":upload_content},
             "responses":{"201":json_response("Scoped upload ID and expiration", "WorkflowUpload"),"503":busy,"default":gateway_error}

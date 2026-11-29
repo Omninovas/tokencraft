@@ -21,6 +21,7 @@ pub mod error;
 mod gateway_demo;
 pub mod handlers;
 mod hosted;
+mod image_input;
 pub mod mailer;
 pub mod middleware;
 mod model_reviews;

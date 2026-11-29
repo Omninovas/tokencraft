@@ -1,12 +1,9 @@
-//! `POST /v1/files` — upload an input image (files.md): bytes land in R2 under `uploads/`,
-//! a `files` row records the path pieces, and the response returns the `file_…` id (for
-//! `image_inputs` / `mask`) plus the derived CDN URL. The gateway stores and points — it
-//! never re-serves the bytes.
+//! `POST /v1/files` stores an account image in R2 under `uploads/` and returns its file ID
+//! and public CDN URL.
 
 use axum::body::Bytes;
 use axum::extract::{Query, State};
 use axum::Json;
-use image::ImageFormat;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use utoipa::{IntoParams, ToSchema};
@@ -17,6 +14,7 @@ use db_queries::files;
 use ids::{AccountId, FileId};
 
 use crate::error::{ApiError, ApiResult};
+use crate::image_input;
 use crate::middleware::AuthContext;
 use crate::state::AppState;
 
@@ -31,7 +29,7 @@ pub struct UploadFileParams {
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct UploadFileResponse {
-  /// Pass this in `image_inputs` / `mask` on the generation endpoints.
+  /// ID of the stored account file.
   #[schema(value_type = String, example = "file_01k0…")]
   pub file_id: FileId,
   /// Public CDN URL of the stored object.
@@ -51,9 +49,11 @@ pub struct UploadFileResponse {
   request_body(content = Vec<u8>, content_type = "application/octet-stream",
     description = "Raw image bytes (png/jpeg/webp/gif)"),
   responses(
-    (status = 200, description = "Stored; use `file_id` as a generation input", body = UploadFileResponse),
-    (status = 400, description = "Empty/oversized/undecodable upload or unsupported format"),
-    (status = 404, description = "Unknown account, or the caller is not a member")
+    (status = 200, description = "Stored image with its file ID and public CDN URL", body = UploadFileResponse),
+    (status = 400, description = "Empty, oversized, undecodable, or unsupported image"),
+    (status = 404, description = "Unknown account, or the caller is not a member"),
+    (status = 503, description = "Image processing is busy", body = crate::error::GatewayError,
+      headers(("Retry-After" = u8, description = "Seconds to wait before retrying the upload.")))
   )
 )]
 pub async fn upload_file_handler(
@@ -75,17 +75,10 @@ pub async fn upload_file_handler(
     return Err(ApiError::BadRequest(format!("upload exceeds {} MiB", MAX_UPLOAD_BYTES / (1024 * 1024))));
   }
 
-  let format = image::guess_format(&body).map_err(|_| ApiError::BadRequest("unrecognized image format".into()))?;
-  let (extension, mime) = match format {
-    ImageFormat::Png => (".png", "image/png"),
-    ImageFormat::Jpeg => (".jpg", "image/jpeg"),
-    ImageFormat::WebP => (".webp", "image/webp"),
-    ImageFormat::Gif => (".gif", "image/gif"),
-    other => return Err(ApiError::BadRequest(format!("unsupported image format: {other:?}"))),
-  };
-  // Full decode both validates the bytes we're about to publish and yields dimensions.
-  let img =
-    image::load_from_memory(&body).map_err(|e| ApiError::BadRequest(format!("could not decode image: {e}")))?;
+  let (kind, width, height) = image_input::process(body.clone(), None, |kind, image| {
+    Ok((kind, image.width(), image.height()))
+  }).await?;
+  let image_input::ImageType { extension, mime } = kind;
 
   let bucket = state
     .bucket
@@ -126,7 +119,7 @@ pub async fn upload_file_handler(
     cdn_url: cdn_url(&state.cdn_base_url, &key),
     mime: mime.to_string(),
     bytes: body.len() as i64,
-    width: img.width(),
-    height: img.height(),
+    width,
+    height,
   }))
 }

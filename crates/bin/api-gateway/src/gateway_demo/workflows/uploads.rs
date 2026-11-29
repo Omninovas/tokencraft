@@ -13,6 +13,7 @@ use super::tool_execution::{matches_type, sha, MAX_ARTIFACT};
 use super::tool_plugins::upload_kind;
 use super::Security;
 use crate::error::{ApiError, ApiResult};
+use crate::image_input;
 
 const CHECKSUM: &str = "x-tokencraft-content-sha256";
 pub(super) const MAX_IN_FLIGHT: usize = 2;
@@ -51,7 +52,12 @@ pub(super) async fn receive(headers: &HeaderMap, body: Body) -> ApiResult<Pendin
         .ok_or_else(invalid)?;
     let bytes = tokio::time::timeout(std::time::Duration::from_secs(30), to_bytes(body, length))
         .await.map_err(|_| invalid())?.map_err(|_| invalid())?;
-    if bytes.len() != length || sha(&bytes) != checksum || !matches_type(content_type, &bytes) {
+    if bytes.len() != length || sha(&bytes) != checksum {
+        return Err(invalid());
+    }
+    if content_type.starts_with("image/") {
+        image_input::process(bytes.clone(), Some(content_type.to_owned()), |_, _| Ok(())).await?;
+    } else if !matches_type(content_type, &bytes) {
         return Err(invalid());
     }
     Ok(Pending { content_type: content_type.into(), sha256: checksum.into(), bytes: bytes.into() })

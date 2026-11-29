@@ -378,6 +378,7 @@ fn tool_result<T: Serialize>(id: ValueId, outcome: ApiResult<T>) -> Response {
                 ApiError::ExportCapacity => crate::error::EXPORT_CAPACITY_MESSAGE.into(),
                 ApiError::ArtifactDownloadCapacity => crate::error::ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE.into(),
                 ApiError::PasswordCapacity => crate::error::PASSWORD_CAPACITY_MESSAGE.into(),
+                ApiError::ImageCapacity => crate::error::IMAGE_CAPACITY_MESSAGE.into(),
                 ApiError::Unauthorized(_) => "Reconnect TokenCraft.".into(),
                 ApiError::Internal(_) => "TokenCraft could not complete this operation.".into(),
             };

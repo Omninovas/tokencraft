@@ -988,7 +988,27 @@
             }
           },
           "400": {
-            "description": "Empty/undecodable upload, unsupported format, or bad crop rect"
+            "description": "Empty, oversized, undecodable, or unsupported image, or bad crop rect"
+          },
+          "503": {
+            "description": "Image processing is busy",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying the upload."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2709,7 +2729,7 @@
         },
         "responses": {
           "200": {
-            "description": "Stored; use `file_id` as a generation input",
+            "description": "Stored image with its file ID and public CDN URL",
             "content": {
               "application/json": {
                 "schema": {
@@ -2719,10 +2739,30 @@
             }
           },
           "400": {
-            "description": "Empty/oversized/undecodable upload or unsupported format"
+            "description": "Empty, oversized, undecodable, or unsupported image"
           },
           "404": {
             "description": "Unknown account, or the caller is not a member"
+          },
+          "503": {
+            "description": "Image processing is busy",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying the upload."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -12433,7 +12473,7 @@
           },
           "file_id": {
             "type": "string",
-            "description": "Pass this in `image_inputs` / `mask` on the generation endpoints.",
+            "description": "ID of the stored account file.",
             "example": "file_01k0…"
           },
           "height": {

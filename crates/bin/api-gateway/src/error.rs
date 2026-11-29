@@ -29,6 +29,7 @@ pub(crate) const QUOTE_STALE_MESSAGE: &str = "quote expired or changed; request 
 pub(crate) const EXPORT_CAPACITY_MESSAGE: &str = "event exports are busy; retry shortly";
 pub(crate) const ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE: &str = "artifact downloads are busy; retry shortly";
 pub(crate) const PASSWORD_CAPACITY_MESSAGE: &str = "password processing is busy; retry shortly";
+pub(crate) const IMAGE_CAPACITY_MESSAGE: &str = "image processing is busy; retry this upload";
 
 #[derive(Debug)]
 pub enum ApiError {
@@ -48,6 +49,7 @@ pub enum ApiError {
   ExportCapacity,
   ArtifactDownloadCapacity,
   PasswordCapacity,
+  ImageCapacity,
   NotImplemented(String),
   ServiceUnavailable(String),
   Internal(String),
@@ -67,7 +69,7 @@ impl ApiError {
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity
-      | Self::PasswordCapacity | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+      | Self::PasswordCapacity | Self::ImageCapacity | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
       Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
   }
@@ -89,6 +91,7 @@ impl ApiError {
       Self::ExportCapacity => "export_capacity",
       Self::ArtifactDownloadCapacity => "artifact_download_capacity",
       Self::PasswordCapacity => "password_capacity",
+      Self::ImageCapacity => "image_processing_capacity",
       Self::NotImplemented(_) => "not_implemented",
       Self::ServiceUnavailable(_) => "service_unavailable",
       Self::Internal(_) => "internal_error",
@@ -106,6 +109,7 @@ impl ApiError {
       Self::ExportCapacity => EXPORT_CAPACITY_MESSAGE,
       Self::ArtifactDownloadCapacity => ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE,
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
+      Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
       Self::BadRequest(m)
       | Self::Unauthorized(m)
       | Self::Forbidden(m)
@@ -125,7 +129,9 @@ impl ApiError {
       }
       Self::SubmissionRateLimit(seconds) => HeaderValue::from_str(&seconds.to_string()).ok(),
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
-      Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity => Some(HeaderValue::from_static("2")),
+      Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity | Self::ImageCapacity => {
+        Some(HeaderValue::from_static("2"))
+      }
       _ => None,
     }
   }

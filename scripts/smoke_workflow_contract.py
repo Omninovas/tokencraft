@@ -742,6 +742,12 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     assert output_operation["x-workflow-required-scope"] == "outputs:read"
     assert "Retry-After" in output_operation["responses"]["503"]["headers"]
 
+    incomplete_image = png[:8]
+    error, headers = call(port, endpoint + "/uploads", 400, method="POST", body=incomplete_image, headers={
+        **auth, "Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(incomplete_image).hexdigest(),
+    })
+    assert error["error"]["code"] == "bad_request"
+    assert_private_response(headers)
     uploaded, upload_headers = call(port, endpoint + "/uploads", 201, method="POST", body=png, headers={**auth, **file_headers})
     verify_json_response(spec, uploads, 201, uploaded, upload_headers)
     verify_upload_capacity(port, endpoint + "/uploads", spec, uploads, auth, file_headers, png, uploaded)
