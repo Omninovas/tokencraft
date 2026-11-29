@@ -56,7 +56,7 @@ pub async fn list_account_members_handler(
   Path(account_id): Path<String>,
 ) -> ApiResult<Json<MembersResponse>> {
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  let my_membership = members::find_membership(&state.pool, &account_id, &auth.user.id)
+  let my_membership = members::find_active_membership(&state.pool, &account_id, &auth.user.id)
     .await?
     .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
 

@@ -17,7 +17,9 @@ pub async fn find_live_api_key_by_hash<'e, E: PgExecutor<'e>>(
               title, description, key_prefix,
               created_at, last_used_at, expires_at, revoked_at
        FROM api_keys
-       WHERE key_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())"#,
+       WHERE key_hash = $1 AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())
+         AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = api_keys.account_id
+                     AND a.status = 'active' AND a.deleted_at IS NULL)"#,
     key_hash,
   )
   .fetch_optional(exec)

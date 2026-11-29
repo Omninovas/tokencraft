@@ -91,7 +91,11 @@ pub(super) async fn show(
     let mut options = 0;
     for account in members::list_memberships_with_accounts(&state.pool, &auth.user.id).await? {
         let name = account.business_name.as_deref().unwrap_or(&account.placeholder_business_name);
-        let projects = access::session_projects(&state.pool, &auth, &account.account_id, None, false).await?;
+        let projects = match access::session_projects(&state.pool, &auth, &account.account_id, None, false).await {
+            Ok(projects) => projects,
+            Err(ApiError::NotFound(_)) => continue,
+            Err(error) => return Err(error),
+        };
         for project in projects {
             if access::role_allows(&project.role, Permission::ReadRequests) {
                 let client_scope = project.client_ref.as_deref().map_or(String::new(), |client| format!(" · client {}", escape(client)));

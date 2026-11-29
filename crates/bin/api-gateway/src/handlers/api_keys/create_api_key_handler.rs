@@ -57,7 +57,7 @@ pub async fn create_api_key_handler(
   Json(body): Json<CreateApiKeyBody>,
 ) -> ApiResult<Json<CreateApiKeyResponse>> {
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  members::find_membership(&state.pool, &account_id, &auth.user.id)
+  members::find_active_membership(&state.pool, &account_id, &auth.user.id)
     .await?
     .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
 

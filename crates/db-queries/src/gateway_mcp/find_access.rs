@@ -13,6 +13,7 @@ pub async fn find_access<'e, E: PgExecutor<'e>>(
                   g.client_ref, g.oauth_client_id, g.scopes
            FROM gateway_mcp_grants g
            JOIN users u ON u.id = g.user_id AND u.session_version = g.session_version
+           JOIN accounts a ON a.id = g.account_id AND a.status = 'active' AND a.deleted_at IS NULL
            WHERE g.access_hash = $1 AND g.resource = $2 AND g.access_expires_at > now()
              AND g.revoked_at IS NULL AND u.deleted_at IS NULL"#,
         hash, resource,

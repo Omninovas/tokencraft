@@ -13,6 +13,8 @@ pub async fn rotate_token<'e, E: PgExecutor<'e>>(
              AND revoked_at IS NULL AND expires_at > now()
              AND EXISTS (SELECT 1 FROM users u WHERE u.id = g.user_id
                          AND u.session_version = g.session_version AND u.deleted_at IS NULL)
+             AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = g.account_id
+                         AND a.status = 'active' AND a.deleted_at IS NULL)
            RETURNING scopes"#,
         token.previous_hash, token.access_hash, token.refresh_hash, token.client, token.resource,
     ).fetch_optional(exec).await

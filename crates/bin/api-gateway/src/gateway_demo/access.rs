@@ -312,7 +312,7 @@ async fn member_projects(
     project: Option<&GatewayProjectId>,
     default_only: bool,
 ) -> ApiResult<Vec<ProjectAccess>> {
-    let membership = db_queries::members::find_membership(pool, account, user)
+    let membership = db_queries::members::find_active_membership(pool, account, user)
         .await?
         .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
     if project.is_none() {

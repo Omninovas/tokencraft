@@ -15,7 +15,10 @@ pub async fn find_invitation_by_token_hash<'e, E: PgExecutor<'e>>(
               email, role AS "role: enums::MemberRole", code, token_hash,
               created_at, expires_at, accepted_at, revoked_at
        FROM invitations
-       WHERE token_hash = $1"#,
+       WHERE token_hash = $1 AND EXISTS (
+         SELECT 1 FROM accounts a WHERE a.id = invitations.account_id
+           AND a.status = 'active' AND a.deleted_at IS NULL
+       )"#,
     token_hash,
   )
   .fetch_optional(exec)

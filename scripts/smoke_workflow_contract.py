@@ -1,7 +1,7 @@
 """Exercise a published workflow contract with disposable gateway and delivery worker processes."""
 
 import argparse
-from base64 import b64decode, b64encode
+from base64 import b64decode, b64encode, urlsafe_b64encode
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 from queue import Queue
+import re
 from secrets import token_hex
 import signal
 import socket
@@ -21,6 +22,7 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Thread
 from time import monotonic, sleep, time
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from postgres_tools import postgres_bin
 
@@ -246,10 +248,10 @@ def setup_api(gateway, directory, settings):
         yield port, config
 
 
-def provision(port, *, origin=None):
+def provision(port, *, origin=None, email=None):
     origin_header = {} if origin is None else {"Origin": origin}
     _, headers = call(port, "/v1/auth/signup", 201, method="POST", body={
-        "email": f"workflow-smoke-{token_hex(8)}@example.test",
+        "email": email or f"workflow-smoke-{token_hex(8)}@example.test",
         "password": token_hex(24),
         "display_name": "Workflow contract fixture",
     }, headers=origin_header)
@@ -860,8 +862,65 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     return test_path, trial
 
 
+def mcp_account_fixture(port, session, account, project):
+    redirect = "http://127.0.0.1:9/callback"
+    verifier = token_hex(32)
+    challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    oauth = "/mcp/oauth"
+    client = {"client_id": "workflow-smoke"}
+    authorization = oauth + "/authorize?" + urlencode({
+        **client, "response_type": "code", "redirect_uri": redirect,
+        "code_challenge_method": "S256", "code_challenge": challenge, "scope": "requests:read",
+    })
+
+    def form(path, fields, expected, headers=None):
+        return call(port, oauth + path, expected, method="POST", body=urlencode(fields).encode(),
+                    headers={**(headers or {}), "Content-Type": "application/x-www-form-urlencoded"})
+
+    def issue_code():
+        page, _ = call(port, authorization, 200, headers=session)
+        encoded = re.search(rb'name=request value="([^"]+)"', page)[1].decode()
+        _, response = form("/authorize", {"request": encoded, "project": f"{account}/{project}",
+                                          "decision": "allow"}, 303, session)
+        return parse_qs(urlsplit(response["Location"]).query)["code"][0]
+
+    def exchange(code, expected):
+        return form("/token", {**client, "grant_type": "authorization_code", "code": code,
+                               "code_verifier": verifier, "redirect_uri": redirect}, expected)[0]
+
+    tokens = exchange(issue_code(), 200)
+    pending = issue_code()
+    access = {"Authorization": f"Bearer {tokens['access_token']}"}
+
+    def ping(expected):
+        return call(port, "/mcp", expected, method="POST", headers=access,
+                    body={"jsonrpc": "2.0", "id": 1, "method": "ping"})[0]
+
+    assert ping(200)["result"] == {}
+
+    def verify(enabled, other_project):
+        page, _ = call(port, authorization, 200, headers=session)
+        assert other_project.encode() in page
+        assert (f"{account}/{project}".encode() in page) == enabled
+        if enabled:
+            assert ping(200)["result"] == {}
+        else:
+            assert ping(401)["error"] == "invalid_token"
+        expected = 200 if enabled else 400
+        code_result = exchange(pending, expected)
+        refresh_result, _ = form("/token", {**client, "grant_type": "refresh_token",
+                                             "refresh_token": tokens["refresh_token"]}, expected)
+        if enabled:
+            assert all(result["scope"] == "requests:read" for result in (code_result, refresh_result))
+        else:
+            assert all(result["error"] == "invalid_grant" for result in (code_result, refresh_result))
+
+    return verify
+
+
 def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget):
-    session, account, project = provision(port)
+    owner_email = f"workflow-smoke-{token_hex(8)}@example.test"
+    session, account, project = provision(port, email=owner_email)
     scope = f"?account_id={account}"
     project_path = f"/v1/projects/{project}"
     cap = 5_000_000
@@ -913,10 +972,10 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
         assert headers.get_all("Retry-After") == ["5"], headers
         assert_private_response(headers)
 
-    def wait(count_query, expected):
-        until = monotonic() + 6
+    def wait(count_query, expected, *, timeout=6, **values):
+        until = monotonic() + timeout
         while monotonic() < until:
-            if query_db(count_query) == str(expected):
+            if query_db(count_query, **values) == str(expected):
                 return
             sleep(0.04)
         raise AssertionError(f"Expected {expected} blocked transactions for {count_query}")
@@ -967,9 +1026,81 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
     assert call(peer, accepted["status_url"], 200, headers=auth)[0]["status"] == "succeeded"
 
     assert operator("resume") == "admissions: open"
-    assert submit(port, blocked_key, 202)[0]["id"] != accepted["id"]
     print("PASS cell pause fenced new admissions across replicas, recovered receipts behind the fence, "
           "and let admitted workflows create children", flush=True)
+
+    account_keys = f"/v1/accounts/{account}/api_keys"
+    legacy_key, _ = call(port, account_keys, 200, method="POST", headers=session,
+                         body={"title": "Organization status fixture"})
+    account_auth = {"Authorization": f"Bearer {legacy_key['secret']}"}
+    session_history = f"/v1/requests{scope}&project_id={project}"
+    projects = "/v1/projects" + scope
+    call(port, "/v1/requests", 200, headers=account_auth)
+    call(port, session_history, 200, headers=session)
+    call(port, projects, 200, headers=session)
+
+    invitee_email = f"workflow-smoke-{token_hex(8)}@example.test"
+    invitee, other_account, other_project = provision(port, email=invitee_email)
+    invite, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=session,
+                     body={"email": invitee_email, "role": "member"})
+    control, _ = call(port, f"/v1/accounts/{other_account}/invitations", 200, method="POST", headers=invitee,
+                      body={"email": owner_email, "role": "admin"})
+    call(port, f"/v1/invitations/{control['invitation_id']}/accept", 200, method="POST", headers=session)
+    invite_code = f"/v1/invitations/{invite['code']}"
+    invite_token = "/v1/invitations/" + parse_qs(urlsplit(invite["join_url"]).query)["token"][0]
+    accept_invite = f"/v1/invitations/{invite['invitation_id']}/accept"
+    call(port, invite_code, 200)
+    call(port, invite_token, 200)
+    verify_mcp = mcp_account_fixture(port, session, account, project)
+
+    stop_worker()
+    queued, _ = submit(port, blocked_key, 202)
+    assert queued["id"] != accepted["id"]
+    next_app_key = {**app_key, "Idempotency-Key": token_hex(16)}
+    queued_run, _ = call(port, runs, 202, method="POST", headers=next_app_key, body=run_body)
+
+    def change_account_state(status, deleted=False):
+        query_db("UPDATE accounts SET status = :'status', "
+                 "deleted_at = CASE WHEN :'deleted'::boolean THEN clock_timestamp() END WHERE id = :'account'",
+                 status=status, deleted=str(deleted).lower(), account=account)
+
+    for status, deleted in (("closed", False), ("active", True), ("suspended", False)):
+        change_account_state(status, deleted)
+        for path, expected, credential in (
+            ("/v1/requests", 401, account_auth),
+            (queued["status_url"], 401, auth),
+            (queued_run["status_url"], 401, app_key),
+            (session_history, 404, session),
+            (projects, 404, session),
+            (account_keys, 404, session),
+        ):
+            _, denied = call(peer, path, expected, headers=credential)
+            assert_private_response(denied)
+        assert_private_response(submit(peer, blocked_key, 401)[1])
+        assert_private_response(call(peer, runs, 401, method="POST", headers=next_app_key, body=run_body)[1])
+        assert_private_response(call(peer, projects, 404, method="POST", headers=session,
+                                     body={"name": "Unavailable project"})[1])
+        call(peer, "/v1/auth/me", 200, headers=session)
+        call(peer, f"/v1/projects?account_id={other_account}", 200, headers=session)
+        call(peer, invite_code, 404)
+        call(peer, invite_token, 404)
+        call(peer, accept_invite, 400, method="POST", headers=invitee)
+        verify_mcp(False, f"{other_account}/{other_project}")
+
+    start_worker()
+    wait("SELECT count(*) FROM gateway_requests WHERE id = :'id' AND succeeded_at IS NOT NULL",
+         1, timeout=20, id=queued["id"])
+    wait("SELECT count(*) FROM workflow_runs WHERE id = :'id' AND status = 'succeeded'",
+         1, timeout=20, id=queued_run["id"])
+    change_account_state("active")
+    assert call(peer, queued["status_url"], 200, headers=auth)[0]["status"] == "succeeded"
+    assert call(peer, queued_run["status_url"], 200, headers=app_key)[0]["status"] == "succeeded"
+    call(peer, "/v1/requests", 200, headers=account_auth)
+    call(peer, session_history, 200, headers=session)
+    call(peer, accept_invite, 200, method="POST", headers=invitee)
+    verify_mcp(True, f"{other_account}/{other_project}")
+    print("PASS organization status gates scoped sessions, API keys, invitations and MCP "
+          "while admitted requests and workflows complete", flush=True)
 
 
 def verify_budget_reservations(port, peer, stop_worker, start_worker, query_db, hold_budget, receiver, check_rollout,
@@ -1680,6 +1811,11 @@ def rehearse(gateway, admin, directory, *, verification=None):
         with backpressure_api(gateway, directory, settings) as port:
             verify_admission_backpressure(port)
         settings["TOKENCRAFT_ENABLE_LEGACY_OPERATIONS"] = "true"
+        settings["TOKENCRAFT_MCP_ORIGIN"] = f"http://localhost:{api_port}"
+        settings["TOKENCRAFT_MCP_CLIENTS"] = json.dumps([{
+            "client_id": "workflow-smoke", "name": "Workflow fixture",
+            "redirect_uris": ["http://127.0.0.1:9/callback"],
+        }])
         scoped_catalog = directory / "scoped-catalog.json"
         catalog = json.loads(Path(profile["catalog"]).read_bytes())
         catalog["offers"].append({
