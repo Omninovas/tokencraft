@@ -2,7 +2,7 @@ import { gatewayRequest as request, gatewayResponse, isGatewayEndpointUnavailabl
 import { ApiError } from "@/lib/api";
 import { parseRetryAfter } from "@/lib/retryAfter";
 import type { DataHandling, DataRequirements, PolicyResolution, PolicySetting } from "@/lib/routing-policy";
-import { readModelReceipt, type ModelSubmission } from "./modelSubmission";
+import { imageEditPath, imageEditPreviewBody, readModelReceipt, type ModelSubmission } from "./modelSubmission";
 export { demoEnabled, errorMessage } from "@/lib/gateway";
 
 export type { Provider } from "@/lib/gateway";
@@ -121,7 +121,16 @@ export type RoutePreview = {
 export type ModelCatalog = {
   revision: string;
   providers?: Provider[];
-  models: { id: string; image: boolean; text: boolean; aspect_ratios: string[]; video?: VideoCapability[]; audio?: AudioCapability[]; mesh_formats?: string[] }[];
+  models: {
+    id: string;
+    image: boolean;
+    text: boolean;
+    aspect_ratios: string[];
+    image_edit_aspect_ratios?: string[];
+    video?: VideoCapability[];
+    audio?: AudioCapability[];
+    mesh_formats?: string[];
+  }[];
 };
 
 export type VideoCapability = {
@@ -408,14 +417,20 @@ export const comparisonApi = {
     scope ? `/v1/catalog/quotes/scoped?${new URLSearchParams({ ...scope, ...(clientRef ? { client_ref: clientRef } : {}) })}` : "/v1/catalog/quotes", {
     credentials: scope ? "include" : "omit", method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
   }),
+  imageEditQuote: (input: QuoteInput, prompt: string, sourceSha256: string, signal: AbortSignal, scope: ProjectScope, clientRef: string) =>
+    request<ModelQuote>(imageEditPath(scope), {
+      method: "POST", redirect: "error", signal,
+      headers: { "Content-Type": "application/json", ...(clientRef && { "X-TokenCraft-Client-Ref": clientRef }) },
+      body: imageEditPreviewBody(input, prompt, sourceSha256),
+    }),
   quote: (input: QuoteInput, signal: AbortSignal, scope?: ProjectScope) => request<Quote>(
     scope ? `/v1/quotes/scoped?${new URLSearchParams(scope)}` : "/v1/quotes", {
     credentials: scope ? "include" : "omit", method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
   }),
   async run(submission: ModelSubmission, signal: AbortSignal) {
-    const response = await gatewayResponse("/v1/model-requests", {
+    const response = await gatewayResponse(submission.path, {
       method: "POST", redirect: "error", signal,
-      headers: { "Content-Type": "application/json", "Idempotency-Key": submission.key },
+      headers: { "Content-Type": "application/json", "Idempotency-Key": submission.key, ...submission.headers },
       body: submission.body,
     });
     const id = await readModelReceipt(response);

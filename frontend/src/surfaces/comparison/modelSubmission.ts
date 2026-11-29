@@ -1,14 +1,24 @@
 import type { ProjectScope } from "@/lib/gateway";
 import type { PromptMode, Quote } from "./api";
 
-export type ModelSubmission = Readonly<{ key: string; body: string }>;
+export type ModelSubmission = Readonly<{ key: string; path: string; body: string; headers?: Record<string, string> }>;
+export type ImageEditSource = Readonly<{ sha256: string; base64: string }>;
 export type ModelSubmissionOptions = {
   clientRef: string;
   appRef: string;
   subscription: string | null;
   promptMode?: PromptMode;
   prompt: string;
+  imageSource?: ImageEditSource;
 };
+
+export function imageEditPath(scope: ProjectScope) {
+  return `/v1/image/edits?${new URLSearchParams(scope)}`;
+}
+
+export function imageEditPreviewBody(input: Quote["input"], prompt: string, sourceSha256: string) {
+  return JSON.stringify({ input, prompt, source_sha256: sourceSha256, dry_run: true });
+}
 
 export function parseClientReference(value: string): string | undefined {
   const reference = value.trim();
@@ -22,9 +32,25 @@ export function quoteExpired(expiresAt?: string, now = Date.now()) {
 export function prepareModelSubmission(
   scope: ProjectScope, quote: Pick<Quote, "id" | "input">, options: ModelSubmissionOptions,
 ): ModelSubmission {
-  const { clientRef, appRef, subscription, promptMode, prompt } = options;
+  const { clientRef, appRef, subscription, promptMode, prompt, imageSource } = options;
+  if (imageSource) {
+    return {
+      key: crypto.randomUUID(),
+      path: imageEditPath(scope),
+      headers: {
+        ...(clientRef && { "X-TokenCraft-Client-Ref": clientRef }),
+        ...(appRef && { "X-TokenCraft-App-Ref": appRef }),
+        ...(subscription && { "X-TokenCraft-Webhook-Subscription-Id": subscription }),
+      },
+      body: JSON.stringify({
+        input: quote.input, quote_id: quote.id, prompt,
+        source_sha256: imageSource.sha256, source_image_base64: imageSource.base64,
+      }),
+    };
+  }
   return {
     key: crypto.randomUUID(),
+    path: "/v1/model-requests",
     body: JSON.stringify({
       ...scope, input: quote.input, quote_id: quote.id, client_ref: clientRef || null, app_ref: appRef || undefined,
       delivery: subscription ? { webhook_subscription_id: subscription } : undefined,

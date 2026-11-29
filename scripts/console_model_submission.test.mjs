@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseClientReference, prepareModelSubmission, quoteExpired, readModelReceipt } from "../frontend/src/surfaces/comparison/modelSubmission.ts";
+import { imageEditPreviewBody, parseClientReference, prepareModelSubmission, quoteExpired, readModelReceipt } from "../frontend/src/surfaces/comparison/modelSubmission.ts";
 
 const requestId = "req_01m8des3gv2esdtx1bxekn3bqg";
 
@@ -46,4 +46,29 @@ test("an accepted receipt can be recovered from its header without a readable bo
   assert.equal(await readModelReceipt(new Response("{", { status: 200 })), null);
   assert.equal(await readModelReceipt(Response.json({ id: "bad-id" })), null);
   assert.equal(await readModelReceipt(new Response("{", { status: 503, headers })), null);
+});
+
+test("image edit quotes send a digest and replay snapshots keep the original source and attribution", () => {
+  const scope = { account_id: "acct-1", project_id: "project-1" };
+  const quote = { id: "sealed-quote", input: { model: "edit-model", workload: { kind: "image", count: 1, aspect_ratio: "1:1" } } };
+  const imageSource = { sha256: "a".repeat(64), base64: "b3JpZ2luYWw=" };
+  const options = { clientRef: "client-a", appRef: "editor", subscription: null, prompt: "Edit the image", imageSource };
+
+  const preview = JSON.parse(imageEditPreviewBody(quote.input, options.prompt, imageSource.sha256));
+  const submission = prepareModelSubmission(scope, quote, options);
+  scope.project_id = "other-project";
+  quote.input.model = "other-model";
+  imageSource.base64 = "bmV3";
+  options.clientRef = "client-b";
+
+  assert.deepEqual(preview, {
+    input: { model: "edit-model", workload: { kind: "image", count: 1, aspect_ratio: "1:1" } },
+    prompt: "Edit the image", source_sha256: "a".repeat(64), dry_run: true,
+  });
+  assert.equal(submission.path, "/v1/image/edits?account_id=acct-1&project_id=project-1");
+  assert.deepEqual(submission.headers, { "X-TokenCraft-Client-Ref": "client-a", "X-TokenCraft-App-Ref": "editor" });
+  assert.deepEqual(JSON.parse(submission.body), {
+    input: preview.input, prompt: preview.prompt, source_sha256: preview.source_sha256,
+    quote_id: "sealed-quote", source_image_base64: "b3JpZ2luYWw=",
+  });
 });

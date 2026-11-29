@@ -65,6 +65,8 @@ In Playground and Compare, use **Recover receipt** if the original submission ma
 
 ### Quote and submit a source image edit
 
+In Playground, choose **Image**, then **Edit image** when the project also has image generation routes. Select a PNG and enter the edit instructions to see the estimate. If receipt delivery fails, **Recover receipt** retries the original edit from the open page.
+
 Use `image_edit_aspect_ratios` in `GET /v1/catalog/models/scoped` to find models that can edit a source image. Select an allowed ratio and one to four outputs. Use a project key with `requests:submit`, or an authorized session with its account and project query parameters.
 
 Preview `POST /v1/image/edits` with this shape. Replace the example digest with the lowercase SHA-256 of your source PNG.

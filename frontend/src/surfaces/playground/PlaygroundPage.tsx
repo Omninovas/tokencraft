@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { ArrowDown, ArrowUpRight, AudioLines, Box, Clapperboard, FlaskConical, Image, LoaderCircle, Play, Terminal } from "lucide-react";
 import { Badge, Button, Card, Container, Input, Select, Textarea } from "@/components/ui";
@@ -11,12 +11,13 @@ import { comparisonApi, errorMessage, usd, type ModelCatalog, type ModelQuote, t
 import { statusNames } from "@/surfaces/comparison/RequestHistoryFilters";
 import { QuoteExpiry, useQuoteExpired } from "@/surfaces/comparison/QuoteExpiry";
 import { ReceiptRecovery } from "@/surfaces/comparison/ReceiptRecovery";
-import { parseClientReference } from "@/surfaces/comparison/modelSubmission";
+import { parseClientReference, type ImageEditSource } from "@/surfaces/comparison/modelSubmission";
 import { useModelSubmission } from "@/surfaces/comparison/useModelSubmission";
 import { ProjectPicker, ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
 import { defaultImageAspectRatio, modelChoices, modelPresets, modalityNames, presetLabels, type Modality, type ModelChoice } from "@/surfaces/requests/modelOptions";
 import { RequestWaterfall } from "@/surfaces/requests/RequestWaterfall";
 import { requestIsActive, useRequestStatus } from "@/surfaces/requests/useRequestListener";
+import { ImageEditSourceField } from "./ImageEditSourceField";
 import { ModelPicker } from "./ModelPicker";
 import { PlaygroundOutput } from "./PlaygroundOutput";
 
@@ -103,7 +104,7 @@ function ScopedPlayground() {
   }
 
   return (
-    <PlaygroundWorkspace key={JSON.stringify([scope.project_id, requestedModel])} scope={scope}
+    <PlaygroundWorkspace key={JSON.stringify([scope.account_id, scope.project_id, requestedModel])} scope={scope}
       requestedModel={requestedModel} boundClient={project.client_ref} canSubmit={canSubmit} />
   );
 }
@@ -128,6 +129,7 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
   const [catalogError, setCatalogError] = useState("");
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [selectedKind, setKind] = useState<Modality>();
+  const [editMode, setEditMode] = useState<boolean>();
   const [modelId, setModelId] = useState("");
   const [clientRef, setClientRef] = useState("");
   const [runError, setRunError] = useState("");
@@ -157,24 +159,28 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
     return () => controller.abort();
   }, [account_id, project_id, canSubmit, catalogVersion]);
 
-  const choices = useMemo(() => modelChoices(catalog), [catalog]);
+  const choices = useMemo(() => modelChoices(catalog, true), [catalog]);
   const modalities = Array.from(new Set(choices.map(([, choice]) => choice.kind)));
   const linkedChoice = choices.find(([, choice]) => choice.model === requestedModel);
   const publicModel = requestedModel && Object.hasOwn(MODEL_BY_SLUG, requestedModel) ? MODEL_BY_SLUG[requestedModel] : undefined;
   const kind = selectedKind ?? linkedChoice?.[1].kind ?? modalities[0];
-  const models = choices.filter(([, choice]) => choice.kind === kind);
+  const kindChoices = choices.filter(([, choice]) => choice.kind === kind);
+  const hasEdit = kind === "image" && kindChoices.some(([, choice]) => choice.imageEdit);
+  const hasGeneration = kindChoices.some(([, choice]) => !choice.imageEdit);
+  const editing = hasEdit && (!hasGeneration || (editMode ?? linkedChoice?.[1].imageEdit) === true);
+  const models = kindChoices.filter(([, choice]) => Boolean(choice.imageEdit) === editing);
   const selected = models.find(([id]) => id === modelId)
-    ?? (linkedChoice?.[1].kind === kind ? linkedChoice : undefined) ?? models[0];
+    ?? models.find(([, choice]) => choice.model === requestedModel) ?? models[0];
   const isActive = requestIsActive(trace?.status);
   const pending = submission.sending ? "submit" : canceling ? "cancel" : undefined;
   const busy = Boolean(pending || isActive || (requestId && !trace && (!traceError || retrying)));
   const attribution = boundClient ?? clientRef.trim();
 
-  function run(quote: ModelQuote, prompt: string, appRef: string) {
+  function run(quote: ModelQuote, prompt: string, appRef: string, imageSource?: ImageEditSource) {
     if (!canSubmit || busy || mutation.current) return;
     setRunError("");
     submission.submit(quote, {
-      clientRef: attribution, appRef, subscription: null, prompt,
+      clientRef: attribution, appRef, subscription: null, prompt, imageSource,
       promptMode: quote.prompt_mode === "fixture" ? undefined : quote.prompt_mode ?? undefined,
     });
   }
@@ -237,7 +243,17 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
                     </Button>;
                   })}
                 </div>
-                <ModelPicker key={kind} choices={models} selected={selected}
+                {hasEdit && hasGeneration && (
+                  <div role="group" aria-label="Image operation" className="grid grid-cols-2 gap-1 rounded-lg bg-surface2 p-1">
+                    {[false, true].map((edit) => (
+                      <Button key={String(edit)} type="button" size="sm" variant={editing === edit ? "secondary" : "ghost"}
+                        aria-pressed={editing === edit} onClick={() => { setEditMode(edit); setRunError(""); }}>
+                        {edit ? "Edit image" : "Generate image"}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+                <ModelPicker key={`${kind}/${editing}`} choices={models} selected={selected}
                   onChange={(id) => { setModelId(id); setRunError(""); }} />
                 <PlaygroundForm key={selected[0]} choice={selected[1]} scope={scope} clientRef={attribution}
                   clientDraft={clientRef} setClientDraft={setClientRef} boundClient={boundClient}
@@ -300,10 +316,12 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
   choice: ModelChoice; scope: ProjectScope; clientRef: string; clientDraft: string;
   setClientDraft: (value: string) => void; boundClient: string | null;
   busy: boolean; pending: boolean; recoveryPending: boolean; staleQuote?: ModelQuote;
-  onRun: (quote: ModelQuote, prompt: string, appRef: string) => void;
+  onRun: (quote: ModelQuote, prompt: string, appRef: string, imageSource?: ImageEditSource) => void;
 }) {
-  const { kind, model } = choice;
+  const { kind, model, imageEdit } = choice;
+  const promptId = useId();
   const [prompt, setPrompt] = useState("");
+  const [imageSource, setImageSource] = useState<ImageEditSource | null>(null);
   const [imageCount, setImageCount] = useState("1");
   const [ratioChoice, setRatioChoice] = useState("");
   const [presetChoice, setPresetChoice] = useState("");
@@ -319,6 +337,12 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
   const preset = (presets.find(([id]) => id === presetChoice) ?? presets[0])?.[1];
   const maxNanos = parseDollarCap(costCap);
   const validClient = parseClientReference(clientRef) !== undefined;
+  const validApp = parseClientReference(appRef) !== undefined;
+  const imageCountLimit = imageEdit ? 4 : 8;
+  const sourceSha = imageSource?.sha256;
+  const editPrompt = imageEdit ? prompt : "";
+  const editPromptTooLong = Boolean(imageEdit && new TextEncoder().encode(editPrompt).length > promptLimits.image);
+  const canQuoteEdit = Boolean(sourceSha && editPrompt.trim() && !editPromptTooLong);
 
   const quoteInput = useMemo<QuoteInput | null>(() => {
     if (maxNanos === undefined || !validClient) return null;
@@ -326,46 +350,54 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
     if (kind === "text" && validInteger(inputTokens, 128000) && validInteger(outputTokens, 64000)) {
       workload = { kind, max_input_tokens: Number(inputTokens), max_output_tokens: Number(outputTokens) };
     }
-    if (kind === "image" && validInteger(imageCount, 8)) {
+    if (kind === "image" && validInteger(imageCount, imageCountLimit)) {
       workload = { kind, count: Number(imageCount), aspect_ratio: ratio, max_relative_error_bps: null };
     }
     return workload ? { model, workload, provider: null, max_total_usd_nanos: maxNanos } : null;
-  }, [kind, model, inputTokens, outputTokens, imageCount, ratio, preset, maxNanos, validClient]);
-  const key = JSON.stringify([quoteInput, clientRef, revision]);
+  }, [kind, model, inputTokens, outputTokens, imageCount, imageCountLimit, ratio, preset, maxNanos, validClient]);
+  const key = JSON.stringify([quoteInput, clientRef, revision, sourceSha, editPrompt]);
   const current = evaluation?.key === key ? evaluation : undefined;
   const quote = current?.quote;
   const quoteIsExpired = useQuoteExpired(quote?.expires_at);
   const quoteIsStale = quote !== undefined && quote === staleQuote;
   const offer = quote?.candidates.find((candidate) => candidate.selected);
   const fixture = quote?.prompt_mode === "fixture";
-  const needsPrompt = Boolean(quote?.prompt_mode && !fixture);
+  const needsPrompt = imageEdit || Boolean(quote?.prompt_mode && !fixture);
+  const canRun = !busy && !recoveryPending && validApp && Boolean(offer) && !quoteIsExpired && !quoteIsStale
+    && (!needsPrompt || Boolean(prompt.trim())) && (!imageEdit || canQuoteEdit);
 
   useEffect(() => {
-    if (!quoteInput) return;
+    if (!quoteInput || (imageEdit && !canQuoteEdit)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      comparisonApi.modelQuote(quoteInput, controller.signal, scope, clientRef).then((value) => {
+      const estimate = imageEdit && sourceSha
+        ? comparisonApi.imageEditQuote(quoteInput, editPrompt, sourceSha, controller.signal, scope, clientRef)
+        : comparisonApi.modelQuote(quoteInput, controller.signal, scope, clientRef);
+      estimate.then((value) => {
         if (!controller.signal.aborted) setEvaluation({ key, quote: value });
       }).catch((cause) => {
         if (!controller.signal.aborted) setEvaluation({ key, error: errorMessage(cause) });
       });
     }, 250);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [quoteInput, scope, key, clientRef]);
+  }, [quoteInput, scope, key, clientRef, imageEdit, canQuoteEdit, sourceSha, editPrompt]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
-    if (!quote || !offer || busy || recoveryPending || (needsPrompt && !prompt.trim())) return;
-    onRun(quote, prompt, appRef.trim());
+    if (!quote || !canRun) return;
+    onRun(quote, prompt, appRef.trim(), imageSource ?? undefined);
   }
 
   return (
     <form className="space-y-4" onSubmit={submit}>
+      {imageEdit && <ImageEditSourceField onChange={setImageSource} />}
       {fixture ? <p className="rounded-lg bg-surface2 px-3 py-2 text-sm text-muted">This route returns a built-in fixture result.</p> : (
-        <label className={label}>{promptLabels[kind]}
-          <Textarea rows={5} maxLength={promptLimits[kind]} value={prompt} required={needsPrompt}
-            className="min-h-28 resize-y" placeholder={placeholders[kind]} onChange={(event) => setPrompt(event.target.value)} />
-        </label>
+        <div className={label}>
+          <label className="block" htmlFor={promptId}>{imageEdit ? "Edit instructions" : promptLabels[kind]}</label>
+          <Textarea id={promptId} rows={5} maxLength={promptLimits[kind]} value={prompt} required={needsPrompt}
+            className="min-h-28 resize-y" placeholder={imageEdit ? "Change the background to pale blue." : placeholders[kind]}
+            onChange={(event) => setPrompt(event.target.value)} />
+        </div>
       )}
       {kind === "image" && <div className="grid grid-cols-2 gap-3">
         <label className={label}>Aspect ratio
@@ -374,7 +406,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
           </Select>
         </label>
         <label className={label}>Image count
-          <Input type="number" min={1} max={8} value={imageCount} onChange={(event) => setImageCount(event.target.value)} required />
+          <Input type="number" min={1} max={imageCountLimit} value={imageCount} onChange={(event) => setImageCount(event.target.value)} required />
         </label>
       </div>}
       {kind === "text" && <div className="grid grid-cols-2 gap-3">
@@ -401,7 +433,8 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
               maxLength={64} placeholder="Optional" />
           </label>
           <label className={label}>App reference
-            <Input value={appRef} onChange={(event) => setAppRef(event.target.value)} maxLength={64} placeholder="Optional" />
+            <Input value={appRef} onChange={(event) => setAppRef(event.target.value)} maxLength={64} placeholder="Optional" aria-invalid={!validApp} />
+            {!validApp && <span className="text-xs text-rose-600 dark:text-rose-300">Use letters, numbers, dots, underscores, colons or hyphens. Start with a letter or number.</span>}
           </label>
         </div>
       </details>
@@ -412,15 +445,18 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
             <p className="text-xs text-muted">{offer.self_hosted ? "Self-hosted route" : offer.live ? "Provider route" : "Fixture route"}</p>
           </> : <p className="text-muted">{!validClient ? "Enter a valid client reference."
             : maxNanos === undefined ? "Enter a valid USD cap." : !quoteInput ? "Check the request settings."
+            : imageEdit && !sourceSha ? "Choose a source image for an estimate."
+            : editPromptTooLong ? "Keep the edit instructions within 4,000 bytes."
+            : imageEdit && !editPrompt.trim() ? "Describe the change for an estimate."
             : !current ? "Checking estimate…" : quote ? "No eligible route for these settings." : current.error}</p>}
           {(quote?.expires_at || quoteIsStale) && <p className="text-xs text-muted">
             <QuoteExpiry expiresAt={quote?.expires_at} expired={quoteIsExpired} stale={quoteIsStale} />
           </p>}
           {current && <button className="mt-0.5 text-xs text-brand underline" type="button" onClick={() => setRevision((value) => value + 1)}>Refresh estimate</button>}
         </div>
-        <Button type="submit" disabled={busy || recoveryPending || !offer || quoteIsExpired || quoteIsStale || (needsPrompt && !prompt.trim())}>
+        <Button type="submit" disabled={!canRun}>
           {pending ? <LoaderCircle className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden /> : <Play className="h-4 w-4" aria-hidden />}
-          {pending ? "Submitting…" : "Run model"}
+          {pending ? "Submitting…" : imageEdit ? "Run edit" : "Run model"}
         </Button>
       </div>
       {busy && !pending && <a href="#request-flow" className="inline-flex items-center gap-1 text-sm font-medium text-brand hover:underline">

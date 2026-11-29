@@ -5,6 +5,7 @@ export const modelNames: Record<string, string> = {
   studio_chat_demo: "Studio Chat",
   studio_text_chat: "Studio Chat",
   studio_flux_image: "FLUX Image",
+  flux_general_edit: "FLUX General",
   studio_video_demo: "Studio Video",
   studio_seedance_20: "Seedance 2.0",
   studio_audio_demo: "Studio Audio",
@@ -25,16 +26,22 @@ export type ModelChoice = {
   model: string;
   kind: Modality;
   aspectRatios: string[];
+  imageEdit?: true;
   video?: VideoCapability[];
   audio?: AudioCapability[];
   meshFormats?: string[];
 };
 
-export function modelChoices(catalog: ModelCatalog | null) {
+export function modelChoices(catalog: ModelCatalog | null, includeImageEdits = false) {
   const choices = new Map<string, ModelChoice>();
   for (const model of catalog?.models ?? []) {
     const base = { model: model.id, aspectRatios: model.aspect_ratios };
     if (model.image) choices.set(`${model.id}/image`, { ...base, kind: "image" });
+    if (includeImageEdits && model.image_edit_aspect_ratios?.length) {
+      choices.set(`${model.id}/image-edit`, {
+        model: model.id, kind: "image", imageEdit: true, aspectRatios: model.image_edit_aspect_ratios,
+      });
+    }
     if (model.text) choices.set(`${model.id}/text`, { ...base, kind: "text" });
     if (model.video?.length) choices.set(`${model.id}/video`, { ...base, kind: "video", video: model.video });
     if (model.audio?.length) choices.set(`${model.id}/audio`, { ...base, kind: "audio", audio: model.audio });
