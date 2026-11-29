@@ -18,6 +18,10 @@ use super::*;
 
 pub(crate) const MIN_PASSWORD_LEN: usize = 8;
 
+pub(crate) fn unique_constraint(error: &sqlx::Error, name: &str) -> bool {
+  matches!(error, sqlx::Error::Database(db) if db.is_unique_violation() && db.constraint() == Some(name))
+}
+
 /// First letter of the first word and first letter of the last word, uppercased — the
 /// person-name monogram (accounts.md §2).
 pub(crate) fn person_letters(name: Option<&str>) -> (Option<String>, Option<String>) {

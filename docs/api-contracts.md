@@ -26,6 +26,8 @@ Email and password changes, login-method changes, and device revocations recheck
 
 Password sign-in and signup for an existing user recheck the verified identity before issuing a session. SSO sign-in rechecks the connected provider identity. Existing-user signup commits invitation redemption and session creation together.
 
+Concurrent signup requests can resolve to the same user after verifying the saved password or the linked SSO subject. Each user can connect one identity per provider. An identity already connected to another user returns `409`.
+
 Verification and recovery each allow five link issuances per user per rolling hour, with a 60-second cooldown for the same verification address or recovery identity. An authenticated verification request at the limit returns `429` with `Retry-After`. Password-reset requests give the same `200` response whether a link was issued, delivery was suppressed, or the address is unknown. Suppressed requests leave previously issued links usable until their normal expiry or revocation.
 
 ## Manage project webhooks

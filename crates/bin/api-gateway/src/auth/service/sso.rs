@@ -32,59 +32,93 @@ pub struct SsoLoginArgs<'a> {
 /// NEVER on email. A matching email with no existing connection is a hard stop (no silent
 /// merge — prevents takeover).
 pub async fn oauth_login(pool: &db::PgPool, jwt: &JwtKeys, args: SsoLoginArgs<'_>, meta: &ReqMeta) -> ApiResult<AuthOutcome> {
-  let SsoLoginArgs { provider, provider_user_id, email, display_name } = args;
-  if provider != "google" && provider != "github" {
-    return Err(ApiError::BadRequest(format!("unsupported provider: {provider}")));
+  if args.provider != "google" && args.provider != "github" {
+    return Err(ApiError::BadRequest(format!("unsupported provider: {}", args.provider)));
   }
 
-  // 1. Existing connection → log in.
-  if let Some(conn) = sso::find_sso_by_provider_sub(pool, provider, provider_user_id).await? {
-    let invalid = || ApiError::Unauthorized("this sign-in connection is no longer available".into());
-    let mut tx = pool.begin().await?;
-    let user = users::lock_user_for_sign_in(&mut tx, &conn.user_id)
-      .await?
-      .ok_or_else(invalid)?;
-    if !sso::touch_sso_last_used(&mut *tx, &user.id, &conn.id).await? {
-      return Err(invalid());
+  if let Some(conn) = sso::find_sso_by_provider_sub(pool, args.provider, args.provider_user_id).await? {
+    return sign_in_connected(pool, jwt, conn, meta).await;
+  }
+  let email = canonicalize(args.email);
+  if users::find_user_by_email(pool, &email).await?.is_none() {
+    if let Some(outcome) = try_sso_signup(pool, jwt, &args, &email, meta).await? {
+      return Ok(outcome);
     }
-    let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::SsoLogin).await?;
-    tx.commit().await?;
-    return Ok(outcome);
   }
 
-  // 2. No connection but the email already has an account → do NOT merge.
-  let email_canon = canonicalize(email);
-  if users::find_user_by_email(pool, &email_canon).await?.is_some() {
-    return Err(ApiError::Conflict(
-      "an account with this email exists — log in to link this provider".into(),
-    ));
-  }
+  // A competing signup may have committed since the first lookup. Only the provider
+  // subject can identify the winning account.
+  let conn = sso::find_sso_by_provider_sub(pool, args.provider, args.provider_user_id)
+    .await?
+    .ok_or_else(|| ApiError::Conflict("sign in to your account to connect this provider".into()))?;
+  sign_in_connected(pool, jwt, conn, meta).await
+}
 
-  // 3. Genuinely new → create user (verified, no password) + connection + account atomically.
+async fn sign_in_connected(
+  pool: &db::PgPool,
+  jwt: &JwtKeys,
+  conn: sso::SsoConnection,
+  meta: &ReqMeta,
+) -> ApiResult<AuthOutcome> {
+  let invalid = || ApiError::Unauthorized("this sign-in connection is no longer available".into());
   let mut tx = pool.begin().await?;
-  let user = users::create_user(
+  let user = users::lock_user_for_sign_in(&mut tx, &conn.user_id).await?.ok_or_else(invalid)?;
+  if !sso::touch_sso_last_used(&mut *tx, &user.id, &conn.id).await? {
+    return Err(invalid());
+  }
+  let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::SsoLogin).await?;
+  tx.commit().await?;
+  Ok(outcome)
+}
+
+const PROVIDER_SUBJECT_CONSTRAINT: &str = "user_sso_connections_provider_provider_user_id_key";
+
+/// Provision a new account, or return control to the caller to resolve a concurrent signup.
+async fn try_sso_signup(
+  pool: &db::PgPool,
+  jwt: &JwtKeys,
+  args: &SsoLoginArgs<'_>,
+  email: &str,
+  meta: &ReqMeta,
+) -> ApiResult<Option<AuthOutcome>> {
+  let mut tx = pool.begin().await?;
+  let created = users::create_user(
     &mut *tx,
     users::NewUser {
-      email: email_canon,
-      email_clean: canonicalize_clean(email),
-      email_original: email.trim().to_string(),
+      email: email.to_owned(),
+      email_clean: canonicalize_clean(args.email),
+      email_original: args.email.trim().to_string(),
       password_hash: None,
-      display_name: display_name.map(str::to_string),
+      display_name: args.display_name.map(str::to_string),
       email_verified_at: Some(Utc::now()),
     },
   )
-  .await?;
-  sso::create_sso_connection(
+  .await;
+  let user = match created {
+    Ok(user) => user,
+    Err(error) if unique_constraint(&error, "users_email_key") => {
+      tx.rollback().await?;
+      return Ok(None);
+    }
+    Err(error) => return Err(error.into()),
+  };
+  if let Err(error) = sso::create_sso_connection(
     &mut *tx,
     sso::NewSsoConnection {
       user_id: &user.id,
-      provider,
-      provider_user_id,
-      provider_email: &canonicalize(email),
-      provider_user_display_name: display_name,
+      provider: args.provider,
+      provider_user_id: args.provider_user_id,
+      provider_email: email,
+      provider_user_display_name: args.display_name,
     },
   )
-  .await?;
+  .await {
+    if unique_constraint(&error, PROVIDER_SUBJECT_CONSTRAINT) {
+      tx.rollback().await?;
+      return Ok(None);
+    }
+    return Err(error.into());
+  }
   let account = accounts::create_account(
     &mut *tx,
     accounts::NewAccount { name: None, placeholder_business_name: &crate::business_names::random_business_name() },
@@ -94,7 +128,7 @@ pub async fn oauth_login(pool: &db::PgPool, jwt: &JwtKeys, args: SsoLoginArgs<'_
   provision_new_user(&mut tx, &user, &account, meta).await?;
   let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::SsoSignup).await?;
   tx.commit().await?;
-  Ok(outcome)
+  Ok(Some(outcome))
 }
 
 /// Link a VERIFIED SSO identity to the CURRENT user (accounts.md §5 flow 1/3). Connections
@@ -120,7 +154,16 @@ pub async fn link_sso(pool: &db::PgPool, auth: &AuthContext, args: SsoLoginArgs<
       provider_user_display_name: args.display_name,
     },
   )
-  .await?;
+  .await
+  .map_err(|error| {
+    if unique_constraint(&error, PROVIDER_SUBJECT_CONSTRAINT) {
+      ApiError::Conflict("this account is already connected to a different user".into())
+    } else if unique_constraint(&error, "user_sso_connections_user_id_provider_key") {
+      ApiError::Conflict("disconnect this provider before connecting another account".into())
+    } else {
+      error.into()
+    }
+  })?;
   user_audit_logs::create_user_audit_log(
     &mut *tx,
     user_audit_logs::NewUserAuditLog {

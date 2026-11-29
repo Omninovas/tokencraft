@@ -1,9 +1,7 @@
 //! Email/password signup incl. signup-as-login and invite redemption (accounts.md §3A, §4).
 
 
-use db_queries::{
-  accounts, members, users,
-};
+use db_queries::{accounts, members, users, Invitation, User};
 use enums::SessionCreationType;
 
 use crate::auth::email::{canonicalize, canonicalize_clean};
@@ -52,28 +50,17 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
 
   // Existing user? signup-as-login when the password is correct; otherwise route to login.
   if let Some(user) = users::find_user_by_email(pool, &email_canon).await? {
-    let duplicate = || ApiError::Conflict("an account with this email already exists — log in instead".into());
-    if !verify_password(args.password, user.password_hash.as_deref()).await? {
-      return Err(duplicate());
-    }
-    let mut tx = pool.begin().await?;
-    let user = recheck_password_user(&mut tx, &user).await?.ok_or_else(duplicate)?;
-    if let Some(inv) = &invitation {
-      accept_open_invitation(&mut tx, inv, &user.id, false, meta.ip.as_deref()).await?;
-    }
-    let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::Login).await?;
-    tx.commit().await?;
-    return Ok(outcome);
+    return sign_in_existing(pool, jwt, user, args.password, invitation.as_ref(), meta).await;
   }
 
   // Genuinely new — create everything atomically.
   let hash = hash_password(args.password).await?;
   let mut tx = pool.begin().await?;
 
-  let user = users::create_user(
+  let created = users::create_user(
     &mut *tx,
     users::NewUser {
-      email: email_canon,
+      email: email_canon.clone(),
       email_clean: canonicalize_clean(args.email),
       email_original: args.email.trim().to_string(),
       password_hash: Some(hash),
@@ -81,7 +68,16 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
       email_verified_at: None,
     },
   )
-  .await?;
+  .await;
+  let user = match created {
+    Ok(user) => user,
+    Err(error) if unique_constraint(&error, "users_email_key") => {
+      tx.rollback().await?;
+      let user = users::find_user_by_email(pool, &email_canon).await?.ok_or_else(duplicate_signup)?;
+      return sign_in_existing(pool, jwt, user, args.password, invitation.as_ref(), meta).await;
+    }
+    Err(error) => return Err(error.into()),
+  };
   match &invitation {
     // Normal signup: the user's own organization, with them as owner.
     None => {
@@ -104,6 +100,31 @@ pub async fn signup(pool: &db::PgPool, jwt: &JwtKeys, args: SignupArgs<'_>, meta
   let created_via =
     if invitation.is_some() { SessionCreationType::InvitedSignup } else { SessionCreationType::Signup };
   let outcome = start_session(&mut tx, jwt, user, meta, created_via).await?;
+  tx.commit().await?;
+  Ok(outcome)
+}
+
+fn duplicate_signup() -> ApiError {
+  ApiError::Conflict("an account with this email already exists — log in instead".into())
+}
+
+async fn sign_in_existing(
+  pool: &db::PgPool,
+  jwt: &JwtKeys,
+  user: User,
+  password: &str,
+  invitation: Option<&Invitation>,
+  meta: &ReqMeta,
+) -> ApiResult<AuthOutcome> {
+  if !verify_password(password, user.password_hash.as_deref()).await? {
+    return Err(duplicate_signup());
+  }
+  let mut tx = pool.begin().await?;
+  let user = recheck_password_user(&mut tx, &user).await?.ok_or_else(duplicate_signup)?;
+  if let Some(inv) = invitation {
+    accept_open_invitation(&mut tx, inv, &user.id, false, meta.ip.as_deref()).await?;
+  }
+  let outcome = start_session(&mut tx, jwt, user, meta, SessionCreationType::Login).await?;
   tx.commit().await?;
   Ok(outcome)
 }

@@ -22,6 +22,128 @@ use tower::ServiceExt; // oneshot
 use api_gateway::auth::token::JwtKeys;
 use api_gateway::AppState;
 
+async fn pending_signup(
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  email: &str,
+  password_hash: Option<String>,
+) -> db_queries::User {
+  let verified = password_hash.is_none().then(chrono::Utc::now);
+  let user = db_queries::users::create_user(&mut **tx, db_queries::users::NewUser {
+    email: email.to_owned(), email_clean: email.to_owned(), email_original: email.to_owned(),
+    password_hash, display_name: None, email_verified_at: verified,
+  }).await.unwrap();
+  let account = db_queries::accounts::create_account(&mut **tx, db_queries::accounts::NewAccount {
+    name: None, placeholder_business_name: "Signup Fixture",
+  }).await.unwrap();
+  db_queries::members::create_membership(&mut **tx, &account.id, &user.id, enums::MemberRole::Owner)
+    .await.unwrap();
+  user
+}
+
+#[tokio::test]
+async fn concurrent_password_signup_resolves_to_the_winning_account() {
+  const PASSWORD: &str = "signup-fixture-password";
+  let (app, pool) = app_and_pool().await;
+  let hash = api_gateway::auth::password::hash_password(PASSWORD).await.unwrap();
+  for matching in [true, false] {
+    let email = unique_email();
+    let mut held = pool.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+    let winner = pending_signup(&mut held, &email, Some(hash.clone())).await;
+    let password = if matching { PASSWORD } else { "another-fixture-password" };
+    let request = tokio::spawn(app.clone().oneshot(post(
+      "/v1/auth/signup", json!({ "email": email, "password": password }), None,
+    )));
+    wait_for_identity_lock(&pool, blocker).await;
+    held.commit().await.unwrap();
+
+    let response = timeout(Duration::from_secs(5), request).await.unwrap().unwrap().unwrap();
+    if matching {
+      assert_eq!(response.status(), StatusCode::CREATED);
+      assert!(session_cookie(&response).is_some());
+      assert_eq!(body_json(response).await["user"]["id"], winner.id.as_str());
+    } else {
+      assert_eq!(response.status(), StatusCode::CONFLICT);
+      assert!(session_cookie(&response).is_none());
+    }
+    let memberships = db_queries::members::list_memberships_for_user(&pool, &winner.id).await.unwrap();
+    assert_eq!(memberships.len(), 1);
+    let sessions = db_queries::sessions::list_live_sessions_for_user(&pool, &winner.id).await.unwrap();
+    assert_eq!(sessions.len(), usize::from(matching));
+  }
+}
+
+#[tokio::test]
+async fn concurrent_sso_signup_resolves_only_using_the_provider_subject() {
+  let (app, pool) = app_with_google().await;
+  for (same_email, same_subject) in [(true, true), (false, true), (true, false)] {
+    let email = unique_email();
+    let sub = id_core::mint("g");
+    let mut held = pool.begin().await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+    let winner = pending_signup(&mut held, &email, None).await;
+    db_queries::sso::create_sso_connection(&mut *held, db_queries::sso::NewSsoConnection {
+      user_id: &winner.id, provider: "google", provider_user_id: &sub,
+      provider_email: &email, provider_user_display_name: None,
+    }).await.unwrap();
+    let presented_email = if same_email { email.clone() } else { unique_email() };
+    let presented_sub = if same_subject { sub } else { id_core::mint("g") };
+    let request = tokio::spawn(app.clone().oneshot(post("/v1/auth/oauth/google/callback", json!({
+      "credential": google_credential(&presented_sub, &presented_email, "Fixture", true),
+    }), None)));
+    wait_for_identity_lock(&pool, blocker).await;
+    held.commit().await.unwrap();
+
+    let response = timeout(Duration::from_secs(5), request).await.unwrap().unwrap().unwrap();
+    if same_subject {
+      assert_eq!(response.status(), StatusCode::OK);
+      assert!(session_cookie(&response).is_some());
+      assert_eq!(body_json(response).await["user"]["id"], winner.id.as_str());
+    } else {
+      assert_eq!(response.status(), StatusCode::CONFLICT);
+      assert!(session_cookie(&response).is_none());
+      assert!(db_queries::sso::find_sso_by_provider_sub(&pool, "google", &presented_sub).await.unwrap().is_none());
+    }
+    if !same_email {
+      assert!(db_queries::users::find_user_by_email(&pool, &presented_email).await.unwrap().is_none());
+    }
+    let sessions = db_queries::sessions::list_live_sessions_for_user(&pool, &winner.id).await.unwrap();
+    assert_eq!(sessions.len(), usize::from(same_subject));
+  }
+}
+
+#[tokio::test]
+async fn concurrent_sso_link_conflict_keeps_the_winning_connection() {
+  let (app, pool) = app_with_google().await;
+  let response = app.clone().oneshot(post("/v1/auth/signup", json!({
+    "email": unique_email(), "password": "connection-fixture-password",
+  }), None)).await.unwrap();
+  assert_eq!(response.status(), StatusCode::CREATED);
+  let cookie = session_cookie(&response).unwrap();
+  let signed_in: ids::UserId = body_json(response).await["user"]["id"].as_str().unwrap().parse().unwrap();
+  let sub = id_core::mint("g");
+  let email = unique_email();
+  let mut held = pool.begin().await.unwrap();
+  let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+  let winner = pending_signup(&mut held, &email, None).await;
+  let connection = db_queries::sso::create_sso_connection(&mut *held, db_queries::sso::NewSsoConnection {
+    user_id: &winner.id, provider: "google", provider_user_id: &sub,
+    provider_email: &email, provider_user_display_name: None,
+  }).await.unwrap();
+  let request = tokio::spawn(app.oneshot(post("/v1/auth/login_methods/google", json!({
+    "credential": google_credential(&sub, &email, "Fixture", true),
+  }), Some(&cookie))));
+  wait_for_identity_lock(&pool, blocker).await;
+  held.commit().await.unwrap();
+
+  let response = timeout(Duration::from_secs(5), request).await.unwrap().unwrap().unwrap();
+  assert_eq!(response.status(), StatusCode::CONFLICT);
+  let linked = db_queries::sso::find_sso_by_provider_sub(&pool, "google", &sub).await.unwrap().unwrap();
+  assert_eq!(linked.id, connection.id);
+  assert_eq!(linked.user_id, winner.id);
+  assert!(db_queries::sso::list_sso_for_user(&pool, &signed_in).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn password_sign_in_rechecks_identity_before_creating_a_session() {
   const PASSWORD: &str = "signin-fixture-password";
@@ -768,6 +890,12 @@ async fn login_methods_link_and_unlink_google() {
   assert_eq!(linked["sso_connections"].as_array().unwrap().len(), 1);
   assert_eq!(linked["sso_connections"][0]["provider"], "google");
   let sso_id = linked["sso_connections"][0]["id"].as_str().unwrap().to_string();
+
+  let another = google_credential(&id_core::mint("g"), &unique_email(), "Fixture", true);
+  let conflict = app.clone().oneshot(post(
+    "/v1/auth/login_methods/google", json!({ "credential": another }), Some(&cookie),
+  )).await.unwrap();
+  assert_eq!(conflict.status(), StatusCode::CONFLICT);
 
   // Linking the same sub to a DIFFERENT user → 409, never a silent move.
   let other = app
