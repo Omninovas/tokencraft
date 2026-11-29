@@ -42,10 +42,10 @@ pub async fn read(
     let row = sqlx::query_as::<_, History>(
         "WITH scoped AS (
             SELECT CASE
-                WHEN c.expires_at <= statement_timestamp() THEN 'expired'
+                WHEN c.expires_at <= clock_timestamp() THEN 'expired'
                 WHEN r.content_removed_at IS NOT NULL THEN 'removed'
                 WHEN c.archive_at IS NULL THEN 'processing'
-                WHEN c.archive_at > statement_timestamp() THEN 'available'
+                WHEN c.archive_at > clock_timestamp() THEN 'available'
                 WHEN c.digest IS NULL THEN 'archiving'
                 ELSE 'archived' END AS phase,
                 c.archive_at, c.expires_at, c.target, c.digest, c.input, p.response_payload,

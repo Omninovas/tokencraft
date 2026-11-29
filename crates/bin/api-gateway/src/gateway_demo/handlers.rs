@@ -331,13 +331,18 @@ pub async fn result(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<NativeProviderResult>> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let id = parse_request_id(&raw)?;
-    Ok(Json(
-        requests::native_provider_result(&state.pool, providers.as_deref(), access.scope(), &id)
-            .await?,
-    ))
+    let result = requests::native_provider_result(&state.pool, providers.as_deref(), access.scope(), &id)
+        .await;
+    let current = access::ReadRecheck { state: &state, headers }
+        .authorize(access.scope(), Permission::ReadRequests)
+        .await?;
+    let result = result?;
+    result.confirm_current(&state.pool, current.scope(), &id).await?;
+    Ok(Json(result))
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

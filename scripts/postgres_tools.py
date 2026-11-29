@@ -1,5 +1,6 @@
-"""Locate a matching suite of PostgreSQL server and client executables."""
+"""Helpers for running disposable PostgreSQL fixtures."""
 
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
@@ -7,6 +8,20 @@ import subprocess
 
 
 SERVER_TOOLS = ("postgres", "initdb", "pg_ctl", "pg_isready", "createdb", "psql")
+
+
+@contextmanager
+def hold_database_locks(psql, directory, env, statement):
+    with subprocess.Popen(psql, cwd=directory, env=env, stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as holder:
+        try:
+            holder.stdin.write(f"SET statement_timeout = '5s';\nBEGIN;\n{statement}\nSELECT 'held';\n")
+            holder.stdin.flush()
+            assert holder.stdout.readline().strip() == "held"
+            yield
+        finally:
+            holder.stdin.close()
+            assert holder.wait(timeout=5) == 0
 
 
 def create_tls_files(directory, run):

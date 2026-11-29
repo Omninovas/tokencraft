@@ -328,7 +328,7 @@ pub(crate) struct HistoryQuery {
 
 enum View {
     Metadata,
-    Warm,
+    Warm(HeaderMap),
     Archive(HeaderMap),
 }
 
@@ -345,6 +345,7 @@ pub(crate) async fn get(
     caller: GatewayCaller,
     Query(query): Query<HistoryQuery>,
     RequestPath(raw): RequestPath<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<ContentHistory>> {
     let scope = ScopeQuery {
         account_id: query.account_id,
@@ -353,7 +354,7 @@ pub(crate) async fn get(
     let view = if query.metadata_only {
         View::Metadata
     } else {
-        View::Warm
+        View::Warm(headers)
     };
     read(state, runtime, caller, scope, raw, view).await
 }
@@ -392,7 +393,7 @@ async fn read(
     let unavailable =
         || ApiError::ServiceUnavailable("retained content storage is unavailable".into());
     let invalid = || ApiError::Internal("retained content failed integrity verification".into());
-    let row = records::read(&state.pool, access.scope(), &id, matches!(requested, View::Warm))
+    let row = records::read(&state.pool, access.scope(), &id, matches!(requested, View::Warm(_)))
         .await?
         .ok_or_else(not_found)?;
     let mut view = ContentHistory {
@@ -411,7 +412,7 @@ async fn read(
             && runtime.as_ref().and_then(|service| service.content_archive.as_ref())
                 .is_some_and(|store| store.permits_restore(&row.target));
     }
-    if matches!(requested, View::Metadata) || (matches!(requested, View::Warm) && view.phase != "available") {
+    if matches!(requested, View::Metadata) || (matches!(requested, View::Warm(_)) && view.phase != "available") {
         return Ok(Json(view));
     }
     let runtime = runtime.as_deref().ok_or_else(unavailable)?;
@@ -457,9 +458,22 @@ async fn read(
             media.archived_urls(&id);
             *output = serde_json::to_value(media).map_err(|_| invalid())?;
         }
-    } else {
-        view.input = decode("input", row.input.as_deref())?;
-        view.result = decode("result", row.output.as_deref())?;
+    } else if let View::Warm(headers) = requested {
+        let decoded = decode("input", row.input.as_deref()).and_then(|input| {
+            Ok((input, decode("result", row.output.as_deref())?))
+        });
+        let access = access::ReadRecheck { state: &state, headers }
+            .authorize(access.scope(), Permission::ReadRequests)
+            .await?;
+        let current = records::read(&state.pool, access.scope(), &id, false)
+            .await?
+            .ok_or_else(not_found)?;
+        if current.phase != "available" || current.target != row.target
+            || current.archive_at != view.archive_at || current.expires_at != view.expires_at
+        {
+            return Err(not_found());
+        }
+        (view.input, view.result) = decoded?;
     }
     Ok(Json(view))
 }

@@ -267,3 +267,22 @@ pub async fn provider_result(
     .fetch_optional(pool)
     .await
 }
+
+pub async fn provider_result_is_current(
+    pool: &PgPool,
+    scope: RequestScope<'_>,
+    request: &GatewayRequestId,
+    expires_at: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+             WHERE r.account_id = $1 AND r.project_id = $2 AND ($3::text IS NULL OR r.client_ref = $3)
+               AND r.id = $4 AND r.content_removed_at IS NULL AND p.response_payload IS NOT NULL
+               AND p.result_expires_at = $5 AND p.result_expires_at > clock_timestamp()
+           ) AS "current!""#,
+        scope.account.as_str(), scope.project.as_str(), scope.client_ref, request.as_str(), expires_at,
+    )
+    .fetch_one(pool)
+    .await
+}

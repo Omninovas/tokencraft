@@ -1144,6 +1144,28 @@ pub enum NativeProviderResult {
     },
 }
 
+impl NativeProviderResult {
+    pub(super) async fn confirm_current(
+        &self,
+        pool: &db::PgPool,
+        scope: RequestScope<'_>,
+        id: &GatewayRequestId,
+    ) -> ApiResult<()> {
+        let expires_at = match self {
+            Self::Chat(view) => view.expires_at,
+            Self::Media { expires_at, .. } => *expires_at,
+        };
+        if !gateway_requests::provider_result_is_current(pool, scope, id, expires_at).await? {
+            return Err(unavailable_provider_result());
+        }
+        Ok(())
+    }
+}
+
+fn unavailable_provider_result() -> ApiError {
+    ApiError::NotFound("request result is unavailable or expired".into())
+}
+
 pub async fn provider_result(
     pool: &db::PgPool,
     runtime: Option<&ProviderRuntime>,
@@ -1164,11 +1186,10 @@ pub async fn native_provider_result(
     scope: RequestScope<'_>,
     id: &GatewayRequestId,
 ) -> ApiResult<NativeProviderResult> {
-    let not_found = || ApiError::NotFound("request result is unavailable or expired".into());
-    let runtime = runtime.ok_or_else(not_found)?;
+    let runtime = runtime.ok_or_else(unavailable_provider_result)?;
     let stored = gateway_requests::provider_result(pool, scope, id)
         .await?
-        .ok_or_else(not_found)?;
+        .ok_or_else(unavailable_provider_result)?;
     let invalid = || ApiError::Internal("could not read stored provider result".into());
     let decoded = runtime
         .payloads

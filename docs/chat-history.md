@@ -62,7 +62,7 @@ The phase starts at `processing` and moves to `available` at the recorded outcom
 
 At day 395, the API reports `expired` and blocks reads before cleanup. An administrator can remove the content earlier, producing the `removed` phase. Cleanup deletes the archived objects and the gateway publishes a scoped removal signal for [customer data consumers](customer-data.md). Request status, usage, and trace metadata stay available.
 
-Archive retrieval and native artifact downloads check current read permission and retention again after the storage read. A logout, credential revocation, or loss of project or client access takes effect for a pending response at that check.
+Native results, warm history, archive retrieval, and artifact downloads check current read permission and retention again after loading content. A logout, credential revocation, or loss of project or client access takes effect for a pending response at that check. If warm history crosses its retention deadline during a read, a fresh metadata lookup returns its current phase.
 
 Keep a filesystem archive directory mounted until its managed history has expired and cleanup has finished. Backups and external copies have their own retention and deletion schedules.
 

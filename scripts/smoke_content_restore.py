@@ -12,7 +12,7 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from urllib.parse import urlencode, urlsplit
 
-from postgres_tools import postgres_bin
+from postgres_tools import hold_database_locks, postgres_bin
 import smoke_artifact_downloads as media
 from smoke_cell_faults import BucketHandler, Connector, HeldBucket, PIXELS, eventually, serve
 from smoke_connector_recovery import wait_for_status
@@ -425,9 +425,13 @@ def verify(gateway, directory, settings, session, account, project):
                    "a filesystem archive for download capacity checks", timeout=8)
         verify_read_capacity(port, auth, bucket, primary_id, primary_history, legacy_history, connector.audio)
 
-        warm_id, _ = submit_audio()
-        warm_result, _ = call(port, f"/v1/requests/{warm_id}/result", 200, headers=auth)
+        warm_id, warm_history = submit_audio()
+        result_path = f"/v1/requests/{warm_id}/result"
+        model_result_path = f"/v1/model-requests/{warm_id}/result"
+        warm_result, _ = call(port, result_path, 200, headers=auth)
         warm_url = warm_result["result"]["audio"]["url"]
+        warm, _ = call(port, warm_history, 200, headers=auth)
+        assert warm["phase"] == "available" and "input" in warm and warm["result"] == warm_result["result"]
         routes = f"/v1/requests/{kept}/content"
         read_key, _ = call(port, f"/v1/projects/{project}/service-principals" + admin_scope, 201,
                            method="POST", headers=session, body={
@@ -441,12 +445,31 @@ def verify(gateway, directory, settings, session, account, project):
             (warm_url, "GET", warm_object(bucket, warm_id)),
         )
         with hold_content_reads(port, bucket, reader, 401, reads) as pending:
-            call(port, f"/v1/projects/{project}/keys/{read_key['id']}" + admin_scope, 204,
-                 method="DELETE", headers=session)
+            database_reads = (result_path, model_result_path, warm_history)
+            with ThreadPoolExecutor(max_workers=len(database_reads)) as clients:
+                with hold_database_locks((psql, "-XqAtw", "-v", "ON_ERROR_STOP=1"),
+                                         directory, db_env, "LOCK TABLE gateway_provider_runs IN ACCESS EXCLUSIVE MODE;"):
+                    database_pending = [clients.submit(call, port, path, 401, headers=reader, timeout=8)
+                                        for path in database_reads]
+                    eventually(lambda: query(warm_id, """
+                        SELECT count(DISTINCT l.pid) = 3
+                        FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                        WHERE l.relation = 'gateway_provider_runs'::regclass AND NOT l.granted
+                          AND l.mode = 'AccessShareLock'
+                          AND (a.query LIKE 'SELECT p.response_payload AS %' OR a.query LIKE 'WITH scoped AS (%');
+                    """) == "t", "native and warm reads to reach PostgreSQL", timeout=4)
+                    call(port, f"/v1/projects/{project}/keys/{read_key['id']}" + admin_scope, 204,
+                         method="DELETE", headers=session)
+                assert_private_denials(database_pending, "unauthorized")
         assert_private_denials(pending, "unauthorized")
+        for path in (result_path, model_result_path):
+            assert call(port, path, 200, headers=auth)[0] == warm_result
+            call(port, path, 404, headers=sibling)
+        assert call(port, warm_history, 200, headers=auth)[0] == warm
+        call(port, warm_history, 404, headers=sibling)
         assert call(port, warm_url, 200, headers=auth)[0] == connector.audio
         assert call(port, routes + "/artifacts/0", 200, headers=auth)[0] == connector.audio
-        print("PASS a revoked project credential received private denials for all pending content reads")
+        print("PASS key revocation denied pending native results, warm history, and archive and artifact reads")
 
         def stop_worker():
             archive_worker.terminate()
@@ -454,6 +477,20 @@ def verify(gateway, directory, settings, session, account, project):
 
         workflow_read, workflow_key = verify_workflow_downloads(port, session, account, project, bucket, query, stop_worker)
         # Cleanup is stopped so expiry can be checked while ciphertext still exists.
+        query(warm_id, """
+            UPDATE gateway_content_history SET archive_at = clock_timestamp() - interval '1 second'
+            WHERE request_id = :'request';
+            UPDATE gateway_provider_runs SET result_expires_at = clock_timestamp() - interval '1 second'
+            WHERE request_id = :'request';
+        """)
+        assert query(warm_id, "SELECT response_payload IS NOT NULL FROM gateway_provider_runs "
+                              "WHERE request_id = :'request';") == "t"
+        for path in (result_path, model_result_path):
+            call(port, path, 404, headers=auth)
+        phase, _ = call(port, warm_history, 200, headers=auth)
+        assert phase["phase"] == "archiving" and {"input", "result"}.isdisjoint(phase)
+        print("PASS warm expiry stopped native result and retained content delivery before ciphertext cleanup")
+
         object_prefix = f"/fixture-bucket/tokencraft-content/v1/{primary_id}"
         expiring = (
             (primary_history + "/artifacts/0", "GET", object_prefix + "-0.tcm"),
