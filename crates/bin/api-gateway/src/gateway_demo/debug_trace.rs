@@ -166,7 +166,7 @@ impl Log {
             EventKind::MockProviderSubmitted => ("mock_provider.accepted", "The mock worker recorded provider acceptance.", Tone::Ok),
             EventKind::MockProviderCompleted => ("mock_provider.completed", "The mock worker recorded completion and usage.", Tone::Ok),
             EventKind::Canceled => ("request.canceled", "Gateway recorded the request cancellation.", Tone::Neutral),
-            EventKind::ProviderSubmitStarted => ("provider.submit_started", "Worker recorded the start of provider dispatch.", Tone::Active),
+            EventKind::ProviderSubmitStarted => ("provider.submit_started", "Gateway recorded provider dispatch.", Tone::Active),
             EventKind::ProviderCompleted => ("provider.completed", "Worker recorded provider completion.", Tone::Ok),
             EventKind::ProviderFailed => ("provider.failed", "Worker recorded a terminal failure.", Tone::Error),
             EventKind::ProviderOutcomeUnconfirmed => ("provider.outcome_unconfirmed", "The worker could not establish the provider outcome.", Tone::Warning),
@@ -307,9 +307,14 @@ fn assemble(
     let route = route_step(&request.quote, accepted.at);
 
     let queue_boundary = dispatch.or(terminal);
+    let queue_status = match (dispatch.is_some(), request.status) {
+        (true, _) => ("Dispatched", Tone::Ok),
+        (false, RequestStatus::Running) => ("Preparing dispatch", Tone::Active),
+        _ => (outcome_label, tone),
+    };
     let mut queue = Step::point("queue", "Queue wait", "dispatch worker").at(accepted.at)
         .until(queue_boundary.map(|event| event.at)).after("admission")
-        .status(if dispatch.is_some() { "Dispatched" } else { outcome_label }, if dispatch.is_some() { Tone::Ok } else { tone });
+        .status(queue_status.0, queue_status.1);
     if let Some(event) = queue_boundary {
         queue.log(Log::from_event(event));
     }

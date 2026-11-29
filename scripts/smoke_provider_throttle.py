@@ -390,9 +390,21 @@ def verify(gateway, directory, settings, session, account, project):
                 "SELECT dispatched_at = guarded_dispatch_at AND billable_dispatch_at IS NULL "
                 "AND connector_submit_started_at IS NULL FROM gateway_requests WHERE id = :'request'", request=request,
             ) == "t", "the paid job to be claimed before authorization", timeout=5)
+            preparing, _ = call(port, f"/v1/requests/{request}/trace", 200, headers=budget_auth)
             set_paused(True)
             result, _ = call(port, cancel_path, 200, method="POST", headers=budget_auth, body={})
             assert result["status"] == "canceled"
+
+        assert [event["kind"] for event in result["events"]] == ["accepted", "canceled"], (
+            "A canceled worker claim was recorded as a supplier submission")
+        assert preparing["evidence"]["status"] == "running"
+        assert preparing["evidence"]["summary"]["headline"] == "Preparing provider submission."
+        assert preparing["provider_path"]["attempts"][-1]["step_id"] == "queue"
+        canceled, _ = call(port, f"/v1/requests/{request}/trace", 200, headers=budget_auth)
+        steps = {step["id"]: step for step in canceled["evidence"]["steps"]}
+        assert "provider" not in steps and steps["outcome"]["parent_id"] == "queue"
+        assert steps["queue"]["ended_at"] == result["events"][-1]["at"]
+        assert canceled["provider_path"]["attempts"][-1]["step_id"] == "outcome"
 
         replay, _ = call(port, cancel_path, 200, method="POST", headers=budget_auth, body={})
         assert replay["status"] == "canceled" and replay["id"] == request
@@ -405,15 +417,25 @@ def verify(gateway, directory, settings, session, account, project):
         admitted = submit("boundary_image", **replacement)
         set_paused(False)
         wait_for_status(port, admitted, budget_auth, "succeeded", 8)
+        completed, _ = call(port, f"/v1/requests/{admitted['id']}", 200, headers=budget_auth)
+        started, = [event["at"] for event in completed["events"] if event["kind"] == "provider_submit_started"]
+        assert query(
+            "SELECT provider_submit_started_at = :'started' AND provider_submit_started_at >= dispatched_at "
+            "AND provider_submit_started_at = connector_submit_started_at FROM gateway_requests "
+            "WHERE id = :'request'", started=started, request=admitted["id"],
+        ) == "t"
         with connector.lock:
             assert connector.jobs[request] == 0 and connector.jobs[admitted["id"]] == 1
         assert reserved() == (org_before + price, price, price)
-        print("PASS cancelling an unsent paid claim released all three budgets and admitted a replacement")
+        print("PASS canceling an unsent claim released all three budgets and only the replacement recorded a send")
 
         # A historical dispatch without the guarded claim marker may have reached the supplier.
         query("UPDATE gateway_requests SET guarded_dispatch_at = NULL WHERE id = :'request'", request=request)
         assert reserved() == (org_before + 2 * price, 2 * price, 2 * price)
-        print("PASS budget accounting retained a canceled historical dispatch without a claim marker")
+        historical, _ = call(port, cancel_path, 200, method="POST", headers=budget_auth, body={})
+        assert [event["kind"] for event in historical["events"]] == [
+            "accepted", "provider_submit_started", "canceled"]
+        print("PASS budget accounting and trace retained a canceled historical dispatch without a claim marker")
 
 
 def main():

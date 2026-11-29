@@ -215,6 +215,10 @@ def verify(gateway, directory, settings, session, account, project, case):
                 assert operations(receipt) == [], "The connector received a blocked submission"
             detail, _ = call(port, f"/v1/requests/{receipt['id']}", 200, headers=caller)
             assert detail["upstream"]["error_code"] == expected_error
+            assert [event["kind"] for event in detail["events"]] == ["accepted", "provider_failed"]
+            trace, _ = call(port, f"/v1/requests/{receipt['id']}/trace", 200, headers=caller)
+            steps = {step["id"]: step for step in trace["evidence"]["steps"]}
+            assert "provider" not in steps and steps["outcome"]["parent_id"] == "queue"
 
         save("boundary", version)
         with hold_dispatch_boundary(directory, settings, account) as blocked:
@@ -241,7 +245,7 @@ def verify(gateway, directory, settings, session, account, project, case):
                      "change": {"kind": "exclude", "excluded": True},
                  })
         check_unsent(held, sibling_auth, "provider_blocked_by_policy")
-        print("PASS a project exclusion committed before authorization stopped the queued submission")
+        print("PASS a project exclusion stopped the queued submission and the trace ended before the provider")
 
 
 def main():

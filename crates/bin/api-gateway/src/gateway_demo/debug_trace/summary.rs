@@ -68,7 +68,8 @@ pub(super) fn summarize(
         Status::Queued => ("Queued", T::Active),
         Status::Running if completion_seen => ("Provider completed", T::Ok),
         Status::Running if acknowledged => ("Provider acknowledged", T::Active),
-        Status::Running => ("Running", T::Active),
+        Status::Running if present("provider") => ("Running", T::Active),
+        Status::Running => ("Preparing dispatch", T::Active),
         Status::Succeeded => ("Succeeded", T::Ok),
         Status::Canceled => ("Canceled", T::Neutral),
         Status::Failed => ("Failed", T::Error),
@@ -151,11 +152,17 @@ pub(super) fn summarize(
             "Inspect provider status",
             provider,
         ),
-        Status::Running => (
+        Status::Running if present("provider") => (
             "Provider dispatch started.",
             None,
             "Inspect dispatch",
             provider,
+        ),
+        Status::Running => (
+            "Preparing provider submission.",
+            None,
+            "Inspect dispatch preparation",
+            "queue",
         ),
         Status::AwaitingReconciliation if completion_seen => (
             "Provider completed. Artifact publication is unconfirmed.",

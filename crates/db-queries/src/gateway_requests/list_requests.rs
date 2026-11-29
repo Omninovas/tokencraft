@@ -28,7 +28,17 @@ SELECT r.id, r.project_id, r.client_ref, r.quote, r.created_at,
        r.app_ref, r.provider, lifecycle.status,
        cost.cost_state, r.webhook_subscription_id,
        coalesce(p.upstream_handle, a.provider_handle) AS provider_handle,
-       dispatch.submitted_at,
+       CASE
+         WHEN r.adapter = 'mock' THEN a.submitted_at
+         WHEN r.dispatched_at IS NULL THEN NULL
+         WHEN r.provider_submit_started_at >= r.dispatched_at THEN r.provider_submit_started_at
+         WHEN r.connector_submit_started_at >= r.dispatched_at THEN r.connector_submit_started_at
+         WHEN r.billable_dispatch_at >= r.dispatched_at THEN r.billable_dispatch_at
+         -- Retain legacy evidence and rows with downstream observations from older workers.
+         WHEN r.guarded_dispatch_at IS DISTINCT FROM r.dispatched_at
+           OR p.upstream_handle IS NOT NULL OR p.stream_started_at IS NOT NULL
+           OR p.compute_attempts <> '[]'::jsonb THEN r.dispatched_at
+       END AS submitted_at,
        r.succeeded_at AS completed_at, r.canceled_at, a.reported_usd_nanos,
        gateway_request_can_cancel(page.request) AS can_cancel,
        r.adapter, r.failed_at, r.uncertain_at, p.upstream_model,
@@ -98,15 +108,13 @@ CROSS JOIN LATERAL (
 
 const STATUS: &str = r#"
 CROSS JOIN LATERAL (
-  SELECT CASE WHEN r.adapter = 'mock' THEN a.submitted_at ELSE r.dispatched_at END AS submitted_at
-) dispatch
-CROSS JOIN LATERAL (
   SELECT CASE
            WHEN r.uncertain_at IS NOT NULL THEN 'awaiting_reconciliation'
            WHEN r.failed_at IS NOT NULL THEN 'failed'
            WHEN r.canceled_at IS NOT NULL THEN 'canceled'
            WHEN r.succeeded_at IS NOT NULL THEN 'succeeded'
-           WHEN dispatch.submitted_at IS NOT NULL THEN 'running'
+           WHEN (CASE WHEN r.adapter = 'mock' THEN a.submitted_at ELSE r.dispatched_at END)
+                IS NOT NULL THEN 'running'
            ELSE 'queued'
          END AS status
 ) lifecycle

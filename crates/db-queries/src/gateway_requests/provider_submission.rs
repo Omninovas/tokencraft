@@ -53,6 +53,7 @@ pub async fn begin_provider_submission(
                 AND $4 = coalesce((SELECT revision FROM gateway_routing_policies
                  WHERE account_id = r.account_id AND project_id = r.project_id ORDER BY revision DESC LIMIT 1), 0)
              AS ready,
+             greatest(r.dispatched_at, clock_timestamp()) AS submit_started_at,
              r.provider_credential_version IS NULL OR EXISTS (
                  SELECT 1 FROM gateway_provider_credentials c
                  WHERE (c.account_id, c.scope_id, c.adapter, c.binding_slot, c.version) =
@@ -65,10 +66,12 @@ pub async fn begin_provider_submission(
          ), boundary AS (
              UPDATE gateway_requests r
              SET dispatched_at = CASE WHEN decision.ready THEN r.dispatched_at END,
+                 provider_submit_started_at = CASE WHEN decision.ready THEN decision.submit_started_at
+                     ELSE r.provider_submit_started_at END,
                  billable_dispatch_at = CASE WHEN decision.ready AND r.estimated_usd_nanos > 0
-                     THEN coalesce(r.billable_dispatch_at, clock_timestamp()) ELSE r.billable_dispatch_at END,
+                     THEN coalesce(r.billable_dispatch_at, decision.submit_started_at) ELSE r.billable_dispatch_at END,
                  connector_submit_started_at = CASE WHEN decision.ready AND r.adapter = 'connector_queue'
-                     THEN greatest(r.dispatched_at, clock_timestamp()) ELSE r.connector_submit_started_at END
+                     THEN decision.submit_started_at ELSE r.connector_submit_started_at END
              FROM decision WHERE r.id = decision.id AND (NOT decision.ready OR decision.key_available)
              RETURNING r.id, decision.ready
          ), released AS (

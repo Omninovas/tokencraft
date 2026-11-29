@@ -1440,6 +1440,11 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
         "name": "Operations compute smoke", "scopes": ["requests:submit", "requests:read", "requests:cancel"],
     })
     bearer = {"Authorization": "Bearer " + principal["token"]}
+    send_evidence = directory / "chat-send-evidence.sql"
+    send_evidence.write_text("""
+        SELECT provider_submit_started_at = :'started' AND billable_dispatch_at IS NULL
+            AND connector_submit_started_at IS NULL FROM gateway_requests WHERE id = :'request';
+    """, encoding="utf-8")
     chat_ids = {}
     for model, expected in (("fixture-chat", "standby"), ("fixture-partner", "partner")):
         result, headers = call(api_port, "/v1/chat/completions", 200, method="POST",
@@ -1450,6 +1455,10 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
         assert result["choices"][0]["message"]["content"] == expected
         request_id = headers["TokenCraft-Request-Id"]
         chat_ids[expected] = request_id
+        request, _ = call(api_port, f"/v1/requests/{request_id}", 200, headers=bearer)
+        started, = [event["at"] for event in request["events"] if event["kind"] == "provider_submit_started"]
+        assert command(*psql, "-v", f"request={request_id}", "-v", f"started={started}",
+                       "-f", send_evidence, cwd=directory, env=pg_env) == "t"
         parent = provider_traceparent(api_port, request_id, bearer)
         observed = ("primary", "standby") if expected == "standby" else ("partner",)
         for label in observed:

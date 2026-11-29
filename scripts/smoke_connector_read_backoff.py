@@ -197,6 +197,14 @@ def verify(gateway, directory, settings, session, account, project):
                                        env=pg_env) == "t", "the free accepted job's poll delay", timeout=4)
             canceled, _ = call(api, free["status_url"] + "/cancel", 200, method="POST", headers=auth, body={})
             assert canceled["status"] == "canceled"
+            native_path = f"/v1/requests/{request}"
+            detail, _ = call(api, native_path, 200, headers=auth)
+            assert [event["kind"] for event in detail["events"]] == [
+                "accepted", "provider_submit_started", "canceled"]
+            trace, _ = call(api, native_path + "/trace", 200, headers=auth)
+            steps = {step["id"]: step for step in trace["evidence"]["steps"]}
+            assert steps["provider"]["started_at"] == detail["events"][1]["at"]
+            assert steps["outcome"]["parent_id"] == "provider"
             retained = directory / "canceled-provider-schedule.sql"
             retained.write_text("""
                 SELECT upstream_handle = :'request' AND accepted_at IS NOT NULL
@@ -206,7 +214,7 @@ def verify(gateway, directory, settings, session, account, project):
             assert command(*psql, "-v", f"request={request}", "-f", retained, cwd=directory, env=pg_env) == "t", (
                 "Canceling an accepted free request left its provider schedule active")
             assert len(connector.reads[request, "status"]) == 1
-        print("PASS cancellation cleared the accepted free job's schedule and retained its provider handle")
+        print("PASS cancellation cleared the accepted free job's schedule and retained its provider handle and trace")
         print("PASS status, artifact, and receipt reads honored Retry-After across callback and worker restart")
 
 
