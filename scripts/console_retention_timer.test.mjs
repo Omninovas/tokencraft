@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scheduleDeadline } from "../frontend/src/lib/deadline.ts";
+import { parseRetentionDeadline, scheduleDeadline } from "../frontend/src/lib/deadline.ts";
+
+test("missing or malformed retention deadlines are unavailable", () => {
+  for (const deadline of [undefined, null, "", "invalid"]) {
+    assert.equal(parseRetentionDeadline(deadline), 0);
+  }
+  assert.equal(parseRetentionDeadline("2030-01-01T00:00:00Z"), Date.UTC(2030, 0, 1));
+});
 
 test("a 30-day retention deadline stays inside the browser timer range", (t) => {
   const browserLimit = 2_147_483_647;

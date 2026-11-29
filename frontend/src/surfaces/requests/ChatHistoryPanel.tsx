@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { ArtifactButton } from "@/components/ArtifactButton";
 import { Button } from "@/components/ui";
 import { ApiError, isDefiniteClientRejection } from "@/lib/api";
-import { scheduleDeadline } from "@/lib/deadline";
+import { parseRetentionDeadline, scheduleDeadline } from "@/lib/deadline";
 import { errorMessage, gatewayRequest, withProject, type ProjectScope } from "@/lib/gateway";
 import type { ProviderResult } from "@/surfaces/comparison/api";
 
@@ -71,6 +71,7 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
   const [metadata, setMetadata] = useState<Metadata | null>();
   const [loadError, setLoadError] = useState("");
   const [content, setContent] = useState<SavedContent>();
+  const [readDeadline, setReadDeadline] = useState<number>();
   const [revealError, setRevealError] = useState("");
   const [busy, setBusy] = useState<"read" | "restore">();
   const pending = useRef<AbortController | null>(null);
@@ -98,6 +99,7 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
     setLoadError("");
     setRestoreUnconfirmed(false);
     setRestoreCheckError("");
+    setReadDeadline(undefined);
     clearContent();
     historyRequest<Metadata>(metadataPath, controller.signal).then((result) => {
       if (!controller.signal.aborted) setMetadata(result);
@@ -116,7 +118,8 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
   const phase = metadata?.phase;
   const restoreState = metadata?.restore?.state;
   const deadline = phase === "available" ? metadata?.archive_at : phase === "archived" ? metadata?.expires_at : null;
-  const cutoff = deadline ? Date.parse(deadline) : Infinity;
+  const readable = phase === "available" || phase === "archived";
+  const cutoff = readable ? Math.min(parseRetentionDeadline(deadline), readDeadline ?? Infinity) : Infinity;
   useEffect(() => {
     setCheckingRestore(false);
     if (phase !== "archived" || (restoreState !== "pending" && !restoreUnconfirmed)) return;
@@ -179,7 +182,7 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
   }, [metadataPath, phase, restoreState, restoreUnconfirmed, cutoff, revision, status, clearContent, reload]);
 
   useEffect(() => {
-    if (!Number.isFinite(cutoff)) return;
+    if (!Number.isFinite(cutoff) || cutoff === 0) return;
     let refreshTimer: number | undefined;
     const cancel = scheduleDeadline(cutoff, () => {
       clearContent();
@@ -197,7 +200,7 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
       setContent(undefined);
       return;
     }
-    if (pending.current || Date.now() >= cutoff || (phase !== "available" && phase !== "archived")) return;
+    if (pending.current || Date.now() >= cutoff || !readable) return;
     const controller = new AbortController();
     pending.current = controller;
     const archived = phase === "archived";
@@ -209,11 +212,13 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
         method: archived ? "POST" : "GET",
       });
       if (controller.signal.aborted) return;
-      const cutoff = archived ? result.expires_at : result.archive_at;
-      if (result.phase !== phase || (cutoff && Date.parse(cutoff) <= Date.now())) {
+      const resultDeadline = parseRetentionDeadline(archived ? result.expires_at : result.archive_at);
+      const currentCutoff = Math.min(cutoff, resultDeadline);
+      if (result.phase !== phase || currentCutoff <= Date.now()) {
         reload();
         return;
       }
+      setReadDeadline(currentCutoff);
       setContent(result);
     } catch (error) {
       if (controller.signal.aborted) return;
@@ -267,7 +272,10 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
       <Button type="button" variant="outline" size="sm" onClick={reload}>Retry history</Button>
     </div>
   ) : null;
-  const canRead = (phase === "available" || phase === "archived") && cutoff > Date.now();
+  const canRead = readable && cutoff > Date.now();
+  const observedDeadline = Number.isFinite(cutoff) && cutoff !== 0 ? new Date(cutoff).toISOString() : null;
+  const archiveAt = (phase === "available" && observedDeadline) || metadata.archive_at;
+  const expiresAt = (phase === "archived" && observedDeadline) || metadata.expires_at;
 
   const label = metadata.media ? "media" : "chat";
   return (
@@ -277,8 +285,8 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
         <p role="status" className="text-xs text-muted">{phaseLabels[metadata.phase]}</p>
       </div>
       <dl className="grid gap-2 text-xs sm:grid-cols-2">
-        {metadata.archive_at && <HistoryDate label={phase === "available" ? "Archives on" : "Archive date"} value={metadata.archive_at} />}
-        {metadata.expires_at && <HistoryDate label="Retention ends" value={metadata.expires_at} />}
+        {archiveAt && <HistoryDate label={phase === "available" ? "Archives on" : "Archive date"} value={archiveAt} />}
+        {expiresAt && <HistoryDate label="Retention ends" value={expiresAt} />}
       </dl>
       {canRead && <Button type="button" variant="outline" size="sm" aria-expanded={Boolean(content)}
         aria-controls={revealed} disabled={!!busy} onClick={() => void reveal()}>
@@ -342,9 +350,10 @@ function ArchiveRestoreControls({ progress, allowed, busy, unconfirmed, checking
 }
 
 function HistoryDate({ label, value }: { label: string; value: string }) {
+  const date = parseRetentionDeadline(value);
   return <div>
     <dt className="text-muted">{label}</dt>
-    <dd className="mt-1"><time dateTime={value}>{dateFormat.format(new Date(value))}</time></dd>
+    <dd className="mt-1">{date ? <time dateTime={value}>{dateFormat.format(date)}</time> : "Unavailable"}</dd>
   </div>;
 }
 

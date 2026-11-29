@@ -45,7 +45,8 @@ export function PlaygroundOutput({ scope, trace, requestId, submitting, selected
         <div><dt className="text-muted">{cost[0]}</dt><dd className="mt-0.5 font-mono">{cost[1]}</dd></div>
       </dl>
       {trace.upstream?.result_expires_at ? (
-        <RequestResult key={trace.id + trace.upstream.result_expires_at} scope={scope} id={trace.id} expiresAt={trace.upstream.result_expires_at} autoLoad />
+        <RequestResult key={JSON.stringify([scope.account_id, scope.project_id, trace.id, trace.upstream.result_expires_at])}
+          scope={scope} id={trace.id} expiresAt={trace.upstream.result_expires_at} autoLoad />
       ) : fixture ? <FixtureResult result={fixture} /> : <p className="text-sm text-muted">No stored output is available for this request.</p>}
     </div>
   );

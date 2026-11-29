@@ -1,5 +1,10 @@
 const maxTimerDelay = 2_147_483_647;
 
+export function parseRetentionDeadline(timestamp: string | null | undefined): number {
+  const parsed = timestamp ? Date.parse(timestamp) : NaN;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
 export function scheduleDeadline(timestamp: number, onDeadline: () => void, now = Date.now): () => void {
   let timer: number | undefined;
   function check() {

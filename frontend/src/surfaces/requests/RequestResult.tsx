@@ -1,49 +1,58 @@
 import { useEffect, useState } from "react";
 import { ArtifactButton } from "@/components/ArtifactButton";
 import { Button } from "@/components/ui";
-import { API_BASE_URL } from "@/lib/api";
-import { scheduleDeadline } from "@/lib/deadline";
+import { API_BASE_URL, ApiError } from "@/lib/api";
+import { parseRetentionDeadline, scheduleDeadline } from "@/lib/deadline";
 import { withProject, type ProjectScope } from "@/lib/gateway";
 import { comparisonApi, errorMessage, type ProviderAudio, type ProviderResult, type ProviderVideo } from "@/surfaces/comparison/api";
+
+const RESULT_READ_TIMEOUT_MS = 10_000;
 
 export function RequestResult({ scope, id, expiresAt, autoLoad = false }: {
   scope: ProjectScope; id: string; expiresAt: string; autoLoad?: boolean;
 }) {
-  const [data, setData] = useState<ProviderResult>();
+  const { account_id, project_id } = scope;
+  const [read, setRead] = useState<{ deadline: number; result?: ProviderResult["result"] }>();
   const [error, setError] = useState("");
   const [enabled, setEnabled] = useState(autoLoad);
   const [revision, setRevision] = useState(0);
-  const [expired, setExpired] = useState(() => Date.parse(expiresAt) <= Date.now());
   const [copyNotice, setCopyNotice] = useState("");
+  const deadline = Math.min(parseRetentionDeadline(expiresAt), read?.deadline ?? Infinity);
+  const expired = deadline <= Date.now();
 
   useEffect(() => {
-    const deadline = Date.parse(expiresAt);
-    if (!Number.isFinite(deadline)) {
-      setExpired(true);
-      return;
-    }
-    setExpired(deadline <= Date.now());
-    return scheduleDeadline(deadline, () => {
-      setData(undefined);
-      setExpired(true);
-    });
-  }, [expiresAt]);
+    if (expired) return;
+    return scheduleDeadline(deadline, () => setRead({ deadline }));
+  }, [deadline, expired]);
 
   useEffect(() => {
     if (!enabled || expired) return;
     const controller = new AbortController();
+    const timeout = AbortSignal.timeout(RESULT_READ_TIMEOUT_MS);
+    const signal = AbortSignal.any([controller.signal, timeout]);
     setError("");
-    comparisonApi.result(scope, id, controller.signal).then((value) => {
-      if (!controller.signal.aborted) setData(value);
+    setCopyNotice("");
+    void comparisonApi.result({ account_id, project_id }, id, signal).then((value) => {
+      if (controller.signal.aborted) return;
+      signal.throwIfAborted();
+      const cutoff = parseRetentionDeadline(value.expires_at);
+      setRead((current) => {
+        const deadline = Math.min(parseRetentionDeadline(expiresAt), current?.deadline ?? Infinity, cutoff);
+        return { deadline, result: deadline > Date.now() ? value.result : undefined };
+      });
     }).catch((cause) => {
-      if (!controller.signal.aborted) setError(errorMessage(cause));
+      if (controller.signal.aborted) return;
+      setError(timeout.aborted && !(cause instanceof ApiError) ? "Timed out reading the result." : errorMessage(cause));
     });
     return () => controller.abort();
-  }, [scope, id, enabled, expired, revision]);
+  }, [account_id, project_id, id, expiresAt, enabled, expired, revision]);
 
-  if (expired) return <p className="text-sm text-muted">The stored result has expired.</p>;
-  const result = enabled ? data?.result : undefined;
+  if (expired) return <p role="status" className="text-sm text-muted">
+    {deadline ? "The stored result has expired." : "The stored result is unavailable."}
+  </p>;
+  const result = enabled ? read?.result : undefined;
   const loading = enabled && !result && !error;
+  const availableUntil = new Date(deadline);
 
   async function copyText(text: string) {
     try {
@@ -58,11 +67,11 @@ export function RequestResult({ scope, id, expiresAt, autoLoad = false }: {
     <section className="space-y-3" aria-label="Provider result">
       <div className="flex flex-wrap items-center gap-2">
         {!autoLoad && <Button size="sm" variant="outline" disabled={loading} onClick={() => {
-          if (result) { setData(undefined); setEnabled(false); }
+          if (result) { setRead({ deadline }); setEnabled(false); }
           else if (error) setRevision((value) => value + 1);
           else setEnabled(true);
         }}>{loading ? "Reading…" : result ? "Hide result" : "Read result"}</Button>}
-        <p className="text-xs text-muted">Available until <time dateTime={expiresAt}>{new Date(expiresAt).toLocaleString()}</time></p>
+        <p className="text-xs text-muted">Available until <time dateTime={availableUntil.toISOString()}>{availableUntil.toLocaleString()}</time></p>
       </div>
       {autoLoad && loading && <p role="status" className="text-sm text-muted">Loading output…</p>}
       {result && ("images" in result ? (

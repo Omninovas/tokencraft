@@ -464,7 +464,7 @@ export const comparisonApi = {
       body: JSON.stringify({ revision, step_id: stepId }) },
   ),
   result: (scope: ProjectScope, id: string, signal: AbortSignal) => request<ProviderResult>(
-    `/v1/model-requests/${encodeURIComponent(id)}/result?${new URLSearchParams(scope)}`, { signal },
+    `/v1/model-requests/${encodeURIComponent(id)}/result?${new URLSearchParams(scope)}`, { signal, cache: "no-store" },
   ),
   cancel: (scope: ProjectScope, id: string, signal: AbortSignal) => request<Trace>(
     `/v1/model-requests/${encodeURIComponent(id)}/cancel?${new URLSearchParams(scope)}`,
