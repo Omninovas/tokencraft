@@ -9,6 +9,7 @@ from math import ceil
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, time
 from urllib.parse import urlsplit
 
@@ -52,30 +53,34 @@ class BackoffConnector(ConnectorHandler):
                 return self.reply(404, {})
             prompt = job["input"]["prompt"]
             reads = self.server.reads[request, operation]
-            seen = monotonic()
-            reads.append(seen)
+            reads.append(monotonic())
+            ordinal = len(reads)
             late_charge = prompt == "late-charge"
-            if (len(reads) == 1 and prompt == operation) or (late_charge and operation == "status" and len(reads) == 2):
-                seconds = 14 if operation == "lookup" else 8
-                now = time()
-                when = ceil(now + seconds) if operation == "artifact" else now + seconds
-                retry_at = seen + when - now
-                self.server.earliest[request, operation] = (len(reads), retry_at)
+        recheck = ordinal == 1 and prompt == f"recheck-{operation}"
+        if recheck and not self.server.release_rechecks.wait(timeout=8):
+            return self.reply(503, {})
+        if recheck or (ordinal == 1 and prompt == operation) or (late_charge and operation == "status" and ordinal == 2):
+            seconds = 12 if recheck else 14 if operation == "lookup" else 8
+            now = time()
+            when = ceil(now + seconds) if operation == "artifact" else now + seconds
+            retry_at = monotonic() + when - now
+            with self.server.lock:
+                self.server.earliest[request, operation] = (ordinal, retry_at)
                 if late_charge:
                     self.server.earliest[request, "artifact"] = (len(self.server.reads[request, "artifact"]), retry_at)
-                self.send_response(503 if operation == "artifact" else 429)
-                self.send_header("Retry-After", formatdate(when, usegmt=True) if operation == "artifact" else str(seconds))
-                self.send_header("Content-Length", "0")
-                self.end_headers()
-                return
+            self.send_response(503 if operation == "artifact" else 429)
+            self.send_header("Retry-After", formatdate(when, usegmt=True) if operation == "artifact" else str(seconds))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if operation == "lookup":
             return self.reply(200, {"version": 1, "request_id": request, "handle": request})
         if operation == "status":
             reply = {"version": 1, "status": "succeeded", "handle": request}
-            if not late_charge or len(reads) > 1:
+            if not late_charge or ordinal > 1:
                 reply["provider_charge"] = {"unit": "credit", "quantity": "1.25"}
             return self.reply(200, reply)
-        if late_charge and len(reads) == 1:
+        if late_charge and ordinal == 1:
             return self.reply(503, {})
         return self.reply(200, PIXELS, "image/png")
 
@@ -85,6 +90,7 @@ def verify(gateway, directory, settings, session, account, project):
     connector = Connector()
     connector.RequestHandlerClass = BackoffConnector
     connector.requests, connector.earliest, connector.reads = {}, {}, defaultdict(list)
+    connector.release_rechecks = Event()
     bindings = directory / "read-backoff-bindings.json"
     bindings.write_text(json.dumps({"version": 1, "bindings": [{
         "name": "example", "revision": "read-backoff", "origin": f"http://{HOST}:{connector.server_port}/",
@@ -111,6 +117,7 @@ def verify(gateway, directory, settings, session, account, project):
 
     with ExitStack() as stack:
         stack.enter_context(serve(connector))
+        stack.callback(connector.release_rechecks.set)
         stack.enter_context(service("read-backoff-api", [gateway], directory, settings, lambda: ready(api)))
         key, _ = call(api, f"/v1/projects/{project}/service-principals?account_id={account}", 201, method="POST",
                       headers=session, body={"name": "Read backoff",
@@ -214,6 +221,45 @@ def verify(gateway, directory, settings, session, account, project):
             assert command(*psql, "-v", f"request={request}", "-f", retained, cwd=directory, env=pg_env) == "t", (
                 "Canceling an accepted free request left its provider schedule active")
             assert len(connector.reads[request, "status"]) == 1
+
+            rechecks = {operation: submit(f"recheck-{operation}") for operation in ("status", "artifact")}
+            shorten_window = directory / "shorten-original-poll-window.sql"
+            shorten_window.write_text("""
+                UPDATE gateway_provider_runs SET poll_deadline = clock_timestamp() + interval '3 seconds'
+                WHERE request_id IN (:'status_id', :'artifact_id');
+            """, encoding="utf-8")
+            try:
+                eventually(lambda: all(connector.reads[receipt["id"], operation] for operation, receipt in rechecks.items()),
+                           "both accepted jobs to start their final reads", timeout=6)
+                command(*psql, "-v", f"status_id={rechecks['status']['id']}", "-v",
+                        f"artifact_id={rechecks['artifact']['id']}", "-f", shorten_window, cwd=directory, env=pg_env)
+            finally:
+                connector.release_rechecks.set()
+            for target in rechecks.values():
+                state = wait_for_status(api, target, auth, "awaiting_reconciliation", 8)
+                assert state["recheck"]["state"] == "available"
+
+        for target in rechecks.values():
+            request = target["id"]
+            recheck_path = f"/v1/projects/{project}/requests/{request}/recheck?account_id={account}"
+            call(api, recheck_path, 202, method="POST", headers=session, body={})
+            call(api, recheck_path, 409, method="POST", headers=session, body={})
+            pending, _ = call(api, f"/v1/requests/{request}", 200, headers=auth)
+            assert pending["status"] == "awaiting_reconciliation" and pending["recheck"]["state"] == "pending"
+            callback = connector.requests[request]["completion"]
+            call(api, callback["path"], 204, method="POST", body={"version": 1},
+                 headers={"Authorization": "Bearer " + callback["token"]})
+
+        with service("read-backoff-recheck-worker", [gateway], directory, worker, lambda: ready(worker_port)):
+            for operation, target in rechecks.items():
+                state = wait_for_status(api, target, auth, "succeeded", 18)
+                assert state["recheck"]["state"] == "finished"
+                assert read_image(api, target, auth) == PIXELS
+                request = target["id"]
+                assert connector.jobs[request] == 1 and len(connector.reads[request, operation]) == 2
+                assert len(connector.reads[request, "status"]) == (1 if operation == "artifact" else 2)
+        confirm_delays()
+        print("PASS operator rechecks kept explicit status and artifact delays beyond the original polling deadline")
         print("PASS cancellation cleared the accepted free job's schedule and retained its provider handle and trace")
         print("PASS status, artifact, and receipt reads honored Retry-After across callback and worker restart")
 

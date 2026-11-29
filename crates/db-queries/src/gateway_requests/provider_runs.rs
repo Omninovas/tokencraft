@@ -204,7 +204,10 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
          )
          UPDATE gateway_provider_runs p SET
              request_payload = CASE WHEN current.action = 'requeue' THEN p.request_payload END, lease_until = NULL,
-             poll_after = NULL, poll_deadline = NULL, poll_retry_after = NULL,
+             poll_after = NULL, poll_deadline = NULL,
+             poll_retry_after = CASE WHEN current.action = 'uncertain' AND current.acknowledged
+                 AND p.recheck_requested_at IS NULL AND p.poll_retry_after > statement_timestamp()
+                 THEN p.poll_retry_after END,
              error_code = CASE WHEN current.action IN ('requeue', 'canceled') THEN p.error_code
                WHEN current.action = 'queue_expired' THEN 'queued_payload_expired'
                WHEN current.acknowledged THEN 'provider_poll_deadline'

@@ -246,6 +246,7 @@ pub async fn defer_queue_poll(
         PollRetry::Retry => (None, None),
         PollRetry::RetryAfter(delay_ms) => (None, Some(delay_ms)),
     };
+    // Keep the full supplier delay so a later operator recheck can honor it.
     sqlx::query!(
         "WITH locked AS (
              SELECT id, uncertain_at FROM gateway_requests WHERE id = $1 AND adapter = $4
@@ -261,8 +262,8 @@ pub async fn defer_queue_poll(
                       ELSE clock_timestamp() + interval '1 second' END,
                  statement_timestamp() + $5::integer * interval '1 millisecond'
              )),
-             poll_retry_after = CASE WHEN $5 IS NOT NULL THEN least(p.poll_deadline,
-                 statement_timestamp() + $5::integer * interval '1 millisecond') END,
+             poll_retry_after = CASE WHEN $5 IS NOT NULL THEN
+                 statement_timestamp() + $5::integer * interval '1 millisecond' END,
              publication_retry_step = CASE WHEN p.result_observed_at IS NOT NULL
                  THEN least(4, p.publication_retry_step + 1)
                  ELSE p.publication_retry_step END,

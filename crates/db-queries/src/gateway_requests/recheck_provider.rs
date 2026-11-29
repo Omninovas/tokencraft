@@ -27,9 +27,8 @@ pub async fn recheck_provider(
              UPDATE gateway_provider_runs p SET
                recheck_requested_at = statement_timestamp(),
                recheck_unconfirmed_at = r.uncertain_at,
-               poll_after = statement_timestamp(),
+               poll_after = greatest(statement_timestamp(), p.poll_retry_after),
                poll_deadline = statement_timestamp() + interval '15 minutes',
-               poll_retry_after = NULL,
                publication_retry_step = 0
              FROM scoped r WHERE p.request_id = r.id
                AND r.adapter IN ('fal_queue', 'kinovi_queue', 'connector_queue')
