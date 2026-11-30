@@ -13,13 +13,13 @@ use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use super::access::{self, GatewayCaller, Permission, ScopeQuery};
+use super::access::{self, Access, GatewayCaller, Permission, ScopeQuery};
 use super::archive_blobs::{BAD_OBJECT, IO_ERROR};
 use super::artifact_storage::ArtifactStorage;
 use super::catalog::digest;
 use super::handlers::parse_request_id;
 use super::providers::ProviderRuntime;
-use super::read_capacity::input_asset_read;
+use super::read_capacity::{content_delivery, content_read, input_asset_read};
 use super::response_bytes;
 use super::sealed::SealedKeyRing;
 use super::SHA256_HEADER;
@@ -289,7 +289,7 @@ impl utoipa::ToSchema for ArtifactBytes {}
         ),
         (status = 404, description = "Artifact unavailable, expired, removed, or outside scope.", body = crate::error::GatewayError),
         (status = 503, description = "Artifact download capacity or storage temporarily unavailable.", body = crate::error::GatewayError,
-         headers(("Retry-After" = u8, description = "Seconds to wait when download slots are busy."))),
+         headers(("Retry-After" = u8, description = "Seconds to wait when a database read or download slot is busy."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
@@ -300,7 +300,6 @@ pub(super) async fn download(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path((raw, slot)): Path<(String, i16)>,
-    headers: HeaderMap,
 ) -> ApiResult<Response> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let request = parse_request_id(&raw)?;
@@ -313,7 +312,7 @@ pub(super) async fn download(
             slot,
         },
         &capacity,
-        Some(access::ReadRecheck { state: &state, headers }),
+        &access,
     )
     .await
 }
@@ -334,13 +333,30 @@ enum ArtifactRead {
     ReusableInput,
 }
 
-pub(super) async fn download_for_scope(
+impl ArtifactRead {
+    async fn load<T>(
+        self,
+        pool: &db::PgPool,
+        authority: Option<&Access>,
+        query: impl AsyncFnOnce(&mut sqlx::PgConnection) -> ApiResult<T>,
+    ) -> ApiResult<T> {
+        if matches!(self, Self::ReusableInput) {
+            input_asset_read(pool, query).await
+        } else if let Some(authority) = authority {
+            content_delivery(pool, authority, async |connection, _| query(connection).await).await
+        } else {
+            content_read(pool, query).await
+        }
+    }
+}
+
+async fn download_for_scope(
     input: ScopedDownload<'_>,
     capacity: &DownloadCapacity,
-    recheck: Option<access::ReadRecheck<'_>>,
+    authority: &Access,
 ) -> ApiResult<Response> {
     let permit = DownloadCapacity::acquire(&capacity.warm)?;
-    let (bytes, content_type, sha256) = read_warm_verified(input, ArtifactRead::ProjectDownload, recheck).await?;
+    let (bytes, content_type, sha256) = read_warm_verified(input, ArtifactRead::ProjectDownload, Some(authority)).await?;
     respond(content_type, sha256, response_bytes::from_vec(bytes, permit))
 }
 
@@ -373,26 +389,26 @@ pub(super) async fn download_workflow_output(
 
 async fn warm_record(
     input: ScopedDownload<'_>, read: ArtifactRead, with_payload: bool,
+    authority: Option<&Access>,
 ) -> ApiResult<Option<db_artifacts::Artifact>> {
     let ScopedDownload { pool, scope, request, slot, .. } = input;
-    match read {
-        ArtifactRead::ProjectDownload => Ok(db_artifacts::read(pool, scope, request, slot, with_payload).await?),
-        ArtifactRead::ClientDownload => Ok(db_artifacts::read_for_input(pool, scope, request, slot, with_payload).await?),
-        ArtifactRead::ReusableInput => input_asset_read(pool, async |connection| {
-            Ok(db_artifacts::read_for_input(connection, scope, request, slot, with_payload).await?)
-        }).await,
-    }
+    read.load(pool, authority, async |connection| {
+        Ok(match read {
+            ArtifactRead::ProjectDownload => db_artifacts::read(connection, scope, request, slot, with_payload).await?,
+            _ => db_artifacts::read_for_input(connection, scope, request, slot, with_payload).await?,
+        })
+    }).await
 }
 
 async fn read_warm_verified(
     input: ScopedDownload<'_>,
     read: ArtifactRead,
-    recheck: Option<access::ReadRecheck<'_>>,
+    authority: Option<&Access>,
 ) -> ApiResult<(Vec<u8>, String, String)> {
-    let ScopedDownload { pool, scope, runtime, request, slot } = input;
+    let ScopedDownload { pool, runtime, request, slot, .. } = input;
     let missing = || ApiError::NotFound("request artifact is unavailable or expired".into());
     let runtime = runtime.ok_or_else(missing)?;
-    let mut artifact = warm_record(input, read, true).await?.ok_or_else(missing)?;
+    let mut artifact = warm_record(input, read, true, None).await?.ok_or_else(missing)?;
     let invalid = || ApiError::Internal("could not verify stored artifact".into());
     let plain = warm_payload(pool, request, runtime.artifact_storage.as_deref(), &mut artifact)
         .await
@@ -407,12 +423,7 @@ async fn read_warm_verified(
             ).ok_or_else(invalid)
         });
     // Confirm current access and retention after the storage read.
-    let renewed = match recheck {
-        Some(check) => Some(check.authorize(scope, Permission::ReadRequests).await?),
-        None => None,
-    };
-    let current_scope = renewed.as_ref().map_or(scope, access::Access::scope);
-    let current = warm_record(ScopedDownload { scope: current_scope, ..input }, read, false)
+    let current = warm_record(input, read, false, authority)
         .await?.ok_or_else(missing)?;
     if current.sha256 != artifact.sha256 || current.byte_length != artifact.byte_length
         || current.content_type != artifact.content_type
@@ -463,7 +474,7 @@ pub(super) fn verify_payload(
     responses((status = 200, description = "Verified archived media", body = ArtifactBytes),
               (status = 409, description = "Object requires storage-side retrieval", body = crate::error::GatewayError),
               (status = 503, description = "Retained artifact download capacity or storage temporarily unavailable.", body = crate::error::GatewayError,
-               headers(("Retry-After" = u8, description = "Seconds to wait when download slots are busy."))),
+               headers(("Retry-After" = u8, description = "Seconds to wait when a database read or download slot is busy."))),
               (status = "default", response = super::RequestErrorResponse)),
 )]
 pub(crate) async fn download_archived(
@@ -472,13 +483,12 @@ pub(crate) async fn download_archived(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path((raw, slot)): Path<(String, i16)>,
-    headers: HeaderMap,
 ) -> ApiResult<Response> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let request = parse_request_id(&raw)?;
     read_archive_verified(ScopedDownload {
         pool: &state.pool, scope: access.scope(), runtime: runtime.as_deref(), request: &request, slot,
-    }, ArtifactRead::ProjectDownload, Some(access::ReadRecheck { state: &state, headers })).await?.respond()
+    }, ArtifactRead::ProjectDownload, Some(&access)).await?.respond()
 }
 
 struct VerifiedArchive {
@@ -495,26 +505,25 @@ impl VerifiedArchive {
 }
 
 async fn archive_record(
-    input: ScopedDownload<'_>, read: ArtifactRead,
+    input: ScopedDownload<'_>, read: ArtifactRead, authority: Option<&Access>,
 ) -> ApiResult<Option<db_artifacts::ArchivedArtifact>> {
     let ScopedDownload { pool, scope, request, slot, .. } = input;
-    match read {
-        ArtifactRead::ProjectDownload => Ok(db_artifacts::read_archived(pool, scope, request, slot).await?),
-        ArtifactRead::ClientDownload => Ok(db_artifacts::read_archived_for_input(pool, scope, request, slot).await?),
-        ArtifactRead::ReusableInput => input_asset_read(pool, async |connection| {
-            Ok(db_artifacts::read_archived_for_input(connection, scope, request, slot).await?)
-        }).await,
-    }
+    read.load(pool, authority, async |connection| {
+        Ok(match read {
+            ArtifactRead::ProjectDownload => db_artifacts::read_archived(connection, scope, request, slot).await?,
+            _ => db_artifacts::read_archived_for_input(connection, scope, request, slot).await?,
+        })
+    }).await
 }
 
 async fn read_archive_verified(
-    input: ScopedDownload<'_>, read: ArtifactRead, recheck: Option<access::ReadRecheck<'_>>,
+    input: ScopedDownload<'_>, read: ArtifactRead, authority: Option<&Access>,
 ) -> ApiResult<VerifiedArchive> {
-    let ScopedDownload { scope, runtime, request, slot, .. } = input;
+    let ScopedDownload { runtime, request, slot, .. } = input;
     let missing = || ApiError::NotFound("archived artifact is unavailable or expired".into());
     let invalid = || ApiError::Internal("could not verify archived artifact".into());
     let runtime = runtime.ok_or_else(missing)?;
-    let record = archive_record(input, read).await?.ok_or_else(missing)?;
+    let record = archive_record(input, read, None).await?.ok_or_else(missing)?;
     let store = runtime.content_archive.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("retained content storage is unavailable".into())
     })?;
@@ -532,12 +541,7 @@ async fn read_archive_verified(
             )
             .ok_or_else(invalid)
         });
-    let renewed = match recheck {
-        Some(check) => Some(check.authorize(scope, Permission::ReadRequests).await?),
-        None => None,
-    };
-    let current_scope = renewed.as_ref().map_or(scope, access::Access::scope);
-    let current = archive_record(ScopedDownload { scope: current_scope, ..input }, read)
+    let current = archive_record(input, read, authority)
         .await?.ok_or_else(missing)?;
     if current.target != record.target || current.archive_sha256 != record.archive_sha256
         || current.sha256 != record.sha256 || current.byte_length != record.byte_length

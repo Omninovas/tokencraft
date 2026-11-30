@@ -33,8 +33,8 @@ pub struct History {
     pub output: Option<Vec<u8>>,
 }
 
-pub async fn read(
-    pool: &PgPool,
+pub async fn read<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
     scope: RequestScope<'_>,
     id: &GatewayRequestId,
     include_content: bool,
@@ -66,7 +66,7 @@ pub async fn read(
     .bind(scope.project.as_str())
     .bind(scope.client_ref)
     .bind(include_content)
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await?;
     Ok(row)
 }

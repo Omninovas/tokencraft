@@ -3,7 +3,7 @@ import { ArtifactButton } from "@/components/ArtifactButton";
 import { Button } from "@/components/ui";
 import { ApiError, isDefiniteClientRejection } from "@/lib/api";
 import { parseRetentionDeadline, scheduleDeadline } from "@/lib/deadline";
-import { errorMessage, gatewayRequest, withProject, type ProjectScope } from "@/lib/gateway";
+import { errorMessage, gatewayRequest, readGatewayWithBackoff, withProject, type ProjectScope } from "@/lib/gateway";
 import type { ProviderResult } from "@/surfaces/comparison/api";
 
 type Phase = "processing" | "available" | "archiving" | "archived" | "expired" | "removed";
@@ -39,11 +39,17 @@ const HISTORY_TIMEOUT_MS = 10_000;
 const RESTORE_POLL_MS = 15_000;
 const COLD_PENDING = "This archive is still in cold storage. Check the current restore before retrieving it again.";
 
-async function historyRequest<T>(path: string, parent: AbortSignal, init?: RequestInit) {
+async function historyRequest<T>(path: string, parent: AbortSignal, action?: "retrieve" | "restore") {
   const timeout = AbortSignal.timeout(HISTORY_TIMEOUT_MS);
   const signal = AbortSignal.any([parent, timeout]);
+  const request = () => gatewayRequest<T>(path, {
+    method: action ? "POST" : "GET", signal, cache: "no-store",
+    ...(action === "restore" ? { headers: { "Content-Type": "application/json" }, body: "{}" } : {}),
+  });
   try {
-    const result = await gatewayRequest<T>(path, { ...init, signal, cache: "no-store" });
+    const result = action === "restore" ? await request() : await readGatewayWithBackoff(request, {
+      backoff: { current: undefined }, expiresAt: performance.now() + HISTORY_TIMEOUT_MS, signal,
+    });
     signal.throwIfAborted();
     return result;
   } catch (error) {
@@ -208,9 +214,7 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
     setBusy("read");
     setRevealError("");
     try {
-      const result = await historyRequest<SavedContent>(path, controller.signal, {
-        method: archived ? "POST" : "GET",
-      });
+      const result = await historyRequest<SavedContent>(path, controller.signal, archived ? "retrieve" : undefined);
       if (controller.signal.aborted) return;
       const resultDeadline = parseRetentionDeadline(archived ? result.expires_at : result.archive_at);
       const currentCutoff = Math.min(cutoff, resultDeadline);
@@ -246,7 +250,7 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
     try {
       const restore = await historyRequest<RestoreProgress>(
         withProject(`${base}/restore`, project_id, account_id), controller.signal,
-        { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" },
+        "restore",
       );
       if (!controller.signal.aborted) {
         setMetadata((current) => current?.phase === "archived" ? { ...current, restore } : current);

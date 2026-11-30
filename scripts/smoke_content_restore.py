@@ -344,6 +344,53 @@ def verify(gateway, directory, settings, session, account, project):
         peer = loopback_port()
         stack.enter_context(service("restore-peer", [gateway], directory,
             dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}"), lambda: ready(peer)))
+
+        def waiting_content_reads():
+            return int(query(removed, """
+                SELECT count(*) FROM pg_stat_activity a JOIN pg_locks l ON l.pid = a.pid
+                WHERE l.relation = 'gateway_content_history'::regclass AND NOT l.granted
+                  AND (a.query LIKE 'WITH scoped AS (%' OR a.query LIKE 'SELECT a.content_type, a.byte_length%');
+            """))
+
+        db_lock = (psql, "-XqAtw", "-v", "ON_ERROR_STOP=1")
+        held_history = "LOCK TABLE gateway_content_history IN ACCESS EXCLUSIVE MODE;"
+        metadata = history + "?metadata_only=true"
+        initial = [(metadata, "GET"), (history + "/artifacts/0", "GET")]
+        more = [(history, "GET"), (history + "/retrieve", "POST"), *initial] * 2
+        with ThreadPoolExecutor(max_workers=10) as clients:
+            with hold_database_locks(db_lock, directory, db_env, held_history):
+                pending = [clients.submit(call, port, path, 503, method=method, headers=auth, timeout=4)
+                           for path, method in initial]
+                eventually(lambda: waiting_content_reads() == 2, "both content database reads to reach PostgreSQL", timeout=1.6)
+                pending.extend(clients.submit(call, port, path, 503, method=method, headers=auth, timeout=4)
+                               for path, method in more)
+                peak = waiting_content_reads()
+                for _ in range(5):
+                    sleep(0.04)
+                    peak = max(peak, waiting_content_reads())
+                assert peak == 2, f"{peak} retained content reads waited on PostgreSQL"
+                call(port, "/v1/projects" + admin_scope, 200, headers=session, timeout=2)
+                for request in pending:
+                    denied, headers = request.result(timeout=4)
+                    assert denied["error"]["code"] == "content_read_busy"
+                    assert headers.get_all("Retry-After") == ["2"]
+                    assert_private_response(headers)
+        assert call(port, metadata, 200, headers=auth)[0]["phase"] == "archived"
+        print("PASS retained history and artifact lookups shared two database slots and recovered after contention")
+
+        pending_key, _ = call(port, f"/v1/projects/{project}/service-principals" + admin_scope, 201,
+                              method="POST", headers=session, body={"name": "Waiting history reader",
+                                                                   "scopes": ["requests:read"]})
+        pending_auth = {"Authorization": "Bearer " + pending_key["token"]}
+        with ThreadPoolExecutor(max_workers=1) as clients:
+            with hold_database_locks(db_lock, directory, db_env, held_history):
+                pending = clients.submit(call, port, metadata, 401, headers=pending_auth, timeout=4)
+                eventually(lambda: waiting_content_reads() == 1, "the revoked metadata reader to reach PostgreSQL", timeout=1.6)
+                call(peer, f"/v1/projects/{project}/keys/{pending_key['id']}" + admin_scope, 204,
+                     method="DELETE", headers=session, timeout=2)
+            assert_private_denials([pending], "unauthorized")
+        print("PASS a history metadata read withheld the response after its waiting key was revoked")
+
         credentials = {"email": f"storage-fixture-{token_hex(8)}@example.test", "password": token_hex(24)}
         admin, _, _ = provision(port, **credentials)
         invitation, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=session,

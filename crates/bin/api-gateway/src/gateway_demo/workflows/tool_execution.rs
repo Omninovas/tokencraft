@@ -15,6 +15,7 @@ use super::{uploads, Security};
 use crate::error::{ApiError, ApiResult};
 use crate::gateway_demo::{
     artifacts::{self, ScopedDownload},
+    read_capacity::content_read,
     response_bytes,
 };
 
@@ -144,8 +145,13 @@ pub(super) async fn read_artifact(
 async fn verified_artifact(
     pool: &sqlx::PgPool, security: &Security, row: &db::Run, run: &WorkflowRunId, node: &str,
 ) -> ApiResult<(Vec<u8>, String, String)> {
-    let artifact = db::read_tool_artifact(pool, run, node).await?
-        .ok_or_else(|| ApiError::NotFound("workflow tool artifact is unavailable".into()))?;
+    decode_artifact(security, row, run, node, db::read_tool_artifact(pool, run, node).await?)
+}
+
+fn decode_artifact(
+    security: &Security, row: &db::Run, run: &WorkflowRunId, node: &str, artifact: Option<db::ToolArtifact>,
+) -> ApiResult<(Vec<u8>, String, String)> {
+    let artifact = artifact.ok_or_else(|| ApiError::NotFound("workflow tool artifact is unavailable".into()))?;
     let tag = artifact_binding(row, run, node, &artifact.content_type, &artifact.sha256);
     let bytes = security.payloads.open(&tag, &artifact.ciphertext).ok_or_else(runner::unavailable)?;
     if sha(&bytes) != artifact.sha256 {
@@ -174,7 +180,10 @@ pub(super) async fn download(
     pool: &sqlx::PgPool, security: &Security, row: &db::Run, node: &str, name: &str,
     permit: tokio::sync::OwnedSemaphorePermit,
 ) -> ApiResult<Response> {
-    let (bytes, content_type, sha256) = read_artifact(pool, security, row, node).await?;
+    let artifact = content_read(pool, async |connection| {
+        Ok(db::read_tool_artifact(connection, &row.id, node).await?)
+    }).await?;
+    let (bytes, content_type, sha256) = decode_artifact(security, row, &row.id, node, artifact)?;
     let extension = match content_type.as_str() {
         "image/png" => "png",
         "image/jpeg" => "jpg",

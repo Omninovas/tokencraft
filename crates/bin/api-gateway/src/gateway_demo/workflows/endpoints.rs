@@ -17,7 +17,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::super::{
     access as native_access, artifacts, catalog_refresh::CatalogStore, handlers, providers::ProviderRuntime, requests,
-    read_capacity::LockingRead, routing_policy::Policies, write_capacity::WriteKind,
+    read_capacity::{content_read, LockingRead}, routing_policy::Policies, write_capacity::WriteKind,
 };
 use super::graph::{Graph, InputValues, MediaReference, Output, Value, ValueType};
 use super::management::{self, ConsoleQuery, Project};
@@ -1022,10 +1022,13 @@ pub(super) async fn asset(
     let reader = access
         .reader(auth.as_ref(), query, Permission::Outputs)
         .await?;
-    let row = db::find_run(&state.pool, access.scope(&reader.account), &path.run)
-        .await?
-        .filter(|row| row.status == "succeeded" && reader.can_read(row))
-        .ok_or_else(management::missing)?;
+    let scope = access.scope(&reader.account);
+    let authority = reader.authority(auth.as_ref())?;
+    let row = content_read(&state.pool, async |connection| {
+        db::find_run(connection, scope, &path.run).await?
+            .filter(|row| row.status == "succeeded" && reader.can_read(row))
+            .ok_or_else(management::missing)
+    }).await?;
     let graph = management::decode(row.graph.clone())?;
     let progress = runner::State::read(&security, &row)?.ok_or_else(management::missing)?;
     let response = match graph
@@ -1052,23 +1055,18 @@ pub(super) async fn asset(
         }
         _ => return Err(management::missing()),
     };
-    let session = if headers.contains_key(header::AUTHORIZATION) {
-        None
-    } else {
-        Some(AuthContext::authenticate(&headers, &state).await?)
-    };
-    let current = access
-        .reader(session.as_ref(), ReadQuery {
-            account_id: Some(reader.account.clone()),
-            include_execution: false,
-        }, Permission::Outputs)
-        .await?;
-    if current.account != reader.account || !db::output_available(
-        &state.pool, access.scope(&current.account), &path.run, row.revision,
-        current.actor(),
-    ).await? {
-        return Err(management::missing());
-    }
+    let capacity = LockingRead::Content;
+    capacity.within_deadline(async {
+        let mut read = capacity.begin(&state.pool).await?;
+        let tx = read.transaction();
+        authority.lock_subject(tx, scope, invalid_credential).await?;
+        authority.lock_write(tx, scope, Permission::Outputs, false).await?;
+        if !db::output_available(&mut **tx, scope, &path.run, row.revision, reader.actor()).await? {
+            return Err(management::missing());
+        }
+        read.finish().await?;
+        Ok(())
+    }).await?;
     response
 }
 

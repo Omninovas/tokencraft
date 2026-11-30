@@ -68,14 +68,14 @@ pub(super) async fn insert(
     Ok(())
 }
 
-pub async fn read(
-    pool: &PgPool,
+pub async fn read<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
     scope: RequestScope<'_>,
     request: &GatewayRequestId,
     slot: i16,
     include_payload: bool,
 ) -> sqlx::Result<Option<Artifact>> {
-    read_scoped(pool, scope, request, slot, include_payload, false).await
+    read_scoped(exec, scope, request, slot, include_payload, false).await
 }
 
 pub async fn read_for_input<'e>(
@@ -199,13 +199,13 @@ pub struct ArchivedArtifact {
     pub target: String,
 }
 
-pub async fn read_archived(
-    pool: &PgPool,
+pub async fn read_archived<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
     scope: RequestScope<'_>,
     request: &GatewayRequestId,
     slot: i16,
 ) -> sqlx::Result<Option<ArchivedArtifact>> {
-    read_archived_scoped(pool, scope, request, slot, false).await
+    read_archived_scoped(exec, scope, request, slot, false).await
 }
 
 pub async fn read_archived_for_input<'e>(

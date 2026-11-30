@@ -22,8 +22,8 @@ pub async fn find_run<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 /// Confirm an output still belongs to the same retained checkpoint.
-pub async fn output_available(
-    pool: &sqlx::PgPool,
+pub async fn output_available<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
     scope: Scope<'_>,
     run: &WorkflowRunId,
     revision: i64,
@@ -40,6 +40,6 @@ pub async fn output_available(
         scope.account.as_str(), scope.project.as_str(), scope.workflow.as_str(), run.as_str(),
         revision, actor,
     )
-    .fetch_one(pool)
+    .fetch_one(exec)
     .await
 }

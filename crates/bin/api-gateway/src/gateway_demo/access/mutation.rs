@@ -42,13 +42,31 @@ impl Access {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> ApiResult<()> {
-        self.lock_authority(tx, Permission::SubmitRequests).await
+        self.lock_authority(tx, Permission::SubmitRequests).await.map(|_| ())
     }
 
     pub(in crate::gateway_demo) async fn lock_request_read_authority(
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> ApiResult<()> {
+        self.lock_authority(tx, Permission::ReadRequests).await.map(|_| ())
+    }
+
+    pub(in crate::gateway_demo) async fn lock_content_read_authority(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> ApiResult<bool> {
+        self.lock_mutation_subject(tx).await.map_err(|error| {
+            match (&self.authority, &error) {
+                (Authority::ProjectKey { .. }, ApiError::NotFound(_)) => {
+                    ApiError::Unauthorized("invalid project credential".into())
+                }
+                (Authority::AccountKey(_), ApiError::NotFound(_)) => {
+                    ApiError::Unauthorized("invalid API key".into())
+                }
+                _ => error,
+            }
+        })?;
         self.lock_authority(tx, Permission::ReadRequests).await
     }
 
@@ -56,7 +74,7 @@ impl Access {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> ApiResult<()> {
-        self.lock_authority(tx, Permission::ReadExports).await
+        self.lock_authority(tx, Permission::ReadExports).await.map(|_| ())
     }
 
     pub(in crate::gateway_demo) async fn lock_content_admin(
@@ -82,24 +100,26 @@ impl Access {
             return Err(ApiError::Internal("invalid cancellation authority".into()));
         }
         self.lock_mutation_subject(tx).await?;
-        self.lock_authority(tx, Permission::CancelRequests).await
+        self.lock_authority(tx, Permission::CancelRequests).await.map(|_| ())
     }
 
-    async fn lock_authority(&self, tx: &mut Transaction<'_, Postgres>, permission: Permission) -> ApiResult<()> {
+    // Only an administrator session can schedule a content restore.
+    async fn lock_authority(&self, tx: &mut Transaction<'_, Postgres>, permission: Permission) -> ApiResult<bool> {
         match &self.authority {
             Authority::Session { user, session, .. } => {
-                let project_client = self.lock_member(tx, user, permission).await?;
-                self.require_client_scope(project_client.as_deref(), None)?;
+                let project = self.lock_member(tx, user, permission).await?;
+                self.require_client_scope(project.client_ref.as_deref(), None)?;
                 lock_session(tx, user, session).await?;
+                return Ok(project.role == "admin");
             }
             Authority::Delegated { user, grant, access_hash } => {
-                let project_client = self.lock_member(tx, user, permission).await?;
+                let project = self.lock_member(tx, user, permission).await?;
                 let client_ref = gateway_mcp::lock_access(
                     tx, self.scope(), grant, user, access_hash, permission.as_str(),
                 )
                 .await?
                 .ok_or_else(|| ApiError::Unauthorized("invalid MCP credential".into()))?;
-                self.require_client_scope(project_client.as_deref(), client_ref.as_deref())?;
+                self.require_client_scope(project.client_ref.as_deref(), client_ref.as_deref())?;
             }
             Authority::AccountKey(key) => {
                 if !api_keys::lock_gateway_key(tx, self.scope(), key).await? {
@@ -113,7 +133,7 @@ impl Access {
             }
             Authority::Workflow => {}
         }
-        Ok(())
+        Ok(false)
     }
 
     async fn lock_member(
@@ -121,12 +141,12 @@ impl Access {
         tx: &mut Transaction<'_, Postgres>,
         user: &UserId,
         permission: Permission,
-    ) -> ApiResult<Option<String>> {
+    ) -> ApiResult<gateway_projects::MemberAccess> {
         let project = lock_member_project(tx, self.scope(), user).await?;
         if !role_allows(&project.role, permission) {
             return Err(ApiError::Forbidden(format!("requires {}", permission.as_str())));
         }
-        Ok(project.client_ref)
+        Ok(project)
     }
 
     fn require_client_scope(&self, project_client: Option<&str>, delegated_client: Option<&str>) -> ApiResult<()> {

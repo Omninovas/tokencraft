@@ -7257,7 +7257,7 @@
                   "format": "int32",
                   "minimum": 0
                 },
-                "description": "Seconds to wait when download slots are busy."
+                "description": "Seconds to wait when a database read or download slot is busy."
               }
             },
             "content": {
@@ -7550,6 +7550,26 @@
               }
             }
           },
+          "503": {
+            "description": "Retained content reads are busy or storage is unavailable.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait when the database read is busy."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/RequestErrorResponse"
           }
@@ -7642,7 +7662,7 @@
                   "format": "int32",
                   "minimum": 0
                 },
-                "description": "Seconds to wait when download slots are busy."
+                "description": "Seconds to wait when a database read or download slot is busy."
               }
             },
             "content": {
@@ -7807,6 +7827,26 @@
           },
           "409": {
             "description": "Object requires storage-side retrieval",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Retained content reads are busy or storage is unavailable.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait when the database read is busy."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {

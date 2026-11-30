@@ -33,6 +33,7 @@ static INPUT_ASSET_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static RECEIPT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static STATUS_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
 static RESULT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
+static CONTENT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static RESULT_BUFFERS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 
 struct Lane {
@@ -94,6 +95,10 @@ pub(super) struct ReadSignals {
     result_reads_capacity: usize,
     result_reads_rejected_total: u64,
     result_reads_timed_out_total: u64,
+    content_reads_active: usize,
+    content_reads_capacity: usize,
+    content_reads_rejected_total: u64,
+    content_reads_timed_out_total: u64,
     result_buffers_active: usize,
     result_buffers_capacity: usize,
     result_buffers_rejected_total: u64,
@@ -143,6 +148,10 @@ impl ReadCapacity {
             result_reads_capacity: RESULT_READS.limit,
             result_reads_rejected_total: RESULT_READS.rejected.load(Ordering::Relaxed),
             result_reads_timed_out_total: RESULT_READS.timed_out.load(Ordering::Relaxed),
+            content_reads_active: CONTENT_READS.active(),
+            content_reads_capacity: CONTENT_READS.limit,
+            content_reads_rejected_total: CONTENT_READS.rejected.load(Ordering::Relaxed),
+            content_reads_timed_out_total: CONTENT_READS.timed_out.load(Ordering::Relaxed),
             result_buffers_active: RESULT_BUFFERS.active(),
             result_buffers_capacity: RESULT_BUFFERS.limit,
             result_buffers_rejected_total: RESULT_BUFFERS.rejected.load(Ordering::Relaxed),
@@ -234,6 +243,29 @@ pub(super) async fn result_read<T>(
     scoped_read(pool, &RESULT_READS, || ApiError::ResultReadBusy, query).await
 }
 
+pub(super) async fn content_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    scoped_read(pool, &CONTENT_READS, || ApiError::ContentReadBusy, query).await
+}
+
+pub(super) async fn content_delivery<T>(
+    pool: &db::PgPool,
+    access: &super::access::Access,
+    query: impl AsyncFnOnce(&mut PgConnection, bool) -> ApiResult<T>,
+) -> ApiResult<T> {
+    let capacity = LockingRead::Content;
+    capacity.within_deadline(async {
+        let mut read = capacity.begin(pool).await?;
+        let tx = read.transaction();
+        let can_restore = access.lock_content_read_authority(tx).await?;
+        let result = query(&mut **tx, can_restore).await?;
+        read.finish().await?;
+        Ok(result)
+    }).await
+}
+
 pub(super) fn reserve_result_buffer() -> ApiResult<OwnedSemaphorePermit> {
     Arc::clone(&RESULT_BUFFERS.permits).try_acquire_owned().map_err(|_| {
         RESULT_BUFFERS.rejected.fetch_add(1, Ordering::Relaxed);
@@ -261,6 +293,7 @@ pub(super) enum LockingRead {
     Receipt,
     Status,
     Result,
+    Content,
 }
 
 impl LockingRead {
@@ -269,6 +302,7 @@ impl LockingRead {
             Self::Receipt => &RECEIPT_READS,
             Self::Status => &STATUS_READS,
             Self::Result => &RESULT_READS,
+            Self::Content => &CONTENT_READS,
         }
     }
 
@@ -277,6 +311,7 @@ impl LockingRead {
             Self::Receipt => ApiError::ReceiptRecoveryBusy,
             Self::Status => ApiError::StatusReadBusy,
             Self::Result => ApiError::ResultReadBusy,
+            Self::Content => ApiError::ContentReadBusy,
         }
     }
 

@@ -6,7 +6,6 @@ use std::{io, sync::Arc, time::Duration};
 
 use axum::{
     extract::{Extension, Path as RequestPath, Query, State},
-    http::HeaderMap,
     Json,
 };
 use chrono::{DateTime, Utc};
@@ -26,6 +25,7 @@ use super::{
     catalog::digest,
     handlers::parse_request_id,
     providers::{ProviderRuntime, MAX_ENCRYPTED_RESULT_BYTES},
+    read_capacity::{content_delivery, content_read},
     readiness::Readiness,
     RequestErrorResponse,
 };
@@ -269,8 +269,8 @@ pub(crate) struct HistoryQuery {
 
 enum View {
     Metadata,
-    Warm(HeaderMap),
-    Archive(HeaderMap),
+    Warm,
+    Archive,
 }
 
 #[utoipa::path(
@@ -278,7 +278,10 @@ enum View {
     summary = "Read retained content and deadlines",
     security(("project_api_key" = []), ("session_cookie" = []), ("api_key" = [])),
     params(("id" = String, Path, description = "Request ID"), HistoryQuery),
-    responses((status = 200, body = ContentHistory), (status = "default", response = RequestErrorResponse)),
+    responses((status = 200, body = ContentHistory),
+              (status = 503, description = "Retained content reads are busy or storage is unavailable.", body = crate::error::GatewayError,
+               headers(("Retry-After" = u32, description = "Seconds to wait when the database read is busy."))),
+              (status = "default", response = RequestErrorResponse)),
 )]
 pub(crate) async fn get(
     State(state): State<AppState>,
@@ -286,7 +289,6 @@ pub(crate) async fn get(
     caller: GatewayCaller,
     Query(query): Query<HistoryQuery>,
     RequestPath(raw): RequestPath<String>,
-    headers: HeaderMap,
 ) -> ApiResult<Json<ContentHistory>> {
     let scope = ScopeQuery {
         account_id: query.account_id,
@@ -295,7 +297,7 @@ pub(crate) async fn get(
     let view = if query.metadata_only {
         View::Metadata
     } else {
-        View::Warm(headers)
+        View::Warm
     };
     read(state, runtime, caller, scope, raw, view).await
 }
@@ -307,6 +309,8 @@ pub(crate) async fn get(
     params(("id" = String, Path, description = "Request ID"), ScopeQuery),
     responses((status = 200, body = ContentHistory),
               (status = 409, description = "Object requires storage-side retrieval", body = crate::error::GatewayError),
+              (status = 503, description = "Retained content reads are busy or storage is unavailable.", body = crate::error::GatewayError,
+               headers(("Retry-After" = u32, description = "Seconds to wait when the database read is busy."))),
               (status = "default", response = RequestErrorResponse)),
 )]
 pub(crate) async fn retrieve(
@@ -315,9 +319,8 @@ pub(crate) async fn retrieve(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     RequestPath(raw): RequestPath<String>,
-    headers: HeaderMap,
 ) -> ApiResult<Json<ContentHistory>> {
-    read(state, runtime, caller, scope, raw, View::Archive(headers)).await
+    read(state, runtime, caller, scope, raw, View::Archive).await
 }
 
 async fn read(
@@ -334,26 +337,31 @@ async fn read(
     let unavailable =
         || ApiError::ServiceUnavailable("retained content storage is unavailable".into());
     let invalid = || ApiError::Internal("retained content failed integrity verification".into());
-    let row = records::read(&state.pool, access.scope(), &id, matches!(requested, View::Warm(_)))
-        .await?
-        .ok_or_else(not_found)?;
+    let (row, restore) = content_read(&state.pool, async |connection| {
+        let row = records::read(&mut *connection, access.scope(), &id, matches!(requested, View::Warm))
+            .await?.ok_or_else(not_found)?;
+        let restore = if row.phase == "archived" && row.target.starts_with("s3_") {
+            content_restores::progress(connection, &id).await?.map(Into::into)
+        } else {
+            None
+        };
+        Ok((row, restore))
+    }).await?;
+    let restore_enabled = row.phase == "archived" && row.target.starts_with("s3_")
+        && runtime.as_ref().and_then(|service| service.content_archive.as_ref())
+            .is_some_and(|store| store.permits_restore(&row.target));
     let mut view = ContentHistory {
         media: row.media,
         phase: row.phase,
         archive_at: row.archive_at,
         expires_at: row.expires_at,
         can_restore: false,
-        restore: None,
+        restore,
         input: None,
         result: None,
     };
-    if view.phase == "archived" && row.target.starts_with("s3_") {
-        view.restore = content_restores::progress(&state.pool, &id).await?.map(Into::into);
-        view.can_restore = access.can_restore_content
-            && runtime.as_ref().and_then(|service| service.content_archive.as_ref())
-                .is_some_and(|store| store.permits_restore(&row.target));
-    }
-    if matches!(requested, View::Metadata) || (matches!(requested, View::Warm(_)) && view.phase != "available") {
+    if matches!(requested, View::Metadata) || (matches!(requested, View::Warm) && view.phase != "available") {
+        view.can_restore = content_delivery(&state.pool, &access, async |_, admin| Ok(admin && restore_enabled)).await?;
         return Ok(Json(view));
     }
     let runtime = runtime.as_deref().ok_or_else(unavailable)?;
@@ -368,52 +376,51 @@ async fn read(
             })
             .transpose()
     };
-    if let View::Archive(headers) = requested {
+    if matches!(requested, View::Archive) {
         let checksum = row
             .digest
             .filter(|_| view.phase == "archived")
             .ok_or_else(not_found)?;
         let store = runtime.content_archive.as_ref().ok_or_else(unavailable)?;
         let bytes = store.read(&row.target, format!("{id}.tch"), MAX_BUNDLE).await;
-        let access = access::ReadRecheck { state: &state, headers }
-            .authorize(access.scope(), Permission::ReadRequests).await?;
-        let current = records::read(&state.pool, access.scope(), &id, false)
-            .await?
-            .ok_or_else(not_found)?;
-        if current.phase != "archived" || current.target != row.target
-            || current.digest.as_deref() != Some(checksum.as_str())
-        {
-            return Err(not_found());
-        }
-        view.can_restore &= access.can_restore_content;
-        let bytes = bytes.map_err(archive_error)?;
-        if digest(&bytes) != checksum {
-            return Err(invalid());
-        }
-        let (input, output) = unpack(&bytes).ok_or_else(invalid)?;
-        view.input = decode("input", Some(input))?;
-        view.result = decode("result", output)?;
-        if let Some(output) = view.result.as_mut().filter(|_| view.media) {
-            let mut media: MediaResult =
-                serde_json::from_value(output.take()).map_err(|_| invalid())?;
-            media.archived_urls(&id);
-            *output = serde_json::to_value(media).map_err(|_| invalid())?;
-        }
-    } else if let View::Warm(headers) = requested {
+        let decoded = (|| {
+            let bytes = bytes.map_err(archive_error)?;
+            if digest(&bytes) != checksum {
+                return Err(invalid());
+            }
+            let (input, output) = unpack(&bytes).ok_or_else(invalid)?;
+            let mut result = decode("result", output)?;
+            if let Some(output) = result.as_mut().filter(|_| view.media) {
+                let mut media: MediaResult =
+                    serde_json::from_value(output.take()).map_err(|_| invalid())?;
+                media.archived_urls(&id);
+                *output = serde_json::to_value(media).map_err(|_| invalid())?;
+            }
+            Ok((decode("input", Some(input))?, result))
+        })();
+        view.can_restore = content_delivery(&state.pool, &access, async |connection, admin| {
+            let current = records::read(connection, access.scope(), &id, false).await?.ok_or_else(not_found)?;
+            if current.phase != "archived" || current.target != row.target
+                || current.digest.as_deref() != Some(checksum.as_str())
+            {
+                return Err(not_found());
+            }
+            Ok(restore_enabled && admin)
+        }).await?;
+        (view.input, view.result) = decoded?;
+    } else {
         let decoded = decode("input", row.input.as_deref()).and_then(|input| {
             Ok((input, decode("result", row.output.as_deref())?))
         });
-        let access = access::ReadRecheck { state: &state, headers }
-            .authorize(access.scope(), Permission::ReadRequests)
-            .await?;
-        let current = records::read(&state.pool, access.scope(), &id, false)
-            .await?
-            .ok_or_else(not_found)?;
-        if current.phase != "available" || current.target != row.target
-            || current.archive_at != view.archive_at || current.expires_at != view.expires_at
-        {
-            return Err(not_found());
-        }
+        content_delivery(&state.pool, &access, async |connection, _| {
+            let current = records::read(connection, access.scope(), &id, false).await?.ok_or_else(not_found)?;
+            if current.phase != "available" || current.target != row.target
+                || current.archive_at != view.archive_at || current.expires_at != view.expires_at
+            {
+                return Err(not_found());
+            }
+            Ok(())
+        }).await?;
         (view.input, view.result) = decoded?;
     }
     Ok(Json(view))

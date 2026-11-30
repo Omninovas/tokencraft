@@ -61,6 +61,7 @@ pub enum ApiError {
   ReceiptRecoveryBusy,
   StatusReadBusy,
   ResultReadBusy,
+  ContentReadBusy,
   CancellationBusy,
   ContentMutationBusy,
   PasswordCapacity,
@@ -90,7 +91,7 @@ impl ApiError {
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity
       | Self::ReceiptRecoveryBusy | Self::StatusReadBusy | Self::ResultReadBusy | Self::CancellationBusy
-      | Self::ContentMutationBusy
+      | Self::ContentMutationBusy | Self::ContentReadBusy
       | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
       | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy
       | Self::DatabaseBusy | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -127,6 +128,7 @@ impl ApiError {
       Self::ReceiptRecoveryBusy => "receipt_recovery_busy",
       Self::StatusReadBusy => "status_read_busy",
       Self::ResultReadBusy => "result_read_busy",
+      Self::ContentReadBusy => "content_read_busy",
       Self::CancellationBusy => "cancellation_busy",
       Self::ContentMutationBusy => "content_mutation_busy",
       Self::PasswordCapacity => "password_capacity",
@@ -161,6 +163,7 @@ impl ApiError {
       Self::ReceiptRecoveryBusy => "Receipt recovery is busy. Retry the lookup with the same idempotency key.",
       Self::StatusReadBusy => "Status reads are busy. Retry the same read in 2 seconds.",
       Self::ResultReadBusy => "Result reads are busy. Retry the same read in 2 seconds.",
+      Self::ContentReadBusy => "Retained content reads are busy. Retry the same read in 2 seconds.",
       Self::CancellationBusy => "Cancellation is busy. Retry the same cancellation in 2 seconds.",
       Self::ContentMutationBusy => "Content maintenance is busy. Retry the same operation in 2 seconds.",
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
@@ -192,7 +195,7 @@ impl ApiError {
       | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity
       | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy | Self::ReceiptRecoveryBusy
       | Self::StatusReadBusy | Self::ResultReadBusy | Self::CancellationBusy | Self::ContentMutationBusy
-      | Self::DatabaseBusy => {
+      | Self::ContentReadBusy | Self::DatabaseBusy => {
         Some(HeaderValue::from_static("2"))
       }
       _ => None,
