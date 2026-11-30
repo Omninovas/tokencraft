@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ids::GatewayRequestId;
-use sqlx::{PgConnection, PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 
 use super::{artifacts, connector_completions, RequestScope};
 
@@ -162,13 +162,12 @@ pub(super) async fn finish_provider_run_in(
     Ok(false)
 }
 
-pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
-    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+pub async fn expire_provider_work(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     let expired = sqlx::query_file_scalar!("src/gateway_requests/select_provider_expiries.sql")
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut **tx)
         .await?;
     if expired.is_empty() {
-        return tx.commit().await;
+        return Ok(());
     }
 
     // Recheck deadlines after locking both rows. Requeue only when durable
@@ -242,9 +241,9 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
          WHERE p.request_id = current.id AND (current.action = 'canceled' OR changed.id IS NOT NULL)",
         &expired,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await
+    Ok(())
 }
 
 pub async fn clear_canceled_provider_work<'e, E: PgExecutor<'e>>(

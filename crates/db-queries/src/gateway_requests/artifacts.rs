@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ids::GatewayRequestId;
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use super::{artifact_objects, RequestScope};
 
@@ -263,7 +263,7 @@ pub async fn disposable_files(
     .await
 }
 
-pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
+pub async fn purge_expired(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     sqlx::query!(
         "DELETE FROM gateway_artifacts WHERE (request_id, slot) IN (
            SELECT request_id, slot FROM gateway_artifacts
@@ -271,7 +271,7 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
            FOR UPDATE SKIP LOCKED
          )",
     )
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }

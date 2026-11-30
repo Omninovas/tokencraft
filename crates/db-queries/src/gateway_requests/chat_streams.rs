@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ids::GatewayRequestId;
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 
 use super::{RequestScope, RequestStatus};
 
@@ -199,8 +199,7 @@ pub async fn record_detach(pool: &PgPool, request: &GatewayRequestId) -> sqlx::R
     tx.commit().await
 }
 
-pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
-    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+pub async fn purge_expired(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     let due = sqlx::query_scalar!(
         "SELECT r.id FROM gateway_provider_runs p
          JOIN gateway_requests r ON r.id = p.request_id
@@ -208,10 +207,10 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
          ORDER BY p.stream_cleanup_at, p.request_id LIMIT 64
          FOR UPDATE OF r, p SKIP LOCKED",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     if due.is_empty() {
-        return tx.commit().await;
+        return Ok(());
     }
 
     // Recheck retention under the request locks and cap each pass at 64 chunks.
@@ -236,7 +235,7 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
          ) expired WHERE (d.request_id, d.ordinal) = (expired.request_id, expired.ordinal)",
         &due,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
 
     // Keep a schedule for a partial batch, or clear it after a drain or a
@@ -258,7 +257,7 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
            AND p.stream_cleanup_at IS DISTINCT FROM remaining.eligible_at",
         &due,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
-    tx.commit().await
+    Ok(())
 }

@@ -144,8 +144,7 @@ pub async fn defer(tx: &mut Transaction<'_, Postgres>, id: &str) -> sqlx::Result
     Ok(())
 }
 
-pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+pub async fn expire(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     // Content removal clears the provider payload and its request trigger updates history.
     let ids = sqlx::query_scalar!(
         "SELECT c.request_id FROM gateway_content_history c
@@ -155,11 +154,11 @@ pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
            AND c.purge_requested_at IS NULL AND c.expires_at <= statement_timestamp()
          ORDER BY c.expires_at, c.request_id LIMIT 64
          FOR UPDATE OF r, p, c SKIP LOCKED",
-    ).fetch_all(&mut *tx).await?;
+    ).fetch_all(&mut **tx).await?;
     if !ids.is_empty() {
-        remove_locked_content(&mut tx, &ids).await?;
+        remove_locked_content(tx, &ids).await?;
     }
-    tx.commit().await
+    Ok(())
 }
 
 pub struct DuePurge {

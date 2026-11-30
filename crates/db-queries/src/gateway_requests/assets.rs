@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ids::GatewayAssetId;
-use sqlx::{PgConnection, PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
 use super::RequestScope;
 
@@ -76,7 +76,7 @@ pub async fn save(
     Ok(expires_at.map(|expires_at| (new.id.clone(), expires_at)))
 }
 
-pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
+pub async fn purge_expired(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     sqlx::query(
         "WITH expired AS (
             SELECT id FROM gateway_assets WHERE expires_at <= statement_timestamp()
@@ -84,6 +84,6 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
          )
          DELETE FROM gateway_assets a USING expired WHERE a.id = expired.id",
     )
-    .execute(pool).await?;
+    .execute(&mut **tx).await?;
     Ok(())
 }

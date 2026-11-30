@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ids::GatewayRequestId;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 use super::RequestScope;
 
@@ -49,8 +49,7 @@ pub async fn remove_content(
 /// Use the persisted result deadline, including older runs whose bytes were
 /// already cleared by the earlier worker. Skip busy requests and provider runs
 /// before updating content in the bounded batch.
-pub async fn expire_results(pool: &PgPool) -> sqlx::Result<()> {
-    let mut tx = pool.begin().await?;
+pub async fn expire_results(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     let ids = sqlx::query_scalar!(
         "SELECT p.request_id FROM gateway_provider_runs p
          JOIN gateway_requests r ON r.id = p.request_id
@@ -60,12 +59,12 @@ pub async fn expire_results(pool: &PgPool) -> sqlx::Result<()> {
          ORDER BY p.result_expires_at, p.request_id LIMIT 64
          FOR UPDATE OF r, p SKIP LOCKED",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut **tx)
     .await?;
     if !ids.is_empty() {
-        remove_locked_content(&mut tx, &ids).await?;
+        remove_locked_content(tx, &ids).await?;
     }
-    tx.commit().await
+    Ok(())
 }
 
 pub(super) async fn remove_locked_content(

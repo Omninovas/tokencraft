@@ -12,7 +12,7 @@ from threading import Event
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
-from postgres_tools import postgres_bin
+from postgres_tools import hold_database_locks, postgres_bin
 from smoke_cell_faults import Connector, ConnectorHandler, eventually, serve
 from smoke_connector_recovery import wait_for_status
 from smoke_workflow_contract import (
@@ -604,6 +604,54 @@ def verify_retention_contention(gateway, directory, settings, session, account, 
     print(f"PASS {lane} cleaned up independent content and resumed the held request after release")
 
 
+def verify_maintenance_isolation(gateway, directory, settings, session, account, project):
+    port = loopback_port()
+    psql, pg_env, query = database_fixture(directory, settings)
+    worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(port))
+    request = f"req_{1:026d}"
+    query("""
+        INSERT INTO gateway_queue_cooldowns (account_id, project_id, binding_digest, upstream_model, available_after)
+        VALUES (:'account', :'project', repeat('a', 64), 'fixture', now() - interval '1 minute');
+        INSERT INTO gateway_webhook_cooldowns (receiver_digest, available_after)
+        VALUES (sha256(convert_to('maintenance fixture', 'UTF8')), now() - interval '1 minute')
+    """, account=account, project=project)
+
+    def maintenance_waiting():
+        return query("""
+            SELECT EXISTS (SELECT 1 FROM pg_locks
+                WHERE relation = 'gateway_queue_cooldowns'::regclass AND mode = 'RowExclusiveLock' AND NOT granted)
+        """) == "t"
+
+    with ExitStack() as services:
+        lock = "LOCK TABLE gateway_queue_cooldowns IN SHARE MODE;"
+        with hold_database_locks(psql, directory, pg_env, lock):
+            process = services.enter_context(service("maintenance-worker", [gateway], directory, worker,
+                                                     lambda: call(port, "/ready", (200, 503))[0] is not None))
+            eventually(maintenance_waiting, "cooldown cleanup to wait on the held table", timeout=6)
+            query("""
+                INSERT INTO gateway_requests (id, account_id, project_id, actor_id, idempotency_digest, intent_digest,
+                    model, offer_id, provider, adapter, quote, mock_latency_ms, estimated_usd_nanos)
+                VALUES (:'request', :'account', :'project', 'maintenance-fixture', repeat('b', 64), repeat('c', 64),
+                        'fixture', 'fixture', 'mock', 'mock', '{}', 100, 0)
+            """, request=request, account=account, project=project)
+            try:
+                eventually(lambda: query("SELECT succeeded_at IS NOT NULL FROM gateway_requests WHERE id = :'request'",
+                                         request=request) == "t", "the mock request to finish", timeout=6)
+            except RuntimeError as error:
+                raise AssertionError(f"The request queue stalled during cooldown cleanup. Lock wait: {maintenance_waiting()}.") from error
+            eventually(lambda: query("SELECT NOT EXISTS (SELECT 1 FROM gateway_webhook_cooldowns)") == "t",
+                       "the independent webhook cooldown cleanup", timeout=5)
+            assert call(port, "/ready", 200)[0]["ready"]
+        eventually(lambda: query("SELECT NOT EXISTS (SELECT 1 FROM gateway_queue_cooldowns)") == "t",
+                   "the released provider cooldown cleanup", timeout=5)
+        with hold_database_locks(psql, directory, pg_env, lock):
+            eventually(maintenance_waiting, "cooldown cleanup to wait during shutdown", timeout=6)
+            process.terminate()
+            assert process.wait(timeout=4) == 0
+    print("PASS a blocked maintenance step left request processing ready and allowed later cleanup to finish")
+    print("PASS the worker drained while the maintenance lock was still held")
+
+
 def verify(gateway, directory, settings, session, account, project):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     psql, pg_env, query = database_fixture(directory, settings)
@@ -1058,6 +1106,9 @@ def main():
         with TemporaryDirectory(prefix="tokencraft-retention-lock-") as directory:
             rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
                      verification=partial(verify_retention_contention, lane=lane))
+    with TemporaryDirectory(prefix="tokencraft-maintenance-lock-") as directory:
+        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
+                 verification=verify_maintenance_isolation)
     with TemporaryDirectory(prefix="tokencraft-chat-lease-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
                  verification=verify_chat_recovery)

@@ -1,6 +1,5 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::DefaultBodyLimit;
 use axum::routing::{delete, get, post, put};
@@ -65,6 +64,7 @@ mod capacity;
 mod request_capacity;
 mod submission_limits;
 mod request_location;
+mod request_worker;
 mod response_bytes;
 pub(crate) mod request_content;
 mod requests;
@@ -572,48 +572,5 @@ pub(crate) fn spawn_background_tasks(pool: db::PgPool, config: &DemoConfig) {
         archives::spawn(pool.clone(), Arc::clone(storage), Arc::clone(&config.readiness));
     }
     exports::spawn_publication(pool.clone(), Arc::clone(&config.readiness));
-    let readiness = Arc::clone(&config.readiness);
-    readiness.tasks().spawn(async move {
-        let mut timer = tokio::time::interval(Duration::from_millis(250));
-        let mut maintenance = tokio::time::interval(Duration::from_secs(2));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        maintenance.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            let result = tokio::select! {
-                tick = readiness.work_tick(&mut timer) => {
-                    if !tick { break; }
-                    let result = advance(&pool).await;
-                    readiness.queue_observed(result.is_ok());
-                    result
-                },
-                tick = readiness.work_tick(&mut maintenance) => {
-                    if !tick { break; }
-                    maintain(&pool).await
-                },
-            };
-            if let Err(err) = result {
-                // The worker reclaims the same durable state on the next tick.
-                tracing::warn!(sqlstate = ?err.as_database_error().and_then(|e| e.code()), "gateway request worker tick failed");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-            }
-        }
-    });
-}
-
-async fn maintain(pool: &db::PgPool) -> sqlx::Result<()> {
-    db_queries::gateway_requests::expire_provider_work(pool).await?;
-    db_queries::gateway_requests::expire_results(pool).await?;
-    db_queries::gateway_requests::content_history::expire(pool).await?;
-    db_queries::gateway_requests::queue_cooldowns::purge_expired(pool).await?;
-    db_queries::gateway_webhooks::cooldowns::purge_expired(pool).await?;
-    db_queries::gateway_requests::artifacts::purge_expired(pool).await?;
-    db_queries::gateway_requests::assets::purge_expired(pool).await?;
-    db_queries::gateway_requests::chat_streams::purge_expired(pool).await?;
-    Ok(())
-}
-
-async fn advance(pool: &db::PgPool) -> sqlx::Result<()> {
-    db_queries::gateway_requests::dispatch_mock_requests(pool).await?;
-    db_queries::gateway_requests::complete_mock_attempts(pool).await?;
-    Ok(())
+    request_worker::spawn(pool, Arc::clone(&config.readiness));
 }

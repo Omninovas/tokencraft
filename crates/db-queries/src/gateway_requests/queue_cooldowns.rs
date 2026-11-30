@@ -1,5 +1,5 @@
 use chrono::{DateTime, Utc};
-use sqlx::{PgConnection, PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 
 use super::{ClaimedProviderRun, RequestScope};
 
@@ -86,7 +86,7 @@ pub(super) async fn record(
     Ok(())
 }
 
-pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
+pub async fn purge_expired(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     sqlx::query!(
         "WITH expired AS (
             SELECT account_id, project_id, binding_digest, upstream_model
@@ -100,7 +100,7 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
            AND gateway_queue_cooldowns.binding_digest = expired.binding_digest
            AND gateway_queue_cooldowns.upstream_model = expired.upstream_model",
     )
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }

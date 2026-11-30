@@ -1,4 +1,4 @@
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 /// Leases can proceed together. Recording a cooldown needs the exclusive lock.
 pub(super) async fn try_lock_for_claim(tx: &mut Transaction<'_, Postgres>, url: &str) -> sqlx::Result<bool> {
@@ -34,7 +34,7 @@ pub(super) async fn record(
     Ok(())
 }
 
-pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
+pub async fn purge_expired(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {
     sqlx::query!(
         "WITH expired AS (
             SELECT receiver_digest FROM gateway_webhook_cooldowns
@@ -44,7 +44,7 @@ pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
          DELETE FROM gateway_webhook_cooldowns c USING expired
          WHERE c.receiver_digest = expired.receiver_digest",
     )
-    .execute(pool)
+    .execute(&mut **tx)
     .await?;
     Ok(())
 }
