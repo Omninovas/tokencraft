@@ -5,10 +5,10 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPConnection
 import json
-from math import ceil
+from math import ceil, isfinite
 from random import uniform
 from secrets import token_hex
-from threading import Event
+from threading import Event, Lock
 from time import monotonic, sleep
 from typing import NamedTuple
 from urllib.parse import urlencode, urlsplit
@@ -31,6 +31,27 @@ class HttpError(RuntimeError):
         self.status = status
         self.code = code
         self.retry_after = retry_after
+
+
+class AdmissionPacer:
+    def __init__(self, rate):
+        self.interval = 1 / rate
+        self.next_attempt = 0.0
+        self.lock = Lock()
+
+    def wait(self, deadline):
+        with self.lock:
+            now = monotonic()
+            attempt = max(now, self.next_attempt)
+            if attempt >= deadline:
+                return False
+            if attempt > now:
+                sleep(attempt - now)
+            now = monotonic()
+            if now >= deadline:
+                return False
+            self.next_attempt = now + self.interval
+            return True
 
 
 class RequestSample(NamedTuple):
@@ -144,9 +165,11 @@ def observe(address, bearer, done, deadline):
     return {"samples": samples, "peak": peaks}
 
 
-def submit(address, headers, deadline):
+def submit(address, headers, deadline, pacer):
     retries = Counter()
     while monotonic() < deadline:
+        if pacer is not None and not pacer.wait(deadline):
+            break
         start = monotonic()
         try:
             receipt, _ = call(address, "/v1/image", body=IMAGE, expected=(202,), headers=headers)
@@ -161,14 +184,14 @@ def submit(address, headers, deadline):
     raise RuntimeError(f"load check reached its deadline before admission after {sum(retries.values())} retries")
 
 
-def execute(address, bearer, client, deadline):
+def execute(address, bearer, client, deadline, pacer):
     start = monotonic()
     headers = {
         **bearer,
         "Idempotency-Key": token_hex(16),
         "X-TokenCraft-Client-Ref": client,
     }
-    receipt, accepted_response, retries = submit(address, headers, deadline)
+    receipt, accepted_response, retries = submit(address, headers, deadline, pacer)
     admitted = monotonic()
     identifier = receipt["id"]
     path = receipt["status_url"]
@@ -219,6 +242,8 @@ def main():
     parser.add_argument("--api", default="http://localhost:4000")
     parser.add_argument("--requests", type=int, default=64)
     parser.add_argument("--concurrency", type=int, default=12)
+    parser.add_argument("--admission-rate", type=float, metavar="REQUESTS_PER_SECOND",
+                        help="Pace admission attempts across all clients, including retries.")
     options = parser.parse_args()
     url = urlsplit(options.api)
     if (url.scheme != "http" or url.hostname not in {"localhost", "127.0.0.1"}
@@ -226,6 +251,10 @@ def main():
         parser.error("--api must be a loopback HTTP origin")
     if not 1 <= options.requests <= 256 or not 1 <= options.concurrency <= 32:
         parser.error("use 1–256 requests and 1–32 concurrent clients")
+    rate = options.admission_rate
+    if rate is not None and (not isfinite(rate) or rate <= 0 or not isfinite(1 / rate)):
+        parser.error("--admission-rate must be a positive finite rate")
+    pacer = AdmissionPacer(rate) if rate is not None else None
     address = ("127.0.0.1", url.port or 80)
 
     ready, _ = call(address, "/ready")
@@ -242,7 +271,7 @@ def main():
         watcher = pool.submit(observe, address, bearer, done, deadline)
         try:
             calls = (CLIENTS[index % len(CLIENTS)] for index in range(options.requests))
-            records = list(pool.map(lambda client: execute(address, bearer, client, deadline), calls))
+            records = list(pool.map(lambda client: execute(address, bearer, client, deadline, pacer), calls))
         finally:
             done.set()
         queue = watcher.result()
@@ -262,6 +291,7 @@ def main():
     print(json.dumps({
         "requests": len(records),
         "concurrency": options.concurrency,
+        "admission_rate_per_second": rate,
         "catalog_revision": catalog["revision"],
         "elapsed_seconds": round(elapsed, 2),
         "completed_per_second": round(len(records) / elapsed, 2),

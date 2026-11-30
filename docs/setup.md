@@ -81,6 +81,8 @@ Start `tokencraft dev` with a disposable state directory and the bundled connect
 python3 -B examples/connector/load.py --requests 128 --concurrency 24
 ```
 
+Use `--admission-rate 2` to model a steady two admission attempts per second across the pool. The rate includes retries. The default sends a burst as workers become available.
+
 The check provisions a project and submits synthetic image requests for two client references using one key. It retries submission and active-work limits with the same idempotency key. It reports the number of retries by error code, time to admission including those waits, the successful response time, and observed completion. It samples each active status through the public request history API and verifies the filtered history and usage totals after the queue drains. It polls with the response's `Retry-After` and `ETag` headers when present, so observed completion includes the polling interval. Compare runs with the same concurrency, fixture, hardware, and build profile.
 
 ### Start with a reviewed catalog
