@@ -26,7 +26,8 @@ IMAGE = {
 
 class HttpError(RuntimeError):
     def __init__(self, path, status, code, retry_after):
-        super().__init__(f"{path.split('?')[0]} returned HTTP {status}")
+        reason = f" ({code})" if code else ""
+        super().__init__(f"{path.split('?')[0]} returned HTTP {status}{reason}")
         self.status = status
         self.code = code
         self.retry_after = retry_after
@@ -54,7 +55,7 @@ def call(address, path, *, body=None, headers=None, expected=(200,)):
         response = connection.getresponse()
         if response.status not in expected:
             code = None
-            if response.status == 429:
+            if response.status in (429, 503):
                 try:
                     code = json.loads(response.read())["error"]["code"]
                 except (ValueError, KeyError, TypeError):
@@ -64,6 +65,23 @@ def call(address, path, *, body=None, headers=None, expected=(200,)):
         return json.loads(raw) if raw else None, response.headers
     finally:
         connection.close()
+
+
+def read(address, path, headers, deadline, *, busy, expected=(200,)):
+    while monotonic() < deadline:
+        try:
+            return call(address, path, headers=headers, expected=expected)
+        except HttpError as error:
+            if error.status != 503 or error.code not in ("database_busy", busy):
+                raise
+            try:
+                delay = int(error.retry_after or "")
+            except ValueError:
+                raise error from None
+            if delay <= 0 or monotonic() + delay >= deadline:
+                raise
+            sleep(delay)
+    raise RuntimeError("load check reached its deadline before completing a read")
 
 
 def provision(address):
@@ -87,12 +105,13 @@ def provision(address):
     return {"Authorization": f"Bearer {key['token']}"}
 
 
-def request_history(address, bearer, **filters):
+def request_history(address, bearer, deadline, **filters):
     received = set()
     after = None
     while True:
         query = urlencode({**filters, "after": after} if after else filters)
-        page, _ = call(address, f"/v1/requests?{query}", headers=bearer)
+        page, _ = read(address, f"/v1/requests?{query}", bearer, deadline,
+                       busy="request_history_capacity")
         for row in page["requests"]:
             if row["id"] in received:
                 raise RuntimeError("request history repeated a request ID")
@@ -109,16 +128,16 @@ def request_history(address, bearer, **filters):
 QUEUE_STATES = ("queued", "running", "awaiting_reconciliation")
 
 
-def queues(address, bearer):
-    return {status: sum(1 for _ in request_history(address, bearer, status=status))
+def queues(address, bearer, deadline):
+    return {status: sum(1 for _ in request_history(address, bearer, deadline, status=status))
             for status in QUEUE_STATES}
 
 
-def observe(address, bearer, done):
+def observe(address, bearer, done, deadline):
     peaks = dict.fromkeys(QUEUE_STATES, 0)
     samples = 0
     while not done.is_set():
-        for status, count in queues(address, bearer).items():
+        for status, count in queues(address, bearer, deadline).items():
             peaks[status] = max(peaks[status], count)
         samples += 1
         done.wait(0.25)
@@ -159,7 +178,7 @@ def execute(address, bearer, client, deadline):
     polls = 0
     unchanged = 0
     while monotonic() < deadline:
-        value, reply = call(address, path, headers=headers, expected=(200, 304))
+        value, reply = read(address, path, headers, deadline, busy="status_read_busy", expected=(200, 304))
         polls += 1
         if value is None:
             unchanged += 1
@@ -174,16 +193,16 @@ def execute(address, bearer, client, deadline):
     raise RuntimeError("load check timed out while polling")
 
 
-def verify_client(address, bearer, client, expected):
+def verify_client(address, bearer, client, expected, deadline):
     received = set()
-    for row in request_history(address, bearer, client_ref=client):
+    for row in request_history(address, bearer, deadline, client_ref=client):
         if row["client_ref"] != client:
             raise RuntimeError(f"invalid history page for {client}")
         received.add(row["id"])
     if received != expected:
         raise RuntimeError(f"history did not match admitted requests for {client}")
     query = urlencode({"client_ref": client})
-    usage, _ = call(address, f"/v1/usage?{query}", headers=bearer)
+    usage, _ = read(address, f"/v1/usage?{query}", bearer, deadline, busy="usage_capacity")
     totals = usage["totals"]
     if any(totals[field] != len(expected) for field in ("requests", "succeeded", "completed_outputs")):
         raise RuntimeError(f"usage did not match terminal requests for {client}")
@@ -220,7 +239,7 @@ def main():
     start = monotonic()
     deadline = start + 180
     with ThreadPoolExecutor(max_workers=options.concurrency + 1) as pool:
-        watcher = pool.submit(observe, address, bearer, done)
+        watcher = pool.submit(observe, address, bearer, done, deadline)
         try:
             calls = (CLIENTS[index % len(CLIENTS)] for index in range(options.requests))
             records = list(pool.map(lambda client: execute(address, bearer, client, deadline), calls))
@@ -233,9 +252,9 @@ def main():
     client_counts = {}
     for client in CLIENTS:
         expected = {row.identifier for row in records if row.client == client}
-        verify_client(address, bearer, client, expected)
+        verify_client(address, bearer, client, expected, deadline)
         client_counts[client] = len(expected)
-    if any(queues(address, bearer).values()):
+    if any(queues(address, bearer, deadline).values()):
         raise RuntimeError("request queue remained active after completion")
     admission_retries = Counter()
     for row in records:
