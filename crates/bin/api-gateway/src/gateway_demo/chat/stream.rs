@@ -11,12 +11,12 @@ use tokio::sync::{mpsc, OwnedSemaphorePermit};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
-    anthropic, request_headers, requests, responses, result_expired, result_removed,
-    supported_finish_reason, AcceptedRequest, ChatError, ReadAccess, RequestStatus, Wire,
+    anthropic, read_completion, request_headers, requests, responses, result_removed,
+    supported_finish_reason, wait_for_change, AcceptedRequest, ChatError, ReadAccess, RequestStatus, Wire,
     X_SHOULD_RETRY,
 };
 use crate::error::ApiError;
-use crate::gateway_demo::chat_input::ChatDelta;
+use crate::gateway_demo::chat_input::{ChatDelta, ChatResult};
 use crate::gateway_demo::providers::{stream_chunk_purpose, ProviderRuntime};
 use crate::gateway_demo::read_capacity;
 use crate::state::AppState;
@@ -24,6 +24,7 @@ use crate::state::AppState;
 const WAIT: Duration = Duration::from_secs(45);
 const DELIVERY_WAIT: Duration = Duration::from_secs(10);
 const DETACH_WRITE_WAIT: Duration = Duration::from_secs(1);
+const MAX_POLL_DELAY: Duration = Duration::from_millis(400);
 type Sender = mpsc::Sender<Result<Event, Infallible>>;
 
 pub(super) fn response(
@@ -145,12 +146,15 @@ impl Reader {
         let mut item_started = false;
         let mut delay = Duration::from_millis(100);
         loop {
-            let batch = read_capacity::stream_batch(&self.state.pool, &self.runtime.stream_batch_reads,
-                async |connection| chat_streams::read(connection, scope, id, Some(after)).await)
+            let batch = read_capacity::chat_read(
+                &self.state.pool,
+                &self.runtime.stream_batch_reads,
+                async |connection| chat_streams::read(connection, scope, id, after).await,
+            )
                 .await
                 .map_err(ApiError::from)?;
             let Some(page) = batch else {
-                wait_for_change(&mut delay).await;
+                wait_for_change(&mut delay, MAX_POLL_DELAY).await;
                 continue;
             };
             self.read.confirm(&self.state).await?;
@@ -249,28 +253,23 @@ impl Reader {
             }
             match page.status {
                 RequestStatus::Queued | RequestStatus::Running => {
-                    wait_for_change(&mut delay).await;
+                    wait_for_change(&mut delay, MAX_POLL_DELAY).await;
                 }
                 RequestStatus::Succeeded => {
-                    let result =
-                        requests::provider_result(&self.state.pool, Some(&self.runtime), scope, id)
-                            .await;
+                    let completion = read_completion(&self.state.pool, &self.runtime.stream_batch_reads, scope, id).await;
                     self.read.confirm(&self.state).await?;
                     self.read.confirm_content(&self.state, id).await?;
-                    let result = result
-                        .map_err(|error| match error {
-                            ApiError::NotFound(_) => result_expired(),
-                            other => other.into(),
-                        })?
-                        .result;
+                    let completion = completion?;
+                    let tokens = completion.input_tokens.zip(completion.output_tokens);
+                    let result: ChatResult = requests::decode_provider_result(&self.runtime, id, &completion.payload)?;
                     if result.text.len() != sent_bytes {
                         return Err(stream_unavailable());
                     }
                     if let Some(lifecycle) = &lifecycle {
                         let reason = supported_finish_reason(result.finish_reason.as_deref())?;
-                        let completed_at = page.succeeded_at.map_or(created, |at| at.timestamp());
+                        let completed_at = completion.succeeded_at.timestamp();
                         let response =
-                            lifecycle.terminal(result, reason, completed_at, page.token_counts);
+                            lifecycle.terminal(result, reason, completed_at, tokens);
                         self.emit_all(delivery, responses_stream.finish(lifecycle, response))
                             .await?;
                         return Ok(());
@@ -282,7 +281,7 @@ impl Reader {
                             &self.model,
                             result,
                             reason,
-                            page.token_counts,
+                            tokens,
                         )?;
                         self.emit_all(delivery, anthropic_stream.finish(envelope))
                             .await?;
@@ -305,7 +304,7 @@ impl Reader {
                             include_usage: true
                         }
                     ) {
-                        if let Some((prompt, completion)) = page.token_counts {
+                        if let Some((prompt, completion)) = tokens {
                             let usage = json!({"prompt_tokens": prompt, "completion_tokens": completion,
                                 "total_tokens": i64::from(prompt) + i64::from(completion)});
                             if !self
@@ -440,11 +439,6 @@ impl<'a> Delivery<'a> {
 
 fn choice(delta: Value, finish_reason: Value) -> Value {
     json!({"index": 0, "delta": delta, "finish_reason": finish_reason})
-}
-
-async fn wait_for_change(delay: &mut Duration) {
-    tokio::time::sleep(*delay).await;
-    *delay = (*delay * 2).min(Duration::from_millis(400));
 }
 
 fn stream_unavailable() -> ChatError {

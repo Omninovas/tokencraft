@@ -15,6 +15,7 @@ use db_queries::gateway_requests::{
 };
 use ids::GatewayRequestId;
 use serde::{de::IgnoredAny, Deserialize, Serialize};
+use tokio::sync::Semaphore;
 use utoipa::ToSchema;
 
 use crate::{
@@ -28,11 +29,12 @@ use super::{
     catalog::valid_identifier,
     catalog_refresh::CatalogStore,
     chat_input::{
-        message_input_bound, AudioOptions, AudioOutput, ChatOptions, ChatParameters, ImageOutput,
+        message_input_bound, AudioOptions, AudioOutput, ChatOptions, ChatParameters, ChatResult, ImageOutput,
         Message, OutputModality, ResponseFormat, Tool, ToolCall, ToolChoice,
     },
     providers::ProviderRuntime,
     quote::{QuoteInput, Workload},
+    read_capacity,
     routing_policy::{parse_provider_order, PROVIDER_PREFERENCE_HEADER},
     requests::{self, AcceptedRequest, AdmissionInput, QuoteSelection, RequestStatus},
     webhooks::WebhookConfig,
@@ -552,27 +554,25 @@ async fn execute(
         ));
     }
     let response = async {
-        let progress = wait_for_terminal(&state.pool, read.scope(), &accepted.id).await?;
+        let progress = wait_for_terminal(
+            &state.pool, &runtime.buffered_chat_reads, read.scope(), &accepted.id,
+        ).await?;
         if progress.content_removed_at.is_some() {
             return Err(result_removed());
         }
         match progress.status {
             RequestStatus::Succeeded => {
-                let result = requests::provider_result(
+                let completion = read_completion(
                     &state.pool,
-                    Some(runtime),
+                    &runtime.buffered_chat_reads,
                     read.scope(),
                     &accepted.id,
                 )
-                .await
-                .map_err(|error| match error {
-                    ApiError::NotFound(_) => result_expired(),
-                    other => other.into(),
-                })?
-                .result;
+                .await?;
+                let result: ChatResult = requests::decode_provider_result(runtime, &accepted.id, &completion.payload)?;
                 let finish_reason = supported_finish_reason(result.finish_reason.as_deref())?;
-                let created = progress.created_at.timestamp();
-                let tokens = progress.token_counts;
+                let created = completion.created_at.timestamp();
+                let tokens = completion.input_tokens.zip(completion.output_tokens);
                 let response = match &wire {
                     Wire::Responses(settings) => {
                         let lifecycle = responses::TextLifecycle {
@@ -581,7 +581,7 @@ async fn execute(
                             created,
                             settings,
                         };
-                        let complete_at = progress.succeeded_at.map_or(created, |at| at.timestamp());
+                        let complete_at = completion.succeeded_at.timestamp();
                         Json(lifecycle.terminal(result, finish_reason, complete_at, tokens))
                             .into_response()
                     }
@@ -696,20 +696,46 @@ fn json_error(error: JsonRejection) -> ChatError {
 
 async fn wait_for_terminal(
     pool: &db::PgPool,
+    slots: &Arc<Semaphore>,
     scope: RequestScope<'_>,
     id: &GatewayRequestId,
-) -> ApiResult<chat_streams::StreamPage> {
+) -> ApiResult<chat_streams::ChatProgress> {
     let mut delay = Duration::from_millis(100);
     loop {
-        let progress = chat_streams::read(pool, scope, id, None)
-            .await?
-            .ok_or_else(|| ApiError::NotFound("request not found".into()))?;
-        if !matches!(progress.status, RequestStatus::Queued | RequestStatus::Running) {
-            return Ok(progress);
+        let progress = read_capacity::chat_read(pool, slots, async |connection| {
+            chat_streams::progress(connection, scope, id).await
+        }).await?;
+        if let Some(progress) = progress {
+            let progress = progress.ok_or_else(|| ApiError::NotFound("request not found".into()))?;
+            if !matches!(progress.status, RequestStatus::Queued | RequestStatus::Running) {
+                return Ok(progress);
+            }
         }
-        tokio::time::sleep(delay).await;
-        delay = (delay * 2).min(Duration::from_millis(600));
+        wait_for_change(&mut delay, Duration::from_millis(600)).await;
     }
+}
+
+async fn read_completion(
+    pool: &db::PgPool,
+    slots: &Arc<Semaphore>,
+    scope: RequestScope<'_>,
+    id: &GatewayRequestId,
+) -> Result<chat_streams::CompletedChat, ChatError> {
+    let mut delay = Duration::from_millis(100);
+    loop {
+        let completion = read_capacity::chat_read(pool, slots, async |connection| {
+            chat_streams::completed(connection, scope, id).await
+        }).await.map_err(ApiError::from)?;
+        if let Some(completion) = completion {
+            return completion.ok_or_else(result_expired);
+        }
+        wait_for_change(&mut delay, Duration::from_millis(400)).await;
+    }
+}
+
+async fn wait_for_change(delay: &mut Duration, maximum: Duration) {
+    tokio::time::sleep(*delay).await;
+    *delay = (*delay * 2).min(maximum);
 }
 
 #[derive(Serialize, ToSchema)]

@@ -14,11 +14,11 @@ use crate::error::{ApiError, ApiResult};
 // can use at most two of them.
 const MAX_READS: usize = 4;
 const MAX_HISTORY_READS: usize = 2;
-pub(super) const MAX_STREAM_BATCH_READS: usize = 2;
+pub(super) const MAX_CHAT_READS_PER_STYLE: usize = 2;
 const CONNECTION_WAIT: Duration = Duration::from_secs(1);
 const REPORT_DEADLINE_MS: i32 = 8_000;
 const HISTORY_DEADLINE_MS: i32 = 4_000;
-const STREAM_BATCH_DEADLINE_MS: i32 = 1_000;
+const CHAT_READ_DEADLINE_MS: i32 = 1_000;
 
 struct Lane {
     permits: Arc<Semaphore>,
@@ -141,7 +141,7 @@ impl ReadCapacity {
     }
 }
 
-pub(super) async fn stream_batch<T>(
+pub(super) async fn chat_read<T>(
     pool: &db::PgPool,
     slots: &Arc<Semaphore>,
     query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
@@ -156,7 +156,7 @@ pub(super) async fn stream_batch<T>(
         transaction: Some(transaction?),
         permits: Some((permit, None)),
     };
-    match active.query(STREAM_BATCH_DEADLINE_MS, false, query).await {
+    match active.query(CHAT_READ_DEADLINE_MS, false, query).await {
         Ok(batch) => Ok(Some(batch)),
         Err(error) if query_canceled(&error) => Ok(None),
         Err(error) => Err(error),

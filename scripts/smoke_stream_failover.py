@@ -14,7 +14,7 @@ from socketserver import BaseRequestHandler, ThreadingUDPServer
 import struct
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
-from time import monotonic
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from postgres_tools import hold_database_locks, postgres_bin
@@ -253,6 +253,48 @@ def verify_buffered_replay(ingress, auth, other, supplier, psql, directory, pg_e
     print("PASS buffered Responses and Chat Completions recovered the original text and usage "
           "after disconnect while reporting and stream storage were locked")
 
+    with ExitStack() as clients:
+        with hold_database_locks(psql, directory, pg_env, "LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+            buffered = []
+            for _ in range(10):
+                client = clients.enter_context(closing(HTTPConnection(HOST, ingress, timeout=8)))
+                client.request("POST", RESPONSES, json.dumps(responses), {**headers, "Content-Type": "application/json"})
+                buffered.append(client)
+
+            def waiting_for_usage():
+                return int(query("""
+                    SELECT count(*) FROM pg_locks WHERE relation = 'gateway_usage_observations'::regclass
+                      AND mode = 'AccessShareLock' AND NOT granted;
+                """))
+
+            eventually(lambda: waiting_for_usage() >= 2, "completed buffered replies to reach the usage lock", timeout=3)
+            waiters = 0
+            for _ in range(28):
+                waiters = max(waiters, waiting_for_usage())
+                sleep(0.04)
+            print(f"Observed up to {waiters} blocked usage reads for {len(buffered)} buffered replays", flush=True)
+            started = monotonic()
+            recovered, _ = call(ingress, "/v1/requests/receipt", 200, headers=headers, timeout=2)
+            assert recovered["id"] == receipt["TokenCraft-Request-Id"]
+            print(f"The independent buffered receipt took {(monotonic() - started) * 1000:.1f} ms", flush=True)
+            assert waiters == 2, waiters
+        for client in buffered:
+            with client.getresponse() as replay:
+                assert replay.status == 200 and replay.headers["TokenCraft-Request-Id"] == receipt["TokenCraft-Request-Id"]
+                assert json.loads(replay.read()) == result
+    assert supplier.submissions == submissions + 1
+    print("PASS buffered result waits left receipt capacity available and preserved exact usage on all ten replays")
+
+    with hold_database_locks(psql, directory, pg_env, "LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+        pending, pending_headers = call(ingress, RESPONSES, 504, method="POST", body=responses, headers=headers, timeout=12)
+        assert pending["error"]["code"] == "request_pending"
+        assert pending_headers["TokenCraft-Request-Id"] == receipt["TokenCraft-Request-Id"]
+        assert pending_headers["Location"] == receipt["Location"]
+        assert_private_response(pending_headers)
+    recovered, _ = call(ingress, RESPONSES, 200, method="POST", body=responses, headers=headers)
+    assert recovered == result and supplier.submissions == submissions + 1
+    print("PASS buffered deadline returned the original receipt and a replay recovered the exact result")
+
 
 def run(gateway, directory, settings, session, account, project):
     api = int(settings["API_GATEWAY_PORT"])
@@ -327,6 +369,15 @@ def run(gateway, directory, settings, session, account, project):
             assert preamble["choices"][0]["delta"] == {"role": "assistant"}
             assert first["choices"][0]["delta"] == {"content": "first"}
             assert not supplier.release.is_set()
+
+            with hold_database_locks(psql, directory, pg_env, "LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+                with stream(peer, submission, body) as live_replay:
+                    assert live_replay.headers["TokenCraft-Request-Id"] == request_id
+                    replay_events = frames(live_replay)
+                    assert next(replay_events) == preamble
+                    assert next(replay_events) == first
+            assert supplier.submissions == 1
+            print("PASS live streamed deltas remained available while usage storage was locked", flush=True)
 
             request_sql = (*psql, "-v", f"complete={request_id}")
             assert readers(api) == 1

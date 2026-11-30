@@ -6,7 +6,7 @@ use db_queries::gateway_requests::{
 use db_queries::{gateway_routing_policies, gateway_webhooks};
 pub(super) use db_queries::gateway_requests::{CostState, RequestStatus};
 use ids::{GatewayProjectId, GatewayRequestId, GatewayWebhookSubscriptionId};
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use super::access::{parse_id, Access};
 use super::artifacts::MediaResult;
@@ -1537,18 +1537,14 @@ fn unavailable_provider_result() -> ApiError {
     ApiError::NotFound("request result is unavailable or expired".into())
 }
 
-pub async fn provider_result(
-    pool: &db::PgPool,
-    runtime: Option<&ProviderRuntime>,
-    scope: RequestScope<'_>,
+pub(super) fn decode_provider_result<T: DeserializeOwned>(
+    runtime: &ProviderRuntime,
     id: &GatewayRequestId,
-) -> ApiResult<ProviderResultView> {
-    match native_provider_result(pool, runtime, scope, id).await? {
-        NativeProviderResult::Chat(value) => Ok(value),
-        NativeProviderResult::Media { .. } => {
-            Err(ApiError::NotFound("chat result is unavailable".into()))
-        }
-    }
+    payload: &[u8],
+) -> ApiResult<T> {
+    let invalid = || ApiError::Internal("could not read stored provider result".into());
+    let decoded = runtime.payloads.open_result(id.as_str(), payload).ok_or_else(invalid)?;
+    serde_json::from_slice(&decoded).map_err(|_| invalid())
 }
 
 pub async fn native_provider_result(
@@ -1561,17 +1557,12 @@ pub async fn native_provider_result(
     let stored = gateway_requests::provider_result(pool, scope, id)
         .await?
         .ok_or_else(unavailable_provider_result)?;
-    let invalid = || ApiError::Internal("could not read stored provider result".into());
-    let decoded = runtime
-        .payloads
-        .open_result(id.as_str(), &stored.payload)
-        .ok_or_else(invalid)?;
     let expires_at = stored.expires_at;
     if matches!(stored.adapter.as_str(), "fal_queue" | "kinovi_queue" | "connector_queue") {
-        let result = serde_json::from_slice(&decoded).map_err(|_| invalid())?;
+        let result = decode_provider_result(runtime, id, &stored.payload)?;
         return Ok(NativeProviderResult::Media { result, expires_at });
     }
-    let result = serde_json::from_slice(&decoded).map_err(|_| invalid())?;
+    let result = decode_provider_result(runtime, id, &stored.payload)?;
     Ok(NativeProviderResult::Chat(ProviderResultView {
         result,
         expires_at,
