@@ -251,7 +251,8 @@ def pool_times(log_offsets):
         with path.open("rb") as log:
             log.seek(offset)
             contents = re.sub(rb"\x1b\[[0-9;]*m", b"", log.read())
-        values.extend(float(value) * 1000 for value in re.findall(rb"aquired_after_secs=([0-9.eE+-]+)", contents))
+        # SQLx 0.9 corrected the field name. Older gateways still emit the original spelling.
+        values.extend(float(value) * 1000 for value in re.findall(rb"\bac?quired_after_secs=([0-9.eE+-]+)", contents))
     return values
 
 
