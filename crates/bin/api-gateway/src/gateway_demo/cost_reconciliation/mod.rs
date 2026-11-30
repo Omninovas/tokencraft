@@ -101,7 +101,10 @@ async fn tick(
         "UPDATE gateway_cost_reconciliation_backfill SET worker_seen_at = clock_timestamp(),
          fal_checked_at = CASE WHEN $1::boolean IS NULL THEN fal_checked_at ELSE $2 END,
          fal_healthy = coalesce($1, fal_healthy)
-         WHERE $1::boolean IS NULL OR fal_checked_at IS NULL OR fal_checked_at <= $2",
+         WHERE $1::boolean IS NULL OR (
+             (fal_retry_at IS NULL OR fal_retry_at <= clock_timestamp())
+             AND (fal_checked_at IS NULL OR fal_checked_at <= $2)
+         )",
     )
     .bind(source_health)
     .bind(now)
@@ -116,6 +119,13 @@ async fn reconcile_fal(
     checks: Vec<Check>,
     now: DateTime<Utc>,
 ) -> sqlx::Result<Option<bool>> {
+    if checks.is_empty() {
+        return Ok(None);
+    }
+    if let Some(until) = fal::retry_at(pool).await? {
+        defer_fal_checks(pool, &checks, until).await?;
+        return Ok(None);
+    }
     let receipts = resolve_receipts(source, &checks, now).await;
     let mut ids = HashSet::new();
     let mut duplicates = HashSet::new();
@@ -137,12 +147,19 @@ async fn reconcile_fal(
             .map(|check| check.created_at)
             .min()
             .unwrap_or(now);
-        let rows = tokio::time::timeout(FAL_PAGINATION_TIMEOUT, source.lookup(&ids, oldest, now))
-            .await
-            .ok()
-            .and_then(Result::ok);
-        let healthy = rows.is_some();
-        (rows, Some(healthy))
+        match tokio::time::timeout(FAL_PAGINATION_TIMEOUT, source.lookup(pool, &ids, oldest, now)).await {
+            Ok(Ok(fal::BillingLookup::Complete(rows))) => (Some(rows), Some(true)),
+            Ok(Ok(fal::BillingLookup::Deferred(until))) => {
+                defer_fal_checks(pool, &checks, until).await?;
+                return Ok(None);
+            }
+            Ok(Ok(fal::BillingLookup::RateLimited(delay))) => {
+                let until = fal::extend_cooldown(pool, delay).await?;
+                defer_fal_checks(pool, &checks, until).await?;
+                return Ok(None);
+            }
+            _ => (None, Some(false)),
+        }
     };
     if source_health == Some(false) {
         tracing::warn!("fal billing lookup failed; reconciliation will retry");
@@ -172,6 +189,24 @@ async fn reconcile_fal(
         return Err(error);
     }
     Ok(source_health)
+}
+
+async fn defer_fal_checks(pool: &PgPool, checks: &[Check], until: DateTime<Utc>) -> sqlx::Result<()> {
+    let (requests, leases): (Vec<_>, Vec<_>) = checks
+        .iter()
+        .map(|check| (check.request_id.as_str(), check.lease_version))
+        .unzip();
+    sqlx::query(
+        "UPDATE gateway_cost_reconciliation c SET next_check_at = $3
+         FROM unnest($1::text[], $2::bigint[]) AS claimed(request_id, lease_version)
+         WHERE c.request_id = claimed.request_id AND c.lease_version = claimed.lease_version",
+    )
+    .bind(&requests)
+    .bind(&leases)
+    .bind(until)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 type AdapterLookup = Result<Option<adapter::Observation>, ()>;

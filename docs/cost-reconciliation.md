@@ -14,6 +14,8 @@ Within each claimed batch, non-fal cases are recorded as their evidence becomes 
 
 Schema 141 makes a changed request outcome or a manual settlement immediately eligible for rechecking. These changes invalidate an earlier billing claim so a stale response cannot delay the next check or replace the alert with outdated evidence. Schema 140 workers can overlap after migration.
 
+Schema 142 shares a fal billing pause across upgraded workers in the same cell. A fal HTTP 429 or 503 pauses new billing pages for the positive `Retry-After` delay, up to 60 seconds. A missing or invalid delay uses 30 seconds. Requests already sent can finish. Workers preserve the recorded evidence and keep processing other billing drivers during the pause.
+
 ## Triage an alert
 
 | Alert | What to check |

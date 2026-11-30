@@ -47,6 +47,15 @@ class Supplier(ConnectorHandler):
             cycle = any(request in self.server.cursor_cycles for request in ids)
             slow = self.server.slow_billing_id in ids
             held = self.server.held_billing_id in ids
+            throttle = self.server.billing_throttle
+        if throttle is not None and throttle[0] in ids and "cursor" in query:
+            _, status, retry_after = throttle
+            self.send_response(status)
+            self.send_header("Content-Length", "0")
+            if retry_after is not None:
+                self.send_header("Retry-After", retry_after)
+            self.end_headers()
+            return
         if held:
             self.server.held_billing_started.set()
             self.server.release_billing.wait(8)
@@ -173,6 +182,7 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
     supplier.slow_billing_started = Event()
     supplier.held_billing_id = None
     supplier.held_billing_started, supplier.release_billing = Event(), Event()
+    supplier.billing_throttle = None
     supplier.bad_artifacts = set()
     supplier.old_receipts = set()
     with ExitStack() as services, ExitStack() as workers:
@@ -424,6 +434,78 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
         assert db("SELECT count(*) FROM gateway_supplier_settlements WHERE request_id = :'request'",
                   request=request) == "2"
         print("PASS a settlement correction superseded an in-flight lookup and triggered a fresh check")
+
+        workers.close()
+        db("UPDATE gateway_cost_reconciliation SET next_check_at = clock_timestamp() + interval '1 hour'")
+        throttled = slow["id"]
+        continued = native["id"]
+        with supplier.lock:
+            supplier.slow_billing_id = None
+            supplier.billing_throttle = (supplier_id(throttled), 429, "120")
+        recheck(throttled)
+        worker()
+        eventually(lambda: db("""
+            SELECT fal_retry_at BETWEEN clock_timestamp() + interval '50 seconds'
+                                    AND clock_timestamp() + interval '60 seconds'
+                   AND NOT fal_healthy FROM gateway_cost_reconciliation_backfill
+        """) == "t", "fal to publish a capped cooldown", timeout=10)
+
+        def deferred(id):
+            return db("""
+                SELECT c.next_check_at = b.fal_retry_at
+                FROM gateway_cost_reconciliation c CROSS JOIN gateway_cost_reconciliation_backfill b
+                WHERE c.request_id = :'request'
+            """, request=id) == "t"
+
+        eventually(lambda: deferred(throttled), "the throttled case to retain its retry time", timeout=5)
+        assert db("SELECT count(*) FROM gateway_supplier_settlements WHERE request_id = :'id'",
+                  id=throttled) == "0", "An earlier page must not produce a partial posting"
+        workers.close()
+        with supplier.lock:
+            supplier.billing_throttle = None
+            previous_reads = len(supplier.billing_reads)
+        last_check = db("SELECT fal_checked_at FROM gateway_cost_reconciliation_backfill")
+        native_seen = db("SELECT checked_at FROM gateway_cost_reconciliation WHERE request_id = :'id'", id=continued)
+
+        # A manual correction wakes a different fal case during the saved pause.
+        set_bills(request, [110_000_000])
+        call(port, f"/v1/projects/{project}/requests/{request}/settlements?account_id={account}",
+             201, method="POST", headers={**session, "Idempotency-Key": "invoice-during-cooldown"},
+             body={"expected_revision": 2, "amount_usd_nanos": "110000000", "evidence_ref": "fixture-cooldown"})
+        recheck(continued)
+        worker()
+        worker()
+        eventually(lambda: deferred(request), "replacement workers to honor the saved cooldown", timeout=10)
+        eventually(lambda: db("""SELECT checked_at > :'previous'::timestamptz
+                              FROM gateway_cost_reconciliation WHERE request_id = :'id'""",
+                              previous=native_seen, id=continued) == "t",
+                   "native billing to progress during the fal cooldown", timeout=5)
+        with supplier.lock:
+            assert len(supplier.billing_reads) == previous_reads
+        assert db("SELECT fal_checked_at FROM gateway_cost_reconciliation_backfill") == last_check
+        assert case(request, "variance")["amount_usd_nanos"] == "105000000"
+
+        # Move the disposable clock deadline into the past to exercise recovery.
+        db("UPDATE gateway_cost_reconciliation_backfill SET fal_retry_at = clock_timestamp()")
+        recheck(request)
+        recheck(throttled)
+        eventually(lambda: db("SELECT amount_usd_nanos FROM gateway_cost_reconciliation WHERE request_id = :'id'",
+                              id=request) == "110000000", "a new check after the pause", timeout=10)
+        assert case(throttled, "variance")["amount_usd_nanos"] == "105000000"
+        assert db("SELECT count(*) FROM gateway_supplier_settlements WHERE request_id = :'id'", id=throttled) == "1"
+        print("PASS a paged 429 paused all fal workers across restart and discarded partial evidence; other billing progressed")
+
+        with supplier.lock:
+            supplier.billing_throttle = (supplier_id(throttled), 503, None)
+        recheck(throttled)
+        eventually(lambda: db("""
+            SELECT fal_retry_at BETWEEN clock_timestamp() + interval '22 seconds'
+                                    AND clock_timestamp() + interval '30 seconds'
+                   AND NOT fal_healthy FROM gateway_cost_reconciliation_backfill
+        """) == "t", "fal 503 to use the default delay", timeout=10)
+        eventually(lambda: deferred(throttled), "the 503 lookup to defer its lease", timeout=5)
+        assert case(throttled, "variance")["amount_usd_nanos"] == "105000000"
+        print("PASS a 503 without a retry hint used the default pause and preserved the posted amount")
 
 
 def main():

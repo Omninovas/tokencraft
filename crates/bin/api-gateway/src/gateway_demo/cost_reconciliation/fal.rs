@@ -1,17 +1,47 @@
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, TimeDelta, Utc};
-use reqwest::{Client, Url, header};
+use reqwest::{Client, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value};
 
 use super::super::providers::{ProviderRuntime, QueueConnector};
+use super::super::retry_after;
 
 const ENDPOINT: &str = "https://api.fal.ai/v1/models/billing-events";
 const MAX_PAGE_BYTES: usize = 512 * 1024;
 const PAGE_LIMIT: usize = 5;
+const DEFAULT_COOLDOWN_MS: i32 = 30_000;
+
+pub(super) enum BillingLookup {
+    Complete(HashMap<String, BillingRows>),
+    Deferred(DateTime<Utc>),
+    RateLimited(i32),
+}
+
+pub(super) async fn retry_at(pool: &db::PgPool) -> sqlx::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar(
+        "SELECT fal_retry_at FROM gateway_cost_reconciliation_backfill
+         WHERE fal_retry_at > statement_timestamp()",
+    )
+    .fetch_optional(pool)
+    .await
+}
+
+pub(super) async fn extend_cooldown(pool: &db::PgPool, delay_ms: i32) -> sqlx::Result<DateTime<Utc>> {
+    sqlx::query_scalar(
+        "UPDATE gateway_cost_reconciliation_backfill
+         SET fal_retry_at = greatest(fal_retry_at, clock_timestamp() + $1::integer * interval '1 millisecond'),
+             fal_checked_at = greatest(fal_checked_at, clock_timestamp()),
+             fal_healthy = false
+         RETURNING fal_retry_at",
+    )
+    .bind(delay_ms)
+    .fetch_one(pool)
+    .await
+}
 
 pub(in super::super) struct FalBilling {
     pub(super) connector: QueueConnector,
@@ -82,10 +112,11 @@ impl FalBilling {
 
     pub(super) async fn lookup(
         &self,
+        pool: &db::PgPool,
         ids: &[&str],
         oldest: DateTime<Utc>,
         now: DateTime<Utc>,
-    ) -> Result<HashMap<String, BillingRows>> {
+    ) -> Result<BillingLookup> {
         let start = (oldest - TimeDelta::hours(12)).max(now - TimeDelta::days(89));
         let end = now + TimeDelta::minutes(1);
         let ids_filter = ids.join(",");
@@ -94,6 +125,9 @@ impl FalBilling {
         let mut used_cursors = HashSet::new();
         let mut charges = HashMap::<String, BillingRows>::new();
         for _ in 0..PAGE_LIMIT {
+            if let Some(until) = retry_at(pool).await? {
+                return Ok(BillingLookup::Deferred(until));
+            }
             let mut url = self.endpoint.clone();
             {
                 let mut query = url.query_pairs_mut();
@@ -113,6 +147,14 @@ impl FalBilling {
                 .send()
                 .await
                 .map_err(|_| anyhow::anyhow!("fal billing transport failed"))?;
+            if matches!(
+                response.status(),
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            ) {
+                let delay = retry_after::delay_ms(response.headers(), SystemTime::now());
+                let delay = if delay > 0 { delay } else { DEFAULT_COOLDOWN_MS };
+                return Ok(BillingLookup::RateLimited(delay));
+            }
             anyhow::ensure!(
                 response.status().is_success(),
                 "fal billing status {}",
@@ -156,7 +198,7 @@ impl FalBilling {
                 }
             }
             match (page.has_more, page.next_cursor) {
-                (false, None) => return Ok(charges),
+                (false, None) => return Ok(BillingLookup::Complete(charges)),
                 (true, Some(next))
                     if !next.is_empty()
                         && next.len() <= 1024
