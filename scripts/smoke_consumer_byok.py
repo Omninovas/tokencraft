@@ -159,7 +159,7 @@ def verify_checkout_authority(port, peer, directory, settings, owner):
     paid, _ = call(port, path + "/confirm-fixture" + query, 200, method="POST", headers=acting)
     assert paid["status"] == "credited" and state() == "1|1|0|1|1|0"
     deny(hold("SELECT id FROM gateway_checkout_topups WHERE id = :'id' FOR UPDATE\n\\gset", id=recorded),
-         "SELECT gateway_checkout_hold_refund", path + "/refund", "POST")
+         "SELECT refund_status FROM gateway_checkout_topups", path + "/refund", "POST")
     assert state() == "1|1|0|1|1|0"
     refunded, _ = call(port, path + "/refund" + query, 200, method="POST", headers=login_owner())
     assert refunded["status"] == "refunded" and state() == "1|1|1|1|2|0"
@@ -253,6 +253,66 @@ def verify_checkout_inbox(port, directory, owner):
     assert state(superseded) == "f|t|0"
     reconcile(superseded)
     print("PASS checkout replicas skipped claimed events, rejected stale claims, and recovered interrupted postings exactly once")
+
+
+def verify_checkout_refund_claim(port, peer, directory, owner):
+    sql, hold = credential_fixture_database(directory, owner)
+
+    def reserve_topup():
+        headers, account, _ = provision(port)
+        scope = "?" + urlencode({"account_id": account})
+        topup, _ = call(port, "/v1/billing/topups" + scope, 200, method="POST",
+                        headers={**headers, "Idempotency-Key": "refund-claim"},
+                        body={"amount_cents": 1000, "processor": "fixture"})
+        id = topup["id"]
+        path = f"/v1/billing/topups/{id}"
+        credited, _ = call(port, path + "/confirm-fixture" + scope, 200, method="POST", headers=headers)
+        assert credited["status"] == "credited"
+        assert sql("""
+            BEGIN;
+            SELECT gateway_checkout_hold_refund(:'id', :'account');
+            UPDATE gateway_checkout_topups SET refund_retry_at = clock_timestamp() + interval '1 hour'
+            WHERE id = :'id';
+            COMMIT
+        """, id=id, account=account) == "pending"
+        return account, id, path, scope, headers
+
+    def state(id):
+        return sql("""
+            SELECT t.refund_status, w.reserved_usd_nanos, w.posted_usd_nanos,
+                   (SELECT count(*) FROM gateway_credit_postings p WHERE p.source_ref = 'checkout-refund:' || t.id)
+            FROM gateway_checkout_topups t JOIN gateway_credit_accounts w USING (account_id)
+            WHERE t.id = :'id'
+        """, id=id)
+
+    def make_due(id):
+        sql("UPDATE gateway_checkout_topups SET refund_retry_at = clock_timestamp() WHERE id = :'id'", id=id)
+
+    account, blocked, path, scope, headers = reserve_topup()
+    _, other, _, _, _ = reserve_topup()
+    pending, refunded = "pending|10000000000|10000000000|0", "refunded|0|0|1"
+    settlement_waits = """SELECT pid FROM pg_stat_activity
+        WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
+          AND query LIKE 'SELECT gateway_checkout_observe_refund(%'"""
+    with hold("SELECT account_id FROM gateway_credit_accounts WHERE account_id = :'account' FOR UPDATE\n\\gset",
+              account=account):
+        make_due(blocked)
+        eventually(lambda: sql(settlement_waits), "refund processor to wait on the locked wallet", timeout=5)
+        status, _ = call(peer, path + scope, 200, headers=headers, timeout=3)
+        assert status["status"] == "refund_pending"
+        duplicate, _ = call(port, path + "/refund" + scope, 200, method="POST", headers=headers, timeout=3)
+        assert duplicate["status"] == "refund_pending"
+        make_due(other)
+        eventually(lambda: state(other) == refunded, "another replica to finish the next refund", timeout=5)
+        assert state(blocked) == pending
+        assert sql(f"SELECT pg_cancel_backend(pid) FROM ({settlement_waits}) waiting") == "t"
+        eventually(lambda: not sql(settlement_waits), "interrupted refund settlement to release its transaction", timeout=5)
+        assert state(blocked) == pending
+
+    make_due(blocked)
+    eventually(lambda: state(blocked) == refunded, "a replica to recover the interrupted refund", timeout=5)
+    assert state(other) == refunded
+    print("PASS browser and worker shared the refund claim; interrupted settlement preserved one hold until recovery")
 
 
 def verify(gateway, directory, settings, session, account, named_project, *, owner, console=None, checkout=False):
@@ -375,6 +435,7 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
             if checkout:
                 verify_checkout_authority(port, peer, directory, settings, owner)
                 verify_checkout_inbox(port, directory, owner)
+                verify_checkout_refund_claim(port, peer, directory, owner)
         start_worker()
         projects, _ = call(port, f"/v1/projects?account_id={account}", 200, headers=session)
         project, = (row["id"] for row in projects if row["is_default"])

@@ -102,6 +102,17 @@ try {
     await charge.waitFor();
     assert.equal(new URL(await charge.getAttribute("href"), origin).searchParams.get("request_id"), receipt.id);
     console.log("PASS browser selected processors, kept their retry keys distinct, recovered a lost fixture response, and displayed the managed debit");
+
+    await page.getByRole("button", { name: "$10.00", exact: true }).click();
+    await page.getByRole("button", { name: "Confirm test payment" }).click();
+    await page.getByText("$34.98", { exact: true }).waitFor();
+    const creditedTopup = page.getByRole("listitem").filter({
+      has: page.getByText("$10.00 · Credited", { exact: true }),
+    });
+    await creditedTopup.getByRole("button", { name: "Refund", exact: true }).click();
+    await page.getByText("$10.00 · Refunded", { exact: true }).waitFor();
+    await page.getByText("$24.98", { exact: true }).waitFor();
+    console.log("PASS the console refunded a test top-up and returned the balance to its pre-purchase amount");
   }
 } finally {
   await browser.close();

@@ -8,7 +8,9 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use db_queries::gateway_checkout::{self as store, ClaimedEvent, Event, NewTopup, Topup};
+use db_queries::gateway_checkout::{
+    self as store, ClaimedEvent, ClaimedRefund, Event, NewTopup, RefundHold, Topup,
+};
 use payment_providers::{Attempt, Capture, Processor, RefundRequest};
 use rand::RngCore;
 use reqwest::Url;
@@ -26,6 +28,8 @@ use crate::{
 };
 
 const PACKS: &[i64] = &[1000, 2500, 5000];
+// Keep gateway work within the database's 60-second claims.
+const CLAIM_TIMEOUT: Duration = Duration::from_secs(50);
 
 #[derive(Clone, Copy, Serialize, utoipa::ToSchema)]
 pub(super) struct Commerce {
@@ -178,27 +182,61 @@ impl Checkout {
         Ok(true)
     }
 
-    async fn refresh_refund(&self, processor: &dyn Processor, topup: &Topup) -> ApiResult<()> {
-        if topup.refund_status.as_deref() == Some("pending") {
-            let refund = processor
-                .refund(RefundRequest {
-                    attempt: attempt(topup),
-                    payment: topup
-                        .payment_id
-                        .as_deref()
-                        .context("missing checkout payment")
-                        .map_err(processor_error)?,
-                    refund: topup.refund_id.as_deref(),
-                    requested_at: topup
-                        .refund_requested_at
-                        .context("missing checkout refund start time")
-                        .map_err(processor_error)?,
-                })
-                .await
-                .map_err(processor_error)?;
-            store::observe_refund(&self.pool, &topup.id, &refund.id, refund.state.as_str()).await?;
+    async fn refresh_refund(&self, processor: &dyn Processor, id: &str) -> ApiResult<()> {
+        if let Some(claim) = store::claim_due_refund(
+            &self.pool,
+            processor.provider().id,
+            processor.merchant(),
+            Some(id),
+        )
+        .await?
+        {
+            self.process_refund(processor, &claim).await?;
         }
         Ok(())
+    }
+
+    async fn process_refund(&self, processor: &dyn Processor, claim: &ClaimedRefund) -> ApiResult<()> {
+        tokio::time::timeout(CLAIM_TIMEOUT, self.reconcile_refund(processor, claim))
+            .await
+            .context("checkout refund timed out")
+            .map_err(processor_error)?
+    }
+
+    async fn reconcile_refund(
+        &self,
+        processor: &dyn Processor,
+        claim: &ClaimedRefund,
+    ) -> ApiResult<()> {
+        let topup = &claim.topup;
+        let refund = processor
+            .refund(RefundRequest {
+                attempt: attempt(topup),
+                payment: topup
+                    .payment_id
+                    .as_deref()
+                    .context("missing checkout payment")
+                    .map_err(processor_error)?,
+                refund: topup.refund_id.as_deref(),
+                requested_at: topup
+                    .refund_requested_at
+                    .context("missing checkout refund start time")
+                    .map_err(processor_error)?,
+            })
+            .await
+            .map_err(processor_error)?;
+        let mut tx = self.begin_settlement().await?;
+        store::observe_refund(&mut tx, claim, &refund.id, refund.state.as_str()).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn begin_settlement(&self) -> sqlx::Result<Transaction<'static, Postgres>> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '12s'")
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
     }
 
     pub(super) fn spawn(self: Arc<Self>, stop: CancellationToken) {
@@ -234,22 +272,19 @@ impl Checkout {
             let Some(claim) = store::claim_due_event(&self.pool, id, merchant).await? else {
                 break;
             };
-            // Bound processing below the 60-second event lease.
-            match tokio::time::timeout(
-                Duration::from_secs(50),
-                self.reconcile_event(processor, &claim),
-            )
-            .await
-            {
+            match tokio::time::timeout(CLAIM_TIMEOUT, self.reconcile_event(processor, &claim)).await {
                 Ok(result) => result?,
                 Err(_) => tracing::warn!(processor = id, "checkout event timed out"),
             }
         }
-        for topup in store::claim_due_refunds(&self.pool, id, merchant).await? {
+        for _ in 0..5 {
             if stop.is_cancelled() {
                 return Ok(());
             }
-            if let Err(error) = self.refresh_refund(processor, &topup).await {
+            let Some(claim) = store::claim_due_refund(&self.pool, id, merchant, None).await? else {
+                break;
+            };
+            if let Err(error) = self.process_refund(processor, &claim).await {
                 tracing::warn!(?error, "checkout refund will be retried");
             }
         }
@@ -283,10 +318,7 @@ impl Checkout {
             None => (false, None),
         };
 
-        let mut tx = self.pool.begin().await?;
-        sqlx::query("SET LOCAL statement_timeout = '12s'")
-            .execute(&mut *tx)
-            .await?;
+        let mut tx = self.begin_settlement().await?;
         // Lock the still-current event before writing the journal. If the
         // posting fails, PostgreSQL rolls back the acknowledgement as well.
         if !store::finish_event(&mut tx, id, merchant, claim, done).await? {
@@ -591,8 +623,8 @@ pub(super) async fn status(
     };
     if row.credited_at.is_none() {
         checkout.capture(processor, &row, None).await?;
-    } else {
-        checkout.refresh_refund(processor, &row).await?;
+    } else if row.refund_status.as_deref() == Some("pending") {
+        checkout.refresh_refund(processor, &row.id).await?;
     }
     let row = find(&checkout, owner.account(), &id).await?;
     owner.recheck(&checkout).await?;
@@ -614,14 +646,20 @@ pub(super) async fn refund(
     let row = find(&checkout, owner.account(), &id).await?;
     let unavailable = || ApiError::Conflict("This top-up is unavailable for a full refund.".into());
     let processor = checkout.binding(&row).ok_or_else(unavailable)?;
-    let mut tx = owner.begin_write(&checkout).await?;
-    let status = store::hold_refund(&mut *tx, &row).await?;
-    owner.commit_authorized(tx).await?;
-    if matches!(status.as_str(), "insufficient" | "unpaid") {
-        return Err(unavailable());
+    let hold = if row.refund_status.is_none() {
+        let mut tx = owner.begin_write(&checkout).await?;
+        let hold = store::hold_refund(&mut tx, &row).await?;
+        owner.commit_authorized(tx).await?;
+        hold
+    } else {
+        owner.recheck(&checkout).await?;
+        RefundHold::Existing
+    };
+    match hold {
+        RefundHold::Unavailable => return Err(unavailable()),
+        RefundHold::Existing => checkout.refresh_refund(processor, &row.id).await?,
+        RefundHold::Claimed(claim) => checkout.process_refund(processor, &claim).await?,
     }
-    let row = find(&checkout, owner.account(), &id).await?;
-    checkout.refresh_refund(processor, &row).await?;
     let row = find(&checkout, owner.account(), &id).await?;
     owner.recheck(&checkout).await?;
     Ok(Json(checkout.view(row)))

@@ -136,25 +136,80 @@ pub async fn capture<'e>(
         .await
 }
 
-pub async fn hold_refund<'e>(exec: impl PgExecutor<'e>, topup: &Topup) -> sqlx::Result<String> {
-    sqlx::query_scalar("SELECT gateway_checkout_hold_refund($1,$2)")
+#[derive(FromRow)]
+pub struct ClaimedRefund {
+    #[sqlx(flatten)]
+    pub topup: Topup,
+    pub lease: DateTime<Utc>,
+}
+
+pub enum RefundHold {
+    Unavailable,
+    Existing,
+    Claimed(Box<ClaimedRefund>),
+}
+
+pub async fn hold_refund(conn: &mut PgConnection, topup: &Topup) -> sqlx::Result<RefundHold> {
+    // Lock the previous state so only the request that reserves funds can
+    // claim immediately, before the legacy refund retry time.
+    let existing: Option<String> = sqlx::query_scalar(
+        "SELECT refund_status FROM gateway_checkout_topups WHERE id = $1 AND account_id = $2 FOR UPDATE",
+    )
+    .bind(&topup.id)
+    .bind(&topup.account_id)
+    .fetch_one(&mut *conn)
+    .await?;
+    if existing.is_some() {
+        return Ok(RefundHold::Existing);
+    }
+    let status: String = sqlx::query_scalar("SELECT gateway_checkout_hold_refund($1,$2)")
         .bind(&topup.id)
         .bind(&topup.account_id)
-        .fetch_one(exec)
-        .await
+        .fetch_one(&mut *conn)
+        .await?;
+    match status.as_str() {
+        "unpaid" | "insufficient" => Ok(RefundHold::Unavailable),
+        "pending" => claim_refund(
+            conn,
+            &topup.processor,
+            &topup.merchant,
+            Some(&topup.id),
+            true,
+        )
+        .await?
+        .map(Box::new)
+        .map(RefundHold::Claimed)
+        .ok_or(sqlx::Error::RowNotFound),
+        _ => Err(sqlx::Error::Protocol(
+            "unexpected checkout refund hold status".into(),
+        )),
+    }
 }
 
 pub async fn observe_refund(
-    pool: &PgPool,
-    id: &str,
+    conn: &mut PgConnection,
+    claim: &ClaimedRefund,
     refund_id: &str,
     status: &str,
 ) -> sqlx::Result<()> {
+    let locked = sqlx::query(
+        "UPDATE gateway_checkout_topups
+         SET refund_retry_at = clock_timestamp() + interval '15 seconds'
+         WHERE id = $1 AND refund_status = 'pending'
+           AND refund_retry_at = $2 AND refund_retry_at > clock_timestamp()",
+    )
+    .bind(&claim.topup.id)
+    .bind(claim.lease)
+    .execute(&mut *conn)
+    .await?;
+    if locked.rows_affected() == 0 {
+        return Ok(());
+    }
     sqlx::query("SELECT gateway_checkout_observe_refund($1,$2,$3)")
-        .bind(id)
+        .bind(&claim.topup.id)
         .bind(refund_id)
         .bind(status)
-        .execute(pool)
+        .execute(conn)
         .await?;
     Ok(())
 }
@@ -249,18 +304,37 @@ pub async fn finish_event(
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn claim_due_refunds(
+pub async fn claim_due_refund(
     pool: &PgPool,
     processor: &str,
     merchant: &str,
-) -> sqlx::Result<Vec<Topup>> {
-    sqlx::query_as("WITH due AS (
-                     SELECT id FROM gateway_checkout_topups
-                     WHERE processor = $1 AND merchant = $2 AND refund_status = 'pending'
-                       AND refund_retry_at <= clock_timestamp()
-                     ORDER BY refund_retry_at LIMIT 5 FOR UPDATE SKIP LOCKED
-                   )
-                   UPDATE gateway_checkout_topups t SET refund_retry_at = clock_timestamp() + interval '15 seconds'
-                   FROM due WHERE t.id = due.id RETURNING t.*")
-        .bind(processor).bind(merchant).fetch_all(pool).await
+    id: Option<&str>,
+) -> sqlx::Result<Option<ClaimedRefund>> {
+    claim_refund(pool, processor, merchant, id, false).await
+}
+
+async fn claim_refund<'e>(
+    exec: impl PgExecutor<'e>,
+    processor: &str,
+    merchant: &str,
+    id: Option<&str>,
+    just_reserved: bool,
+) -> sqlx::Result<Option<ClaimedRefund>> {
+    sqlx::query_as(
+        "WITH due AS (
+            SELECT id FROM gateway_checkout_topups
+            WHERE processor = $1 AND merchant = $2 AND refund_status = 'pending'
+              AND ($3::text IS NULL OR id = $3)
+              AND (refund_retry_at <= statement_timestamp() OR ($4 AND id = $3))
+            ORDER BY refund_retry_at, id LIMIT 1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE gateway_checkout_topups t SET refund_retry_at = clock_timestamp() + interval '60 seconds'
+         FROM due WHERE t.id = due.id RETURNING t.*, t.refund_retry_at AS lease",
+    )
+    .bind(processor)
+    .bind(merchant)
+    .bind(id)
+    .bind(just_reserved)
+    .fetch_optional(exec)
+    .await
 }
