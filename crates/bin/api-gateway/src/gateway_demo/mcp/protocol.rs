@@ -310,10 +310,13 @@ impl Tool {
                     Err(error) => return error,
                 };
                 let result = match loaded {
-                    Ok(result) => gateway.finish_result(&current, args, result).await,
+                    Ok(result) => gateway.finish_result(&current, result).await,
                     Err(error) => Err(error),
                 };
-                tool_result(id, result)
+                match result {
+                    Err(ApiError::Unauthorized(_)) => oauth::challenge(settings, None),
+                    result => tool_result(id, result),
+                }
             }
             Self::GetTrace => scoped_read!(load_trace),
             Self::Cancel => {
@@ -457,7 +460,8 @@ fn tool_result<T: Serialize>(id: ValueId, outcome: ApiResult<T>) -> Response {
                 ApiError::UsageCapacity | ApiError::UsageReportTimeout
                 | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout
                 | ApiError::RoutingEvidenceBusy | ApiError::ModelReviewsBusy | ApiError::InputAssetCapacity
-                | ApiError::ReceiptRecoveryBusy | ApiError::StatusReadBusy | ApiError::CancellationBusy => error.message().into(),
+                | ApiError::ReceiptRecoveryBusy | ApiError::StatusReadBusy | ApiError::ResultReadBusy
+                | ApiError::CancellationBusy => error.message().into(),
                 ApiError::ExportCapacity => crate::error::EXPORT_CAPACITY_MESSAGE.into(),
                 ApiError::ArtifactDownloadCapacity => crate::error::ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE.into(),
                 ApiError::PasswordCapacity => crate::error::PASSWORD_CAPACITY_MESSAGE.into(),

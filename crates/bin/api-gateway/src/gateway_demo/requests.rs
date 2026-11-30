@@ -1148,7 +1148,7 @@ pub(super) async fn recover_receipt(
         let transaction = read.transaction();
         gateway_requests::lock_admission_key(&mut **transaction, key).await?;
         access.lock_mutation_subject(transaction).await?;
-        access.lock_receipt_authority(transaction).await?;
+        access.lock_request_read_authority(transaction).await?;
         let checked_at = Utc::now();
         let admission = gateway_requests::find_admission(&mut **transaction, key).await?;
         read.finish().await?;
@@ -1536,17 +1536,25 @@ impl NativeProviderResult {
     pub(super) async fn confirm_current(
         &self,
         pool: &db::PgPool,
-        scope: RequestScope<'_>,
+        access: &Access,
         id: &GatewayRequestId,
     ) -> ApiResult<()> {
         let expires_at = match self {
             Self::Chat(view) => view.expires_at,
             Self::Media { expires_at, .. } => *expires_at,
         };
-        if !gateway_requests::provider_result_is_current(pool, scope, id, expires_at).await? {
-            return Err(unavailable_provider_result());
-        }
-        Ok(())
+        let capacity = super::read_capacity::LockingRead::Result;
+        capacity.within_deadline(async {
+            let mut read = capacity.begin(pool).await?;
+            let tx = read.transaction();
+            access.lock_mutation_subject(tx).await?;
+            access.lock_request_read_authority(tx).await?;
+            if !gateway_requests::provider_result_is_current(&mut **tx, access.scope(), id, expires_at).await? {
+                return Err(unavailable_provider_result());
+            }
+            read.finish().await?;
+            Ok(())
+        }).await
     }
 }
 
@@ -1571,9 +1579,10 @@ pub async fn native_provider_result(
     id: &GatewayRequestId,
 ) -> ApiResult<NativeProviderResult> {
     let runtime = runtime.ok_or_else(unavailable_provider_result)?;
-    let stored = gateway_requests::provider_result(pool, scope, id)
-        .await?
-        .ok_or_else(unavailable_provider_result)?;
+    let stored = super::read_capacity::result_read(pool, async |connection| {
+        gateway_requests::provider_result(connection, scope, id).await?
+            .ok_or_else(unavailable_provider_result)
+    }).await?;
     let expires_at = stored.expires_at;
     if matches!(stored.adapter.as_str(), "fal_queue" | "kinovi_queue" | "connector_queue") {
         let result = decode_provider_result(runtime, id, &stored.payload)?;

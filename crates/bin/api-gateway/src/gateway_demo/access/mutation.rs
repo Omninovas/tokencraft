@@ -45,7 +45,7 @@ impl Access {
         self.lock_authority(tx, Permission::SubmitRequests).await
     }
 
-    pub(in crate::gateway_demo) async fn lock_receipt_authority(
+    pub(in crate::gateway_demo) async fn lock_request_read_authority(
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> ApiResult<()> {

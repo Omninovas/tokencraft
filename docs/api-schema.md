@@ -220,6 +220,8 @@ TokenCraft encrypts the source with the admitted request and passes the bytes to
 
 ### Submit connector inference
 
+When `GET /v1/requests/{id}/result` returns `503 result_read_busy`, wait for `Retry-After` and retry the same scoped result read. The console retries once within its read and retention deadlines. The gateway checks current credentials and result retention before it returns stored output.
+
 Use `POST /v1/inference` with a project key and an `Idempotency-Key`. The gateway checks the operation against the model's offers, project policy, and quote before queueing. The normal request receipt provides the status, result, usage, and trace paths.
 
 | `input.type` | Input fields | Result at `/v1/requests/{id}/result` |

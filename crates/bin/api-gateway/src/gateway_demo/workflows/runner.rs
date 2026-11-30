@@ -202,6 +202,9 @@ pub(super) async fn advance(runtime: &Runtime, row: db::Run) -> ApiResult<()> {
                     Err(ApiError::NotFound(_)) => {
                         return fail(runtime, &row, state, &node.id, "model_output_unavailable").await
                     }
+                    Err(ApiError::ResultReadBusy) => {
+                        return checkpoint(runtime, &row, state, "running", 2).await
+                    }
                     Err(error) => return Err(error),
                 }
             }

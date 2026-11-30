@@ -268,8 +268,8 @@ pub struct ProviderResult {
     pub adapter: String,
 }
 
-pub async fn provider_result(
-    pool: &PgPool,
+pub async fn provider_result<'e, E: PgExecutor<'e>>(
+    exec: E,
     scope: RequestScope<'_>,
     request: &GatewayRequestId,
 ) -> sqlx::Result<Option<ProviderResult>> {
@@ -282,12 +282,12 @@ pub async fn provider_result(
              AND p.result_expires_at > statement_timestamp() AND p.response_payload IS NOT NULL"#,
         scope.account.as_str(), scope.project.as_str(), scope.client_ref, request.as_str(),
     )
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await
 }
 
-pub async fn provider_result_is_current(
-    pool: &PgPool,
+pub async fn provider_result_is_current<'e, E: PgExecutor<'e>>(
+    exec: E,
     scope: RequestScope<'_>,
     request: &GatewayRequestId,
     expires_at: DateTime<Utc>,
@@ -301,6 +301,6 @@ pub async fn provider_result_is_current(
            ) AS "current!""#,
         scope.account.as_str(), scope.project.as_str(), scope.client_ref, request.as_str(), expires_at,
     )
-    .fetch_one(pool)
+    .fetch_one(exec)
     .await
 }

@@ -32,6 +32,8 @@ static CATALOG_RATE_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(
 static INPUT_ASSET_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static RECEIPT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static STATUS_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
+static RESULT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
+static RESULT_BUFFERS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 
 struct Lane {
     permits: Arc<Semaphore>,
@@ -88,6 +90,13 @@ pub(super) struct ReadSignals {
     status_reads_capacity: usize,
     status_reads_rejected_total: u64,
     status_reads_timed_out_total: u64,
+    result_reads_active: usize,
+    result_reads_capacity: usize,
+    result_reads_rejected_total: u64,
+    result_reads_timed_out_total: u64,
+    result_buffers_active: usize,
+    result_buffers_capacity: usize,
+    result_buffers_rejected_total: u64,
 }
 
 #[derive(Clone)]
@@ -130,6 +139,13 @@ impl ReadCapacity {
             status_reads_capacity: STATUS_READS.limit,
             status_reads_rejected_total: STATUS_READS.rejected.load(Ordering::Relaxed),
             status_reads_timed_out_total: STATUS_READS.timed_out.load(Ordering::Relaxed),
+            result_reads_active: RESULT_READS.active(),
+            result_reads_capacity: RESULT_READS.limit,
+            result_reads_rejected_total: RESULT_READS.rejected.load(Ordering::Relaxed),
+            result_reads_timed_out_total: RESULT_READS.timed_out.load(Ordering::Relaxed),
+            result_buffers_active: RESULT_BUFFERS.active(),
+            result_buffers_capacity: RESULT_BUFFERS.limit,
+            result_buffers_rejected_total: RESULT_BUFFERS.rejected.load(Ordering::Relaxed),
         }
     }
 
@@ -211,6 +227,20 @@ pub(super) async fn status_read<T>(
     scoped_read(pool, &STATUS_READS, || ApiError::StatusReadBusy, query).await
 }
 
+pub(super) async fn result_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    scoped_read(pool, &RESULT_READS, || ApiError::ResultReadBusy, query).await
+}
+
+pub(super) fn reserve_result_buffer() -> ApiResult<OwnedSemaphorePermit> {
+    Arc::clone(&RESULT_BUFFERS.permits).try_acquire_owned().map_err(|_| {
+        RESULT_BUFFERS.rejected.fetch_add(1, Ordering::Relaxed);
+        ApiError::ResultReadBusy
+    })
+}
+
 async fn scoped_read<T>(
     pool: &db::PgPool,
     lane: &Lane,
@@ -230,6 +260,7 @@ async fn scoped_read<T>(
 pub(super) enum LockingRead {
     Receipt,
     Status,
+    Result,
 }
 
 impl LockingRead {
@@ -237,6 +268,7 @@ impl LockingRead {
         match self {
             Self::Receipt => &RECEIPT_READS,
             Self::Status => &STATUS_READS,
+            Self::Result => &RESULT_READS,
         }
     }
 
@@ -244,6 +276,7 @@ impl LockingRead {
         match self {
             Self::Receipt => ApiError::ReceiptRecoveryBusy,
             Self::Status => ApiError::StatusReadBusy,
+            Self::Result => ApiError::ResultReadBusy,
         }
     }
 
@@ -441,6 +474,20 @@ mod tests {
 
     use super::*;
     use tokio::time::{sleep, timeout};
+
+    #[test]
+    fn stored_result_slot_stays_reserved_while_transport_owns_the_bytes() {
+        let held = reserve_result_buffer().unwrap();
+        let bytes = crate::gateway_demo::response_bytes::from_vec(
+            b"fixture".to_vec(), reserve_result_buffer().unwrap(),
+        );
+        let transport = bytes.slice(..);
+        drop(bytes);
+        assert!(matches!(reserve_result_buffer(), Err(ApiError::ResultReadBusy)));
+        drop(transport);
+        assert!(reserve_result_buffer().is_ok());
+        drop(held);
+    }
 
     #[tokio::test]
     #[ignore = "requires the disposable FOUNDATION_TEST_DATABASE_URL fixture"]

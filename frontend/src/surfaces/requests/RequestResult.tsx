@@ -4,7 +4,7 @@ import { ArtifactImagePreview } from "@/components/ArtifactImagePreview";
 import { Button } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { parseRetentionDeadline, scheduleDeadline } from "@/lib/deadline";
-import { withProject, type ProjectScope } from "@/lib/gateway";
+import { readGatewayWithBackoff, withProject, type ProjectScope } from "@/lib/gateway";
 import { comparisonApi, errorMessage, type ProviderAudio, type ProviderResult, type ProviderVideo } from "@/surfaces/comparison/api";
 
 const RESULT_READ_TIMEOUT_MS = 10_000;
@@ -33,7 +33,11 @@ export function RequestResult({ scope, id, expiresAt, autoLoad = false }: {
     const signal = AbortSignal.any([controller.signal, timeout]);
     setError("");
     setCopyNotice("");
-    void comparisonApi.result({ account_id, project_id }, id, signal).then((value) => {
+    const remaining = Math.min(RESULT_READ_TIMEOUT_MS, parseRetentionDeadline(expiresAt) - Date.now());
+    void readGatewayWithBackoff(
+      () => comparisonApi.result({ account_id, project_id }, id, signal),
+      { backoff: { current: undefined }, expiresAt: performance.now() + remaining, signal },
+    ).then((value) => {
       if (controller.signal.aborted) return;
       signal.throwIfAborted();
       const cutoff = parseRetentionDeadline(value.expires_at);

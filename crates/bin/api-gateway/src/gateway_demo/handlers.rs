@@ -448,6 +448,8 @@ pub(super) async fn model_detail(
     responses(
         (status = 200, description = "Stored provider result with its expiry.", body = NativeProviderResult),
         (status = 404, description = "Result unavailable, expired, removed, or outside scope.", body = crate::error::GatewayError),
+        (status = 503, description = "Result reads are busy. Retry the same read.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
@@ -458,17 +460,21 @@ pub async fn result(
     Query(scope): Query<ScopeQuery>,
     Path(raw): Path<String>,
     headers: HeaderMap,
-) -> ApiResult<Json<NativeProviderResult>> {
+) -> ApiResult<Response> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let id = parse_request_id(&raw)?;
+    let permit = super::read_capacity::reserve_result_buffer()?;
     let result = requests::native_provider_result(&state.pool, providers.as_deref(), access.scope(), &id)
         .await;
     let current = access::ReadRecheck { state: &state, headers }
         .authorize(access.scope(), Permission::ReadRequests)
         .await?;
     let result = result?;
-    result.confirm_current(&state.pool, current.scope(), &id).await?;
-    Ok(Json(result))
+    result.confirm_current(&state.pool, &current, &id).await?;
+    let body = serde_json::to_vec(&result)
+        .map_err(|_| ApiError::Internal("could not encode stored provider result".into()))?;
+    Ok(([(axum::http::header::CONTENT_TYPE, "application/json")],
+        super::response_bytes::from_vec(body, permit)).into_response())
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]

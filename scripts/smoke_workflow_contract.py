@@ -1427,15 +1427,17 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     assert_private_response(headers)
     assert trace["result"]["structuredContent"]["evidence"]["request_id"] == request_id
 
+    def read_waiters(table, prefix):
+        return int(command(*psql, "-c", f"""
+            SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+            WHERE l.relation = '{table}'::regclass AND NOT l.granted
+              AND l.mode = 'AccessShareLock' AND a.query LIKE '{prefix}%';
+        """, cwd=directory, env=pg_env))
+
     def wait_for_reads(table, prefix, minimum=1):
         until = monotonic() + 4
         while monotonic() < until:
-            count = command(*psql, "-c", f"""
-                SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-                WHERE l.relation = '{table}'::regclass AND NOT l.granted
-                  AND l.mode = 'AccessShareLock' AND a.query LIKE '{prefix}%';
-            """, cwd=directory, env=pg_env)
-            if int(count) >= minimum:
+            if read_waiters(table, prefix) >= minimum:
                 return
             sleep(0.04)
         raise AssertionError(f"Expected {minimum} reads to wait on {table}")
@@ -1535,19 +1537,82 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
         assert delegated.result(timeout=4)[0]["result"]["structuredContent"] == status
     print("PASS native and MCP status shared capacity, checked rotated OAuth access, and resumed the same read")
 
+    result_url = f"/v1/requests/{request_id}/result?" + urlencode({"account_id": account, "project_id": project})
+    result_prefix = "SELECT p.response_payload AS "
+    expected, _ = call(port, result_url, 200, headers=session)
+    with ThreadPoolExecutor(max_workers=8) as clients:
+        with hold_database_locks((*psql, "-q"), directory, pg_env,
+                                 "LOCK TABLE gateway_provider_runs IN ACCESS EXCLUSIVE MODE;"):
+            http = clients.submit(call, port, result_url, 503, headers=session, timeout=5)
+            delegated = clients.submit(tool, active, "get_result", 200)
+            wait_for_reads("gateway_provider_runs", result_prefix, minimum=2)
+            extras = [clients.submit(call, port, result_url, 503, headers=session, timeout=5) for _ in range(6)]
+            for _ in range(5):
+                sleep(0.04)
+                observed = read_waiters("gateway_provider_runs", result_prefix)
+                assert observed == 2, f"{observed} stored result reads waited on the held table"
+            call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
+            for pending in (http, *extras):
+                busy, headers = pending.result(timeout=5)
+                assert busy["error"]["code"] == "result_read_busy" and headers["Retry-After"] == "2"
+                assert_private_response(headers)
+            busy, headers = delegated.result(timeout=5)
+            assert_private_response(headers)
+            assert busy["result"]["isError"] and "structuredContent" not in busy["result"]
+            assert busy["result"]["content"][0]["text"] == "Result reads are busy. Retry the same read in 2 seconds."
+    assert call(port, result_url, 200, headers=session)[0] == expected
+    assert tool(active, "get_result", 200)[0] == stored
+    print("PASS native and MCP provider results shared two slots and recovered the same output")
+
+    def wait_for_delivery_lock(marker):
+        deadline = monotonic() + 1.5
+        while monotonic() < deadline:
+            if command(*psql, "-v", f"marker={marker}", "-f", delivery_wait, cwd=directory, env=pg_env) == "1":
+                return
+            sleep(0.04)
+        raise AssertionError(f"Final result authorization did not wait on {marker}")
+
+    delivery_wait = directory / "result-delivery-wait.sql"
+    delivery_wait.write_text(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE :'marker';\n",
+        encoding="utf-8",
+    )
+    principal, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
+                        method="POST", headers=session, body={"name": "Result delivery fixture", "scopes": ["requests:read"]})
+    credential = {"Authorization": f"Bearer {principal['token']}"}
+    with ThreadPoolExecutor(max_workers=1) as clients:
+        with hold_database_locks((*psql, "-q", "-v", f"key={principal['id']}"), directory, pg_env,
+                                 "UPDATE gateway_project_keys SET revoked_at = clock_timestamp() WHERE id = :'key';",
+                                 commit=True):
+            pending = clients.submit(call, port, result_url, 401, headers=credential, timeout=5)
+            wait_for_delivery_lock("SELECT k.expires_at%FOR SHARE OF k, p%")
+        denied, headers = pending.result(timeout=5)
+        assert denied["error"]["code"] == "unauthorized"
+        assert_private_response(headers)
+
     expiry = directory / "mcp-result-expiry.sql"
     expiry.write_text("""
         UPDATE gateway_provider_runs SET result_expires_at = clock_timestamp() - interval '1 second'
         WHERE request_id = :'request';
         SELECT response_payload IS NOT NULL FROM gateway_provider_runs WHERE request_id = :'request';
     """, encoding="utf-8")
-    assert command(*psql, "-q", "-v", f"request={request_id}", "-f", expiry,
-                   cwd=directory, env=pg_env) == "t"
+    sessions, _ = call(port, "/v1/auth/sessions", 200, headers=session)
+    current, = [row["id"] for row in sessions["sessions"] if row["this_device"]]
+    with ThreadPoolExecutor(max_workers=1) as clients:
+        with hold_database_locks((*psql, "-q", "-v", f"session={current}"), directory, pg_env,
+                                 "SELECT id FROM sessions WHERE id = :'session' FOR UPDATE\n\\gset"):
+            pending = clients.submit(call, port, result_url, 404, headers=session, timeout=5)
+            wait_for_delivery_lock("SELECT expires_at FROM sessions%FOR SHARE%")
+            assert command(*psql, "-q", "-v", f"request={request_id}", "-f", expiry,
+                           cwd=directory, env=pg_env) == "t"
+        expired_http, headers = pending.result(timeout=5)
+        assert expired_http["error"]["code"] == "not_found"
+        assert_private_response(headers)
     expired, _ = tool(active, "get_result", 200)
     assert expired["result"]["isError"] and "structuredContent" not in expired["result"]
     status, _ = tool(active, "get_request", 200)
     assert status["result"]["structuredContent"]["status"] == "succeeded"
-    print("PASS pending MCP results respected token rotation and revocation, and expired bytes stayed private")
+    print("PASS result delivery respected OAuth rotation, a revoked project key, and expiry during the final check")
 
 
 def verify_credential_selection(port, owner, account, project, account_key):

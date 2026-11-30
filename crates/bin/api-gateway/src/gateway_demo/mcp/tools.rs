@@ -16,7 +16,7 @@ use super::super::{
     providers::ProviderRuntime,
     quote::{QuoteInput, Workload},
     quote_seals::{self, QuoteSeals},
-    read_capacity::ReadCapacity,
+    read_capacity::{reserve_result_buffer, ReadCapacity},
     requests::{self, AdmissionInput, NativeProviderResult, QuoteSelection, RequestStatus, RequestView},
     routing_policy::Policies,
     usage,
@@ -162,6 +162,8 @@ pub(super) struct ResultOutput {
     dashboard_url: String,
     #[serde(flatten)]
     result: NativeProviderResult,
+    #[serde(skip)]
+    _permit: tokio::sync::OwnedSemaphorePermit,
 }
 
 #[derive(Serialize)]
@@ -352,23 +354,26 @@ impl Gateway {
 
     pub(super) async fn load_result(
         &self, grant: &Grant, input: &RequestInput,
-    ) -> ApiResult<NativeProviderResult> {
+    ) -> ApiResult<ResultOutput> {
         let access = self.access(grant, Permission::ReadRequests).await?;
-        requests::native_provider_result(
+        let permit = reserve_result_buffer()?;
+        let result = requests::native_provider_result(
             &self.state.pool, self.providers.as_deref(), access.scope(), &input.request_id,
-        ).await
+        ).await?;
+        Ok(ResultOutput {
+            dashboard_url: self.dashboard(&access, &input.request_id)?,
+            request_id: input.request_id.clone(),
+            result,
+            _permit: permit,
+        })
     }
 
     pub(super) async fn finish_result(
-        &self, grant: &Grant, input: RequestInput, result: NativeProviderResult,
+        &self, grant: &Grant, loaded: ResultOutput,
     ) -> ApiResult<ResultOutput> {
         let access = self.access(grant, Permission::ReadRequests).await?;
-        result.confirm_current(&self.state.pool, access.scope(), &input.request_id).await?;
-        Ok(ResultOutput {
-            dashboard_url: self.dashboard(&access, &input.request_id)?,
-            request_id: input.request_id,
-            result,
-        })
+        loaded.result.confirm_current(&self.state.pool, &access, &loaded.request_id).await?;
+        Ok(loaded)
     }
 
     pub(super) async fn load_trace(&self, grant: &Grant, input: RequestInput) -> ApiResult<ScopedRead<Trace>> {
