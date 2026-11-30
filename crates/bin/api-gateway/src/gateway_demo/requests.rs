@@ -911,10 +911,7 @@ pub async fn cancel(
     id: &GatewayRequestId,
 ) -> ApiResult<RequestView> {
     let mut tx = pool.begin().await?;
-    if gateway_requests::cancel_request(&mut *tx, scope, id).await? {
-        gateway_requests::cancel_mock_attempts(&mut *tx, scope, id).await?;
-        gateway_requests::clear_canceled_provider_work(&mut *tx, id).await?;
-    }
+    gateway_requests::cancel_request(&mut tx, scope, id).await?;
     tx.commit().await?;
     let request = get(pool, scope, id).await?;
     if request.status == RequestStatus::Canceled {

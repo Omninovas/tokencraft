@@ -27,7 +27,7 @@ Fetch the workflow's OpenAPI document at `GET /v1/projects/{project_id}/workflow
 
 The SDKs provide a scoped `workflow(project, workflow)` client for the contract, uploads, invocation, conditional polling, cancellation, and verified output downloads. They also preserve the same serialized submission during opt-in retries. [Rust workflow example](../sdk/rust/README.md#run-a-published-workflow) · [TypeScript workflow example](../sdk/typescript/README.md#run-a-published-workflow)
 
-Only published application keys with `runs:submit` can invoke that endpoint. Use `runs:read` to read the application's runs, `outputs:read` to retrieve its output artifacts, and `runs:cancel` to stop new child admission. Rotating a key preserves the application identity. A pending connector job retains its own lifecycle after a run stops.
+Only published application keys with `runs:submit` can invoke that endpoint. Use `runs:read` to read the application's runs, `outputs:read` to retrieve its output artifacts, and `runs:cancel` to cancel a run. Cancellation stops new child admission and cancels child requests that still allow cancellation. Jobs past the paid dispatch boundary can continue. Retrying a successful cancellation returns `204`. Rotating a key preserves the application identity.
 
 An application can have two active runs across all its keys and API replicas. A workflow can have ten active runs across all applications and draft tests. Queued, running, and reconciling runs count toward capacity. On `429` with `active_request_limit`, wait for the `Retry-After` delay and retry with the same body and idempotency key. An identical replay of an already admitted run still returns its receipt.
 
