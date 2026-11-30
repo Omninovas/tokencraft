@@ -47,7 +47,56 @@ Runs have a 30-minute deadline. When the worker processes a due run past that de
 
 Use the uploaded-file source in the step inspector when a workflow starts from existing media. For opt-in binding setup, upload API examples, and the typed tool standard, see [Media tool plugins](media-tools.md).
 
+For a published workflow, pass a compatible named media output from an earlier run of that workflow as an input.
+
+```json
+{
+  "client_ref": "studio-customer-42",
+  "inputs": {
+    "audio": {"type": "workflow_output", "run_id": "<source run ID>", "output": "speech"}
+  }
+}
+```
+
+The source run must have succeeded under the same application and the same `client_ref`. If the source omitted `client_ref`, omit it from the new invocation too. The application key needs `runs:submit`, `runs:read`, and `outputs:read`. The named output remains eligible while the workflow checkpoint and underlying result are retained, including after the result moves to accessible archive storage. An unavailable source returns `404`. Replaying an accepted invocation with the same idempotency key and body still returns its original receipt after the source expires.
+
+For a draft test, choose **Existing result** for a media field and enter the result's request ID and artifact slot. A signed-in project developer or admin can send the same reference as `{"type":"artifact","request_id":"<request ID>","slot":0}`. Supply the source's client reference when it has one. The source must be within the session's permitted project and client scope. Published application keys use named workflow outputs and receive `403` for raw request artifact references.
+
+An image or video step can override its output format, quality, dimensions, or style when a scoped offer can honor the combination. In a draft graph, put these fields in the step's optional `output` object, such as `{"format":"mp4","style":"comic"}`. Unspecified fields inherit from the project, organization, and gateway in that order. Open the child request to review the requested and applied settings.
+
 When a video step uses a private first frame, the gateway evaluates the configured routing policy and prices across eligible connectors that accept workflow frames. The gateway encrypts the PNG in a separate queue attachment and removes it when the submit payload is cleared. The frame bytes are excluded from the child's warm history and archive.
+
+## Add conditions and branch results
+
+Use **Flow control** in the component library to add **Condition** and **Select**. Condition evaluates a typed comparison. Its **True** and **False** ports control which connected steps run. Its **Result** port supplies the Boolean value to another condition or a named response.
+
+For example, build a workflow that generates a standard image for most callers and generates a premium image when the caller requests it.
+
+1. Add a Boolean request field called `premium` and set its default to **False**.
+2. Add a **Condition** with **Is true** and connect the request field to **Value**.
+3. Connect the condition’s **True** port to **Run when** on the premium image step. Connect **False** to **Run when** on the standard image step. You can also set the condition and outcome in each step’s inspector.
+4. Add **Select** with **Image** as its result type. Connect the condition’s **Result** to **Condition**, and wire the image steps to **When true** and **When false**. Wire Select to a response output or the next tool.
+5. Test with both values. The Runs timeline shows the evaluated condition, skipped steps, and the request ID for the model that ran. Publish the tested draft when it is ready.
+
+Available operators cover Boolean checks and combinations, case-sensitive text equality and substring matching, and integer equality and ordering. Pick fixed values, request fields, or compatible step outputs. Text operands can also use templates. A Select branch can use a text or Boolean request field or fixed value, which is useful when a branch simply returns a default.
+
+### Graph and execution behavior
+
+**Observation.** The existing workflow runtime compiles a typed graph and advances it in dependency order. Provider admission uses a stable ID per run and step. The worker stores outputs in an encrypted checkpoint. Published runs pin a tested graph revision.
+
+**Design.** A condition emits a Boolean. A step gated by that condition waits for the decision and runs only for the configured outcome. A normal data connection from a gated step inherits the gate, including a reference in a text template. This lets an entire branch follow one decision. An independent step with no gated dependency continues on either path.
+
+Select joins two paths at a typed port. It reads only the chosen input and preserves any verified artifact reference from that input. Join a nested decision before connecting its result to an outer Select. The validator rejects cycles, incompatible types, steps that require contradictory outcomes, and named outputs that could be skipped. An unconditional step can provide a common input to both branches.
+
+Condition results and skipped steps use the same encrypted, leased checkpoint as other step results. A worker resumes from that record on retry. A skipped step creates no child request or media tool job. A failure in the active branch still fails the run. Published run status lists any `skipped_steps`. To expose the Boolean explicitly, declare a named response output on the condition.
+
+Admission still validates both branches against the project’s catalog and tool bindings. Required request fields apply to the whole invocation. Reserve spending for the sum of all step caps, including both paths. Only active generation steps move spend into child requests, and terminal runs release unused reservations. Explicit reuse can reuse eligible independent steps and re-evaluates the conditional part of the graph.
+
+The graph uses the existing draft schema. A Condition step has `kind: "condition"`, an empty `model`, a zero cap, a `condition` operator such as `"is_true"`, and a `settings.left` binding. Binary operators also use `settings.right`. A gated step sets `"when": {"condition":"route","outcome":true}`. A Select step has `kind: "select"`, an empty `model`, a zero cap, a `select_type`, and bindings in `settings.condition`, `settings.on_true`, and `settings.on_false`. Supply Boolean inputs as JSON `true` or `false`. Boolean response outputs use `{"type":"boolean","value":false}`.
+
+Upgrade the workflow API and worker replicas before saving or publishing drafts that use flow control. The endpoint still supports straight-through graphs and earlier checkpoint shapes. Install the updated Rust SDK when consuming named Boolean outputs.
+
+**Proposal.** Add structured output fields for routing on model classifications or tool metadata. With production usage data, evaluate path-aware budget estimates, independent branch scheduling, and test coverage across distinct outcomes. Loops and human approval need their own execution and recovery semantics.
 
 ## Receive terminal events
 

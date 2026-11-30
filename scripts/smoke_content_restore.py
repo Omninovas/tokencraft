@@ -136,6 +136,15 @@ def assert_private_denials(pending, code):
         assert "no-store" in headers["Cache-Control"]
 
 
+def deny_reads_after_organization_removal(port, bucket, headers, reads, query, account):
+    try:
+        with hold_content_reads(port, bucket, headers, 401, reads) as pending:
+            query(account, "UPDATE accounts SET deleted_at = clock_timestamp() WHERE id = :'request';")
+        assert_private_denials(pending, "unauthorized")
+    finally:
+        query(account, "UPDATE accounts SET deleted_at = NULL WHERE id = :'request';")
+
+
 def warm_object(bucket, request):
     with bucket.lock:
         path, = (path for path in bucket.objects
@@ -179,6 +188,8 @@ def verify_workflow_downloads(port, session, account, project, bucket, query, st
         call(port, management + f"/keys/{original['key_id']}" + scope, 204, method="DELETE", headers=session)
     assert_private_denials(pending, "unauthorized")
     assert call(port, output_url + scope, 200, headers=session)[0] == PIXELS
+    assert call(port, output_url, 200, headers=new_key)[0] == PIXELS
+    deny_reads_after_organization_removal(port, bucket, new_key, reads, query, account)
     assert call(port, output_url, 200, headers=new_key)[0] == PIXELS
 
     live, _ = call(port, runs, 202, method="POST",
@@ -462,6 +473,7 @@ def verify(gateway, directory, settings, session, account, project):
                          method="DELETE", headers=session)
                 assert_private_denials(database_pending, "unauthorized")
         assert_private_denials(pending, "unauthorized")
+        deny_reads_after_organization_removal(port, bucket, auth, reads, query, account)
         for path in (result_path, model_result_path):
             assert call(port, path, 200, headers=auth)[0] == warm_result
             call(port, path, 404, headers=sibling)
@@ -469,13 +481,14 @@ def verify(gateway, directory, settings, session, account, project):
         call(port, warm_history, 404, headers=sibling)
         assert call(port, warm_url, 200, headers=auth)[0] == connector.audio
         assert call(port, routes + "/artifacts/0", 200, headers=auth)[0] == connector.audio
-        print("PASS key revocation denied pending native results, warm history, and archive and artifact reads")
+        print("PASS pending native content reads denied revoked credentials and removed organizations")
 
         def stop_worker():
             archive_worker.terminate()
             assert archive_worker.wait(timeout=8) == 0
 
         workflow_read, workflow_key = verify_workflow_downloads(port, session, account, project, bucket, query, stop_worker)
+        print("PASS a pending workflow-app download denied the removed organization")
         # Cleanup is stopped so expiry can be checked while ciphertext still exists.
         query(warm_id, """
             UPDATE gateway_content_history SET archive_at = clock_timestamp() - interval '1 second'

@@ -46,6 +46,19 @@ test('enforces the image prompt limit in UTF-8 bytes', () => {
   assert.equal(provider.input({ model, input: { ...jobInput, prompt: prompt + 'x' } }), undefined);
 });
 
+test('requires the dedicated PNG input for single-frame video', () => {
+  const provider = fal({ origin: 'http://127.0.0.1', key: 'test-vendor-key', artifactOrigins: [] });
+  const model = 'fal-ai/pixverse/v6/image-to-video';
+  const input = { kind: 'video', prompt: 'a square', duration_seconds: 5, aspect_ratio: '16:9', resolution: '720p' };
+  const data_base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5uoAAAAASUVORK5CYII=';
+  const first_frame = { media_type: 'image/png', data_base64 };
+  assert.equal(provider.input({ model, input: { ...input, first_frame } }).image_url,
+    'data:image/png;base64,' + data_base64);
+  const assets = [{ kind: 'first_frame', media_type: 'image/jpeg', data_base64: '/9j/2Q==' }];
+  assert.equal(provider.input({ model, input: { ...input, assets } }), undefined);
+  assert.equal(provider.input({ model, input: { ...input, first_frame, assets } }), undefined);
+});
+
 test('validates the state path with a trailing separator', async (t) => {
   const parent = await mkdtemp(join(tmpdir(), 'tokencraft-fal-state-'));
   t.after(() => rm(parent, { recursive: true }));
@@ -180,6 +193,11 @@ test('maps queued work, persists the handle on restart, and fetches artifact byt
       { version: 1, handle: 'example-1', status: 'succeeded' });
     assert.deepEqual(await (await fetch(`${base}/v1/jobs/by-request/example-1`, { headers: traced })).json(),
       { version: 1, request_id: 'example-1', handle: 'example-1' });
+    const billingLookup = await fetch(`${base}/v1/jobs/by-request/example-1`, {
+      headers: { ...headers, 'x-tokencraft-billing-receipt': '1' },
+    });
+    assert.deepEqual(await billingLookup.json(),
+      { version: 1, request_id: 'example-1', handle: 'example-1', provider_request_id: acknowledgement.request_id });
     assert.equal(resultReads, 0);
     assert.equal((await fetch(`${base}/v1/jobs/example-1/artifacts/0`, {
       headers: traceContext,

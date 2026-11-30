@@ -102,6 +102,52 @@ pub(super) async fn scoped_models(
     Ok(Json(catalog.model_catalog(Some((&policies, scope)))))
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub(super) struct CompatibleModels {
+    object: &'static str,
+    data: Vec<CompatibleModel>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+struct CompatibleModel {
+    id: String,
+    object: &'static str,
+    /// Zero when the operator has no model publication timestamp.
+    created: u64,
+    /// Unknown when the catalog does not declare a model owner.
+    owned_by: &'static str,
+}
+
+#[utoipa::path(
+    get, path = "/v1/models", operation_id = "listCompatibleModels", tag = "catalog",
+    summary = "List project models for compatible API clients",
+    description = "Uses the same project restrictions as the native model catalog. The native catalog includes detailed capability information.",
+    security(("project_api_key" = []), ("session_cookie" = []), ("api_key" = [])),
+    params(ScopeQuery),
+    responses(
+        (status = 200, description = "Project-visible model identifiers in the compatible list format.", body = CompatibleModels),
+        (status = "default", response = super::RequestErrorResponse),
+    ),
+)]
+pub(super) async fn compatible_models(
+    state: State<AppState>,
+    catalog: Extension<Arc<CatalogStore>>,
+    caller: GatewayCaller,
+    query: Query<ScopeQuery>,
+) -> ApiResult<Json<CompatibleModels>> {
+    let Json(models) = scoped_models(state, catalog, caller, query).await?;
+    let data = models
+        .into_model_ids()
+        .map(|id| CompatibleModel {
+            id,
+            object: "model",
+            created: 0,
+            owned_by: "unknown",
+        })
+        .collect();
+    Ok(Json(CompatibleModels { object: "list", data }))
+}
+
 #[utoipa::path(
     post, path = "/v1/catalog/quotes", operation_id = "quotePublicModel", tag = "catalog",
     summary = "Estimate a public model request",
@@ -113,13 +159,18 @@ pub(super) async fn scoped_models(
     ),
 )]
 pub(super) async fn model_quote(
+    State(state): State<AppState>,
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Json(mut input): Json<QuoteInput>,
 ) -> ApiResult<Json<ModelQuote>> {
+    require_scoped_asset_quote(&input)?;
     input.provider = None;
     input.model = public_model_id(&input.model).to_owned();
     let catalog = catalog.current();
-    Ok(Json(catalog.model_quote(catalog.quote(input)?)))
+    let mut quote = catalog.quote(input)?;
+    quote.include_model_rating(&state.pool, &catalog).await;
+    super::cost_reconciliation::rate_verification::warn_for_unverified(&catalog, &mut quote);
+    Ok(Json(catalog.model_quote(quote)))
 }
 
 #[utoipa::path(
@@ -131,10 +182,24 @@ pub(super) async fn model_quote(
     ),
 )]
 pub async fn quote(
+    State(state): State<AppState>,
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Json(input): Json<QuoteInput>,
 ) -> ApiResult<Json<Quote>> {
-    Ok(Json(catalog.current().quote(input)?))
+    require_scoped_asset_quote(&input)?;
+    let catalog = catalog.current();
+    let mut quote = catalog.quote(input)?;
+    quote.include_alternatives();
+    quote.include_model_rating(&state.pool, &catalog).await;
+    super::cost_reconciliation::rate_verification::warn_for_unverified(&catalog, &mut quote);
+    Ok(Json(quote))
+}
+
+fn require_scoped_asset_quote(input: &QuoteInput) -> ApiResult<()> {
+    if input.operation.as_ref().is_some_and(|operation| !operation.assets.is_empty()) {
+        return Err(ApiError::BadRequest("asset references require a project-scoped quote".into()));
+    }
+    Ok(())
 }
 
 #[utoipa::path(
@@ -233,6 +298,50 @@ pub(super) fn receipt(request: AcceptedRequest, replay: bool) -> ApiResult<(Stat
     );
     request.append_trace_header(&mut response);
     Ok((status, response, Json(request)))
+}
+
+#[utoipa::path(
+    get, path = "/v1/requests/receipt", operation_id = "recoverGatewayRequestReceipt", tag = "native",
+    summary = "Recover a receipt after an interrupted submission",
+    description = "Read-only lookup within the original project's authenticated actor and client scope. When a lookup completes without a receipt, the gateway reports when it checked under the admission lock. Retry the original intent and idempotency key if admission is uncertain.",
+    security(("project_api_key" = []), ("session_cookie" = []), ("api_key" = [])),
+    params(
+        ("Idempotency-Key" = String, Header, description = "The original submission key."),
+        ScopeQuery,
+    ),
+    responses(
+        (status = 200, description = "The original request receipt.", body = AcceptedRequest),
+        (status = 404, description = "No receipt found for this key and scope.", body = crate::error::GatewayError,
+            headers(("TokenCraft-Receipt-Checked-At" = String, description = "Gateway lookup time in RFC 3339 after any matching in-flight admission finished."))),
+        (status = "default", response = super::RequestErrorResponse),
+    ),
+)]
+pub async fn recover_receipt(
+    State(state): State<AppState>,
+    caller: GatewayCaller,
+    Query(scope): Query<ScopeQuery>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let session = matches!(&caller, GatewayCaller::Account(Caller::Session(_)));
+    let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
+    let (request, checked_at) = requests::recover_receipt(&state.pool, &access, idempotency_key(&headers)?).await?;
+    let Some(mut request) = request else {
+        let mut response = ApiError::NotFound("request receipt is unavailable".into()).into_response();
+        response.headers_mut().insert(
+            "tokencraft-receipt-checked-at",
+            HeaderValue::from_str(&checked_at.to_rfc3339())
+                .map_err(|_| ApiError::Internal("invalid receipt lookup time".into()))?,
+        );
+        return Ok(response);
+    };
+    if session {
+        let scope = access.scope();
+        request.status_url = format!(
+            "{}?account_id={}&project_id={}",
+            request.status_url, scope.account, scope.project,
+        );
+    }
+    Ok(receipt(request, true)?.into_response())
 }
 
 #[utoipa::path(
@@ -403,6 +512,13 @@ pub struct HistoryQuery {
     pub(super) after: Option<String>,
     /// Exact application reference.
     pub(super) app_ref: Option<String>,
+    /// Stable project service principal or account API key.
+    api_key_ref: Option<String>,
+    /// Exact credential that originally admitted the request.
+    credential_id: Option<String>,
+    /// Only requests without API key attribution.
+    #[serde(default)]
+    api_key_unattributed: bool,
     /// Only requests without an app reference. Omit app_ref when using this filter.
     #[serde(default)]
     app_unattributed: bool,
@@ -498,6 +614,12 @@ pub(super) async fn history(
     let after = query.after.as_deref().map(parse_request_id).transpose()?;
     let app_ref = query.app_ref.as_deref();
     requests::validate_app_ref(app_ref)?;
+    let api_key_ref = query.api_key_ref.as_deref();
+    let credential_id = query.credential_id.as_deref();
+    access::validate_key_filters(api_key_ref, credential_id)?;
+    if query.api_key_unattributed && (api_key_ref.is_some() || credential_id.is_some()) {
+        return Err(ApiError::BadRequest("use a key filter or api_key_unattributed".into()));
+    }
     if query.client_unattributed && query.client_ref.is_some() {
         return Err(ApiError::BadRequest(
             "use client_ref or client_unattributed".into(),
@@ -537,6 +659,9 @@ pub(super) async fn history(
         RequestFilter {
             after: after.as_ref(),
             app_ref,
+            api_key_ref,
+            credential_id,
+            api_key_unattributed: query.api_key_unattributed,
             client_unattributed: query.client_unattributed,
             app_unattributed: query.app_unattributed,
             trace_id,

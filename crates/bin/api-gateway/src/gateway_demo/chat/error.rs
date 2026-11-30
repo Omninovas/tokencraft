@@ -97,6 +97,29 @@ impl ChatError {
         serde_json::to_string(&ChatErrorResponse { error: self.body })
             .expect("chat error response contains only serializable fields")
     }
+
+    fn anthropic_body(&self) -> serde_json::Value {
+        let kind = match self.status {
+            StatusCode::NOT_FOUND => "not_found_error",
+            StatusCode::PAYLOAD_TOO_LARGE => "request_too_large",
+            StatusCode::SERVICE_UNAVAILABLE => "overloaded_error",
+            _ if self.status.is_server_error() => "api_error",
+            _ => self.body.kind,
+        };
+        let request_id = self.headers.get(X_REQUEST_ID).and_then(|id| id.to_str().ok());
+        serde_json::json!({"type":"error","error":{"type":kind,"message":self.body.message},
+            "request_id":request_id})
+    }
+
+    pub(super) fn anthropic_event(self) -> axum::response::sse::Event {
+        axum::response::sse::Event::default().event("error").data(self.anthropic_body().to_string())
+    }
+
+    pub(super) fn anthropic_response(mut self) -> Response {
+        let body = self.anthropic_body();
+        self.headers.insert(X_SHOULD_RETRY, HeaderValue::from_static("false"));
+        (self.status, self.headers, Json(body)).into_response()
+    }
 }
 
 impl From<ApiError> for ChatError {
@@ -124,6 +147,9 @@ impl From<ApiError> for ChatError {
                 StatusCode::CONFLICT,
                 "monthly_budget_exceeded",
                 MONTHLY_BUDGET_MESSAGE.into(),
+            ),
+            ApiError::ManagedCreditsPaused | ApiError::InsufficientCredits => (
+                error.status(), error.code(), error.message().into(),
             ),
             ApiError::ProviderCredentialUnavailable => (
                 StatusCode::CONFLICT,

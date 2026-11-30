@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager, ExitStack
+from functools import partial
 import json
 from pathlib import Path
 import subprocess
@@ -80,6 +81,73 @@ def hold_routing_policies(psql, directory, env):
             assert holder.wait(timeout=5) == 0
 
 
+def verify_fallback_price_authorization(directory, psql, pg_env, account, project):
+    authorize = (ROOT / "crates/db-queries/src/gateway_requests/authorize_provider_submission.sql").read_text()
+    fixture = directory / "fallback-price-boundary.sql"
+    fixture.write_text(f"BEGIN;\nPREPARE authorize(text,timestamptz,int,int,text,bigint) AS {authorize};\n" + r"""
+        SELECT clock_timestamp() + interval '60 seconds' AS lease,
+               jsonb_build_object(
+                   'expires_at', clock_timestamp() + interval '60 seconds',
+                   'input', '{"fallback_offer_ids":["alternate"]}'::jsonb,
+                   'candidates', '[{"offer_id":"alternate","reason":"eligible","estimated_usd_nanos":80}]'::jsonb
+               ) AS recorded_quote \gset
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest, model, offer_id, provider,
+            adapter, quote, estimated_usd_nanos, budget_reserved_usd_nanos, dispatched_at, guarded_dispatch_at
+        )
+        SELECT 'req_' || repeat(n::text, 26), :'account', :'project', 'fallback-price-fixture',
+               repeat(n::text, 64), repeat('0', 64), 'fixture_model', 'primary', 'fixture_provider',
+               'connector_queue', :'recorded_quote'::jsonb, CASE WHEN n=1 THEN 0 ELSE 20 END,
+               CASE WHEN n=4 THEN 60 ELSE 100 END, now(), now()
+        FROM generate_series(1, 5) n;
+        INSERT INTO gateway_provider_runs (request_id, binding_digest, upstream_model, request_payload, lease_until, route_retries)
+        SELECT 'req_' || repeat(n::text, 26), repeat('a', 64), 'fixture-upstream', decode('abcd','hex'), :'lease',
+               CASE WHEN n=5 THEN '[]'::jsonb
+                    ELSE '[{"kind":"offer_fallback","decision":{"next_offer_id":"alternate"}}]'::jsonb END
+        FROM generate_series(1, 5) n;
+        EXECUTE authorize('req_' || repeat('1', 26), :'lease', 0, 0, 'alternate', 40);
+        EXECUTE authorize('req_' || repeat('2', 26), :'lease', 0, 0, 'alternate', 90);
+        EXECUTE authorize('req_' || repeat('3', 26), :'lease', 1, 0, 'alternate', 50);
+        EXECUTE authorize('req_' || repeat('4', 26), :'lease', 0, 0, 'alternate', 70);
+        EXECUTE authorize('req_' || repeat('5', 26), :'lease', 0, 0, 'primary', NULL);
+        SELECT jsonb_agg(jsonb_build_object(
+            'estimate', r.estimated_usd_nanos,
+            'reservation', r.budget_reserved_usd_nanos,
+            'billable', r.billable_dispatch_at IS NOT NULL,
+            'authorized', r.provider_submit_started_at IS NOT NULL,
+            'claimed', r.dispatched_at IS NOT NULL,
+            'leased', p.lease_until IS NOT NULL,
+            'staged', p.request_payload IS NOT NULL,
+            'quote_intact', r.quote = :'recorded_quote'::jsonb,
+            'dispatches', COALESCE((
+                SELECT jsonb_agg(jsonb_build_array(data->>'dispatch_evidence', data->>'estimated_usd_nanos') ORDER BY sid)
+                FROM gateway_export_events
+                WHERE request_id = r.id AND event_type = 'request.dispatched'
+            ), '[]'::jsonb)
+        ) ORDER BY r.id)
+        FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+        WHERE r.account_id = :'account' AND r.project_id = :'project' AND r.actor_id = 'fallback-price-fixture';
+        ROLLBACK;
+    """, encoding="utf-8")
+    *decisions, encoded = command(*psql, "-q", "-v", f"account={account}", "-v", f"project={project}",
+                                  "-f", fixture, cwd=directory, env=pg_env).splitlines()
+    # These operator-funded requests still have to pass the wallet funding gate.
+    assert decisions == ["t|t|t|t", "t|t|f|t", "f|t|t|t", "t|t|f|t", "t|t|t|t"], decisions
+    sent, capped, stale, reserved, primary = json.loads(encoded)
+    assert all(row["staged"] and row["quote_intact"] for row in (sent, capped, stale, reserved, primary))
+    assert sent["estimate"] == 40 and sent["reservation"] == 100
+    assert sent["authorized"] and sent["billable"] and sent["leased"]
+    assert sent["dispatches"] == [["submission_authorized", "40"]]
+    assert capped["estimate"] == 20 and capped["reservation"] == 100 and not capped["authorized"]
+    assert reserved["estimate"] == 20 and reserved["reservation"] == 60 and not reserved["authorized"]
+    assert stale["estimate"] == 20 and stale["reservation"] == 100
+    assert not stale["authorized"] and not stale["claimed"] and not stale["leased"]
+    assert all(not row["dispatches"] for row in (capped, stale, reserved))
+    assert primary["authorized"] and primary["estimate"] == 20
+    assert primary["dispatches"] == [["submission_authorized", "20"]]
+    print("PASS only live approved dispatches export prices within their original reservations")
+
+
 def database_fixture(directory, settings):
     db = urlsplit(settings["DATABASE_URL"])
     pg_env = dict(settings, PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
@@ -102,6 +170,15 @@ class InterruptedChat(ComputeFixture):
             self.server.release.wait(timeout=12)
             self.close_connection = True
             return
+        return super().json_reply(status, payload)
+
+
+class RejectPaidChat(ComputeFixture):
+    def json_reply(self, status, payload):
+        if payload.get("id") == "completion-partner":
+            self.server.started.set()
+            assert self.server.release.wait(timeout=12)
+            return super().json_reply(429, {"error": {"message": "fixture capacity busy"}})
         return super().json_reply(status, payload)
 
 
@@ -197,9 +274,167 @@ def verify_chat_recovery(gateway, directory, settings, session, account, project
               "and kept authorized and legacy claims in reconciliation")
 
 
+def verify_paid_chat_fallback(gateway, directory, settings, session, account, project, *, repoint=None):
+    port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
+    psql, pg_env, query = database_fixture(directory, settings)
+    with ExitStack() as stack:
+        profile, servers = stack.enter_context(compute_profile(directory))
+        primary = servers["partner"]
+        primary.RequestHandlerClass = RejectPaidChat
+        primary.started, primary.release = Event(), Event()
+        stack.callback(primary.release.set)
+        alternate, admitted = "fixture-chat", "fixture-partner"
+        catalog_path, bindings_path = Path(profile["catalog"]), Path(profile["bindings"])
+        catalog, bindings = json.loads(catalog_path.read_text()), json.loads(bindings_path.read_text())
+        for offer in catalog["offers"]:
+            if offer["id"] in (alternate, admitted):
+                offer["model"] = admitted
+                rate = 10_000_000 if offer["id"] == admitted else 5_000_000
+                offer["pricing"].update(usd_nanos_per_1000_input_tokens=rate, usd_nanos_per_1000_output_tokens=rate)
+        for binding in bindings["bindings"]:
+            if binding["name"] == alternate:
+                binding["targets"] = [target for target in binding["targets"] if target["id"] == "standby"]
+        catalog_path.write_text(json.dumps(catalog))
+        bindings_path.write_text(json.dumps(bindings))
+        settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(catalog_path),
+                        TOKENCRAFT_LOCAL_CHAT_BINDINGS=str(bindings_path))
+        worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
+
+        def repoint_offer():
+            next_offer = next(offer for offer in catalog["offers"] if offer["id"] == alternate)
+            next_offer["upstream_model"] = "replacement-local-chat"
+            servers["standby"].model = next_offer["upstream_model"]
+            catalog_path.write_text(json.dumps(catalog))
+
+        stack.enter_context(service("paid-chat-api", [gateway], directory, settings, lambda: ready(port)))
+        principal, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
+                            method="POST", headers=session,
+                            body={"name": "Paid chat fixture", "scopes": ["requests:submit", "requests:read"]})
+        auth = {"Authorization": "Bearer " + principal["token"], "Idempotency-Key": "paid-chat-fallback"}
+        quote, _ = call(port, f"/v1/quotes/scoped?pinned_offer_id={admitted}", 200, method="POST", headers=auth,
+                        body={"model": admitted, "fallback_offer_ids": [alternate], "workload": {
+                            "kind": "text", "max_input_tokens": 64, "max_output_tokens": 16}})
+        reservation = int(quote["fallback_max_estimated_usd_nanos"])
+        assert reservation > 0
+        payload = {"quote_id": quote["id"], "input": quote["input"], "pinned_offer_id": admitted,
+                   "messages": [{"role": "user", "content": "Paid chat lease fixture"}]}
+        if repoint == "admission":
+            repoint_offer()
+            peer_port = loopback_port()
+            peer = dict(settings, API_GATEWAY_PORT=str(peer_port), APP_BASE_URL=f"http://localhost:{peer_port}")
+            stack.enter_context(service("paid-chat-new-catalog", [gateway], directory, peer, lambda: ready(peer_port)))
+            before, _ = call(peer_port, "/v1/requests", 409, method="POST", headers=auth, body=payload)
+            assert before["error"]["code"] == "quote_stale"
+            assert query("SELECT count(*) FROM gateway_requests WHERE account_id = :'account'", account=account) == "0"
+            print("PASS a signed quote with a changed alternate target was rejected before admission")
+            return
+        receipt, _ = call(port, "/v1/requests", (202, 409), method="POST", headers=auth, body=payload)
+        assert "id" in receipt, receipt.get("error")
+        request = {"request": receipt["id"]}
+        if repoint == "switch":
+            repoint_offer()
+        if repoint in (None, "legacy"):
+            unapproved = next(offer for offer in catalog["offers"] if offer["id"] not in (alternate, admitted))
+            unapproved["id"] += "-updated"
+            next_offer = next(offer for offer in catalog["offers"] if offer["id"] == alternate)
+            next_offer["pricing"]["usd_nanos_per_1000_output_tokens"] = 4_000_000
+            catalog_path.write_text(json.dumps(catalog))
+        first_worker = stack.enter_context(service("paid-chat-worker", [gateway], directory, worker,
+                                                   lambda: ready(worker_port)))
+        assert primary.started.wait(timeout=8), "Expected the paid primary to reach its supplier"
+        if repoint == "switch":
+            primary.release.set()
+            wait_for_status(port, receipt, auth, "failed", 10)
+            replay, _ = call(port, "/v1/requests", (200, 202), method="POST", headers=auth, body=payload)
+            assert replay["id"] == receipt["id"]
+            assert primary.requests == 1 and servers["standby"].requests == 0
+            assert query(
+                "SELECT r.offer_id, p.upstream_model, p.error_code, jsonb_array_length(p.route_retries) "
+                "FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
+                "WHERE r.id = :'request'", **request,
+            ) == f"{admitted}|partner-chat|provider_rate_limited|0"
+            print("PASS a repointed offer stayed unsent after definitive rejection and replay kept the original receipt")
+            return
+
+        # The scheduler can switch routes while this lock blocks the alternate's send.
+        with subprocess.Popen([*psql, "-v", f"account={account}"], cwd=directory, env=pg_env,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
+            holder.stdin.write("BEGIN;\nSELECT pg_advisory_xact_lock("
+                               "hashtextextended('gateway_dispatch_boundary:' || :'account', 0));\nSELECT 'held';\n")
+            holder.stdin.flush()
+            assert holder.stdout.readline().strip() == ""
+            assert holder.stdout.readline().strip() == "held"
+            try:
+                primary.release.set()
+                eventually(lambda: query(
+                    "SELECT r.chat_submission_pending AND r.provider_submit_started_at IS NULL "
+                    "AND r.billable_dispatch_at < r.dispatched_at AND p.route_retries->-1->>'kind' = 'offer_fallback' "
+                    "FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
+                    "WHERE r.id = :'request'", **request,
+                ) == "t", "the unsent alternate with previous paid dispatch evidence", timeout=8)
+                first_worker.kill()
+                first_worker.wait(timeout=5)
+            finally:
+                holder.stdin.close()
+                assert holder.wait(timeout=5) == 0
+        assert primary.requests == 1 and servers["standby"].requests == 0
+
+        def set_paused(revision, paused):
+            call(port, f"/v1/operations/dispatch?account_id={account}", 200, method="PUT", headers=session,
+                 body={"expected_revision": revision, "pause_all": paused, "paused_providers": []})
+
+        set_paused(0, True)
+        saved_state = ("SELECT md5(p.request_payload), r.created_at, r.quote->>'expires_at', "
+                       "r.billable_dispatch_at, r.budget_reserved_usd_nanos FROM gateway_requests r "
+                       "JOIN gateway_provider_runs p ON p.request_id = r.id WHERE r.id = :'request'")
+        retained = query(saved_state, **request)
+        assert retained.split("|")[0] and int(retained.rsplit("|", 1)[-1]) == reservation
+        if repoint == "send":
+            repoint_offer()
+        if repoint == "legacy":
+            # A previously switched request still has its exact active target in the run row.
+            query("UPDATE gateway_provider_runs SET approved_fallback_targets = NULL WHERE request_id = :'request'", **request)
+        query("UPDATE gateway_provider_runs SET lease_until = clock_timestamp() - interval '1 second' "
+              "WHERE request_id = :'request'", **request)
+        stack.enter_context(service("paid-chat-replacement", [gateway], directory, worker, lambda: ready(worker_port)))
+        wait_for_status(port, receipt, auth, "queued", 8)
+        assert query(saved_state, **request) == retained
+        replay, _ = call(port, "/v1/requests", (200, 202), method="POST", headers=auth, body=payload)
+        assert replay["id"] == receipt["id"]
+        set_paused(1, False)
+        wait_for_status(port, receipt, auth, "failed" if repoint == "send" else "succeeded", 10)
+        events = query(
+            "SELECT string_agg(data->>'provider', ',' ORDER BY sid) FROM gateway_export_events "
+            "WHERE request_id = :'request' AND event_type = 'request.dispatched'", **request,
+        )
+        assert primary.requests == 1
+        if repoint == "send":
+            assert servers["standby"].requests == 0 and events == "openrouter"
+            assert query(
+                "SELECT r.offer_id, p.error_code, r.provider_submit_started_at IS NULL "
+                "FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
+                "WHERE r.id = :'request'", **request,
+            ) == f"{admitted}|provider_fallback_offer_unavailable|t"
+            failure, _ = call(port, receipt["status_url"], 200, headers=auth)
+            assert failure["quote"]["selected_offer_id"] == admitted
+            assert "replacement-local-chat" not in json.dumps(failure)
+            print("PASS a catalog change left the switched alternate unsent and preserved the original admission")
+            return
+        result, _ = call(port, receipt["status_url"] + "/result", 200, headers=auth)
+        assert result["result"]["text"] == "standby"
+        assert servers["standby"].requests == 1 and events == "openrouter,self_hosted"
+        current, _ = call(port, receipt["status_url"], 200, headers=auth)
+        assert "approved_fallback_targets" not in json.dumps(current)
+        if repoint == "legacy":
+            print("PASS a previously switched alternate without a new approval map could recover its exact target")
+        else:
+            print("PASS an approved alternate recovered its receipt and reservation after a qualifying rate and unrelated catalog change")
+
+
 def verify(gateway, directory, settings, session, account, project):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     psql, pg_env, query = database_fixture(directory, settings)
+    verify_fallback_price_authorization(directory, psql, pg_env, account, project)
     connector = Connector()
     connector.RequestHandlerClass = ThrottledConnector
     connector.gateway_port = port
@@ -414,17 +649,19 @@ def verify(gateway, directory, settings, session, account, project):
         set_paused(True)
         pending = submit("boundary_image", key="lease-before-send", prompt="Healthy follow-on")
         aged = submit("boundary_image", key="lease-after-queue-window", prompt="Healthy follow-on")
-        ids = {"pending": pending["id"], "aged": aged["id"], "sent": sent["id"], "retry": retry["id"]}
+        alternate = submit("boundary_image", key="lease-before-alternate-send", prompt="Healthy follow-on")
+        ids = {"pending": pending["id"], "aged": aged["id"], "sent": sent["id"], "retry": retry["id"],
+               "alternate": alternate["id"]}
         with hold_routing_policies(psql, directory, pg_env):
             query("DELETE FROM gateway_queue_cooldowns WHERE project_id = :'project' "
                   "AND upstream_model = 'restart-retry-image'", project=project)
             set_paused(False)
             eventually(lambda: query(
                 "SELECT count(*) FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id "
-                "WHERE r.id IN (:'pending', :'aged', :'retry') AND r.guarded_dispatch_at = r.dispatched_at "
+                "WHERE r.id IN (:'pending', :'aged', :'retry', :'alternate') AND r.guarded_dispatch_at = r.dispatched_at "
                 "AND (r.connector_submit_started_at IS NULL OR r.connector_submit_started_at < r.dispatched_at) "
                 "AND p.lease_until > clock_timestamp()", **ids,
-            ) == "3", "all pre-submission claims", timeout=5)
+            ) == "4", "all pre-submission claims", timeout=5)
             set_paused(True)
             for stopped in (first_worker, second_worker):
                 stopped.kill()
@@ -440,8 +677,18 @@ def verify(gateway, directory, settings, session, account, project):
         ) == "t", "The sent job must still have its original lease and no handle"
         # Advance only the synthetic rows' clocks. Maintenance and the replacement submitter run normally.
         query("UPDATE gateway_requests SET created_at = clock_timestamp() - interval '16 minutes' WHERE id = :'aged'", **ids)
+        # Seed the persisted state of an approved alternative claimed after a
+        # definitive rejection. Its current send marker is empty, but the
+        # submitted primary left a billable boundary.
+        query("UPDATE gateway_requests SET billable_dispatch_at = created_at, "
+              "budget_reserved_usd_nanos = estimated_usd_nanos + 1, "
+              "quote = jsonb_set(quote, '{input,fallback_offer_ids}', '[\"boundary_image\"]') "
+              "WHERE id = :'alternate'", **ids)
+        query("UPDATE gateway_provider_runs SET route_retries = jsonb_build_array(jsonb_build_object("
+              "'kind', 'offer_fallback', 'at', clock_timestamp(), 'decision', "
+              "jsonb_build_object('next_offer_id', 'boundary_image'))) WHERE request_id = :'alternate'", **ids)
         query("UPDATE gateway_provider_runs SET lease_until = clock_timestamp() - interval '1 second' "
-              "WHERE request_id IN (:'pending', :'aged', :'sent', :'retry')", **ids)
+              "WHERE request_id IN (:'pending', :'aged', :'sent', :'retry', :'alternate')", **ids)
         stack.enter_context(service("replacement-worker", [gateway], directory, worker, lambda: ready(worker_port)))
 
         wait_for_status(port, pending, auth, "queued", 8)
@@ -454,6 +701,15 @@ def verify(gateway, directory, settings, session, account, project):
         ) == "t"
         wait_for_status(port, retry, auth, "queued", 8)
         assert retry_state() == original_retry, "Recovering the claim changed the existing retry or send history"
+        wait_for_status(port, alternate, auth, "queued", 8)
+        assert query(
+            "SELECT r.dispatched_at IS NULL AND r.connector_submit_started_at IS NULL "
+            "AND r.billable_dispatch_at = r.created_at AND r.budget_reserved_usd_nanos = r.estimated_usd_nanos + 1 "
+            "AND p.lease_until IS NULL AND p.request_payload IS NOT NULL AND jsonb_array_length(p.route_retries) = 1 "
+            "FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id WHERE r.id = :'alternate'",
+            **ids,
+        ) == "t", "Recovery must keep the alternate payload, the primary billable boundary, and the fallback budget"
+        query("UPDATE gateway_requests SET canceled_at = clock_timestamp() WHERE id = :'alternate'", **ids)
         wait_for_status(port, aged, auth, "failed", 8)
         assert query("SELECT error_code FROM gateway_provider_runs WHERE request_id = :'aged'", **ids) == "queued_payload_expired"
         wait_for_status(port, sent, auth, "succeeded", 8)
@@ -465,9 +721,9 @@ def verify(gateway, directory, settings, session, account, project):
         wait_for_status(port, retry, auth, "succeeded", 8)
         with connector.lock:
             assert {case: connector.jobs[request] for case, request in ids.items()} == {
-                "pending": 1, "aged": 0, "sent": 1, "retry": 2,
+                "pending": 1, "aged": 0, "sent": 1, "retry": 2, "alternate": 0,
             }
-        print("PASS expired leases recovered two unsent claims, expired an aged claim, "
+        print("PASS expired leases recovered initial, retry, and fallback claims, expired an aged claim, "
               "and reconciled a sent job without resubmitting")
 
         budget_project, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST", headers=session,
@@ -624,6 +880,10 @@ def main():
     with TemporaryDirectory(prefix="tokencraft-chat-lease-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
                  verification=verify_chat_recovery)
+    for repoint in (None, "admission", "switch", "send", "legacy"):
+        with TemporaryDirectory(prefix="tokencraft-paid-chat-fallback-") as directory:
+            rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
+                     verification=partial(verify_paid_chat_fallback, repoint=repoint))
 
 
 if __name__ == "__main__":

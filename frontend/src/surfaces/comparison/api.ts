@@ -2,8 +2,10 @@ import { gatewayRequest as request, gatewayResponse, isGatewayEndpointUnavailabl
 import { ApiError } from "@/lib/api";
 import { parseRetryAfter } from "@/lib/retryAfter";
 import type { DataHandling, DataRequirements, PolicyResolution, PolicySetting } from "@/lib/routing-policy";
+import type { GenerationAsset, OperationCapability, OperationInput, OutputOptions } from "@/lib/operation";
 import { imageEditPath, imageEditPreviewBody, readModelReceipt, type ModelSubmission } from "./modelSubmission";
-export { demoEnabled, errorMessage } from "@/lib/gateway";
+import type { RequestFunding } from "@/surfaces/providers/consumerApi";
+export { gatewayEnabled, errorMessage } from "@/lib/gateway";
 
 export type { Provider } from "@/lib/gateway";
 const providerNames: Record<string, string> = {
@@ -42,6 +44,7 @@ export type Offer = {
   pricing: Pricing;
   data_handling?: DataHandling;
   artcraft_reference?: ArtCraftReference;
+  capabilities?: OperationCapability[];
 };
 export type PromptMode = "chat" | "image" | "video" | "audio" | "mesh";
 export type Catalog = {
@@ -58,13 +61,14 @@ type Workload =
   | { kind: "mesh"; format: string }
   | { kind: "text"; max_input_tokens: number; max_output_tokens: number };
 
-export type QuoteInput = { model: string; provider: Provider | null; preferred_providers?: Provider[]; min_quality?: number; min_usage_accounts?: number; max_total_usd_nanos: number | null; workload: Workload; data_requirements?: DataRequirements };
-export type Reason = "eligible" | "provider_excluded" | "provider_policy_excluded" | "provider_region_unmet" | "provider_retention_unmet" | "workload_unsupported" | "aspect_ratio_unsupported" | "above_cost_cap" | "price_stale" | "queue_cooling_down" | "provider_credential_unavailable" | "insufficient_model_ratings" | "below_model_quality" | "below_model_usage";
+export type QuoteInput = { model: string; provider: Provider | null; preferred_providers?: Provider[]; fallback_offer_ids?: string[]; offer_thresholds?: { min_success_rate_bps?: number; max_median_latency_ms?: number }; min_quality?: number; min_usage_accounts?: number; max_total_usd_nanos: number | null; workload: Workload; data_requirements?: DataRequirements; operation?: OperationInput };
+export type Reason = "eligible" | "provider_excluded" | "provider_policy_excluded" | "provider_region_unmet" | "provider_retention_unmet" | "workload_unsupported" | "operation_unsupported" | "aspect_ratio_unsupported" | "above_cost_cap" | "price_stale" | "queue_cooling_down" | "provider_credential_unavailable" | "insufficient_model_ratings" | "below_model_quality" | "below_model_usage" | "insufficient_offer_evidence" | "below_offer_success_rate" | "above_offer_median_latency";
 type OfferPerformance = {
   samples: number;
   succeeded: number;
   unconfirmed: number;
   median_ms: number | null;
+  latency_basis?: "provider_send_to_completion";
   cost?: {
     settled: number;
     settled_usd_nanos: string | null;
@@ -78,6 +82,12 @@ type PerformanceWindow = {
   applied: boolean;
 };
 
+export type ModelCommunityRating = {
+  model: string;
+  average_rating: number;
+  rating_count: number;
+};
+
 export type Candidate = {
   offer_id: string;
   model?: string;
@@ -88,12 +98,15 @@ export type Candidate = {
   data_handling?: DataHandling;
   reason: Reason;
   estimated_usd_nanos: number | null;
+  catalog_rate_status?: "unverified" | "verified";
   applied_aspect_ratio: string | null;
   offer_tolerance?: PolicySetting;
   preference_rank?: number;
   available_after?: string;
   rate_evidence?: { valid_until: string };
   performance?: OfferPerformance;
+  capability?: OperationCapability;
+  applied_output?: OutputOptions;
 };
 
 export type Quote = {
@@ -106,9 +119,13 @@ export type Quote = {
   profile?: "native" | "queue_media" | "chat";
   catalog_revision: string;
   candidates: Candidate[];
+  model_rating?: ModelCommunityRating;
+  other_supported_offers?: Candidate[];
+  fallback_max_estimated_usd_nanos?: number;
   routing?: PolicyResolution;
   performance_window?: PerformanceWindow;
   chat_options?: { temperature?: number; top_p?: number };
+  funding?: RequestFunding;
 };
 
 export type RoutePreview = {
@@ -122,15 +139,16 @@ export type ModelCatalog = {
   revision: string;
   providers?: Provider[];
   models: {
-    id: string;
-    image: boolean;
-    text: boolean;
-    aspect_ratios: string[];
-    image_edit_aspect_ratios?: string[];
-    video?: VideoCapability[];
-    audio?: AudioCapability[];
-    mesh_formats?: string[];
+    id: string; image: boolean; text: boolean; aspect_ratios: string[];
+    video?: VideoCapability[]; audio?: AudioCapability[]; mesh_formats?: string[];
+    capabilities?: OperationCapability[]; image_edit_aspect_ratios?: string[];
+    operation_profiles?: Partial<Record<OperationCapability["kind"], OperationProfile[]>>;
   }[];
+};
+
+export type OperationProfile = {
+  capability: OperationCapability;
+  workload: { kind: "image"; aspect_ratios: string[] } | ({ kind: "video" } & VideoCapability);
 };
 
 export type VideoCapability = {
@@ -141,14 +159,17 @@ export type VideoCapability = {
 
 export type AudioCapability = { durations_seconds: number[]; format: string };
 
-export type ModelQuote = Pick<Quote, "id" | "expires_at" | "input" | "currency" | "routing" | "performance_window"> & {
+type ModelCandidate = Pick<Candidate, "data_handling" | "reason" | "estimated_usd_nanos" | "catalog_rate_status" | "applied_aspect_ratio" | "live" | "self_hosted" | "output_size" | "preference_rank" | "available_after" | "performance" | "capability" | "applied_output"> & {
+  selected: boolean;
+  rate_valid_until?: string;
+};
+
+export type ModelQuote = Pick<Quote, "id" | "expires_at" | "input" | "currency" | "routing" | "performance_window" | "model_rating" | "funding"> & {
   catalog_revision: string;
   max_total_usd_nanos: number | null;
   prompt_mode: PromptMode | "fixture" | null;
-  candidates: (Pick<Candidate, "data_handling" | "reason" | "estimated_usd_nanos" | "applied_aspect_ratio" | "live" | "self_hosted" | "output_size" | "preference_rank" | "available_after" | "performance"> & {
-    selected: boolean;
-    rate_valid_until?: string;
-  })[];
+  candidates: ModelCandidate[];
+  other_supported_offers?: ModelCandidate[];
 };
 
 export type ProviderRecheck =
@@ -169,6 +190,8 @@ export type Trace = {
   webhook_subscription_id: string | null;
   client_ref: string | null;
   app_ref?: string;
+  api_key_ref?: string;
+  credential_id?: string;
   provider: Provider;
   created_at: string;
   cost_state: CostState;
@@ -180,8 +203,11 @@ export type Trace = {
   client_budget?: { revision: number; limit_usd_nanos: number };
   model: string;
   estimated_usd_nanos: number | null;
+  funding?: RequestFunding;
   routing: PolicyResolution | null;
   chat_options: { temperature?: number; top_p?: number };
+  requested_output?: OutputOptions;
+  applied_output?: OutputOptions;
   mock_reported_usd_nanos: number | null;
   mock_result: { kind: "image"; count: number; aspect_ratio: string } | { kind: "text"; text: string }
     | { kind: "video"; duration_seconds: number; aspect_ratio: string; resolution: string }
@@ -196,6 +222,7 @@ export type Trace = {
     reported_usd_nanos: string | null;
     provider_charge?: ProviderCharge & { observed_at: string };
     queue_state: string | null;
+    error_code?: string;
   } | null;
 };
 
@@ -205,6 +232,9 @@ export type HistoryFilters = {
   trace_id?: string;
   client_ref?: string;
   app_ref?: string;
+  api_key_ref?: string;
+  credential_id?: string;
+  api_key_unattributed?: "true";
   model?: string;
   provider?: Provider;
   status?: Trace["status"];
@@ -341,7 +371,7 @@ export type TraceAnalysis = {
   };
 };
 
-export type UsageGroupBy = "provider" | "model" | "client" | "app" | "day";
+export type UsageGroupBy = "provider" | "model" | "client" | "app" | "api_key" | "day";
 
 export type ProviderCharge = {
   unit: string;
@@ -359,6 +389,8 @@ export type UsageFilters = {
   group_by: UsageGroupBy;
   client_ref: string;
   app_ref: string;
+  api_key_ref: string;
+  credential_id: string;
   provider: Provider | "";
   model: string;
 };
@@ -394,19 +426,41 @@ export type UsageReport = {
   group_by: UsageGroupBy;
   client_ref: string | null;
   app_ref?: string;
+  api_key_ref?: string;
+  credential_id?: string;
   provider: Provider | null;
   model: string | null;
   totals: UsageMetrics;
-  groups: (UsageMetrics & { key: string | null })[];
+  groups: (UsageMetrics & { key: string | null; key_label?: string })[];
   next_after: string | null;
 };
 
+export function scopedModelCatalog(scope: ProjectScope, signal: AbortSignal) {
+  return request<ModelCatalog>(`/v1/catalog/models/scoped?${new URLSearchParams(scope)}`, { cache: "no-store", signal });
+}
+
 export const comparisonApi = {
+  async uploadAsset(scope: ProjectScope, clientRef: string | undefined, file: File, signal: AbortSignal) {
+    const bytes = await file.arrayBuffer();
+    signal.throwIfAborted();
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    const checksum = Array.from(hash, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    const asset = await request<GenerationAsset>(`/v1/assets?${new URLSearchParams(scope)}`, {
+      method: "POST", cache: "no-store", signal, body: bytes,
+      headers: { "Content-Type": file.type, "X-TokenCraft-Content-Sha256": checksum,
+        ...(clientRef ? { "X-TokenCraft-Client-Ref": clientRef } : {}) },
+    });
+    if (!/^asset_[0-9a-z]{26}$/.test(asset.id) || asset.content_type !== file.type
+        || asset.byte_length !== bytes.byteLength || asset.sha256 !== checksum) {
+      throw new ApiError(0, "invalid_response", "The asset acknowledgement does not match the upload.");
+    }
+    return asset;
+  },
   catalog: (signal: AbortSignal) => request<Catalog>("/v1/catalog/offers", { credentials: "omit", signal }),
   async models(signal: AbortSignal, scope?: ProjectScope) {
     if (scope) {
       try {
-        return await request<ModelCatalog>(`/v1/catalog/models/scoped?${new URLSearchParams(scope)}`, { cache: "no-store", signal });
+        return await scopedModelCatalog(scope, signal);
       } catch (cause) {
         if (!isGatewayEndpointUnavailable(cause)) throw cause;
       }

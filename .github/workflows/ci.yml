@@ -22,10 +22,8 @@ jobs:
         run: python3 -B -m unittest discover -s scripts -p test_smoke_authenticated_gateway.py
       - name: Install PostgreSQL 17 and jq
         run: bash .github/scripts/install-postgresql17-ubuntu.sh
-      - name: Verify the public hosted release readiness gate
+      - name: Verify the console and gateway release check
         run: python3 -B -m unittest discover -s scripts -p test_smoke_hosted_console.py
-      - name: Verify Render launcher process supervision
-        run: python3 -B -m unittest discover -s scripts -p test_render_launcher.py
       - name: Install Rust and verify PostgreSQL tools
         run: |
           rustup show
@@ -40,7 +38,7 @@ jobs:
           python3 -B -m unittest discover -s deploy/monitoring
           node --check deploy/monitoring/web/console.js
       - name: Test the launcher, provider mappings, shared enums, and Rust SDK
-        run: cargo test --locked -p tokencraft -p provider_mapping -p enums -p tokencraft_sdk
+        run: cargo test --locked -p tokencraft -p provider_mapping -p payment_providers -p enums -p tokencraft_sdk
       - name: Check gateway contracts and run the bundled connector
         shell: bash
         run: |
@@ -59,6 +57,7 @@ jobs:
               bash scripts/export_contracts.sh "$contract_dir"
               diff -u contracts/openapi.json "$contract_dir/openapi.json"
               diff -u crates/core/provider-mapping/schemas/v1.json "$contract_dir/connector-primitives.json"
+              bash examples/connector/quickstart.sh
               bash examples/connector/smoke.sh
               python3 -B examples/connector/load.py --requests 32 --concurrency 24
               db_password="$(jq -er .database "$state_dir/dev-keys.json")"
@@ -89,6 +88,8 @@ jobs:
         run: |
           cargo build --locked -p admin_cli --bin admin-cli
           python3 -B scripts/smoke_workflow_contract.py target/debug/api-gateway target/debug/admin-cli
+      - name: Verify account and API key reporting
+        run: python3 -B scripts/smoke_account_usage.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify connector receipt recovery after a worker restart
         run: python3 -B scripts/smoke_connector_recovery.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify durable connector read backoff
@@ -114,6 +115,11 @@ jobs:
           export PATH="$proxy_dir/haproxy-$proxy_version:$PATH"
           python3 -B scripts/smoke_cell_faults.py target/debug/api-gateway target/debug/admin-cli
           python3 -B scripts/smoke_stream_failover.py target/debug/api-gateway target/debug/admin-cli
+      - name: Verify forced tools, parallel tool continuation, and replay
+        run: |
+          python3 -B scripts/smoke_forced_chat_tool.py target/debug/api-gateway target/debug/admin-cli
+          python3 -B scripts/smoke_parallel_response_tools.py target/debug/api-gateway target/debug/admin-cli
+          python3 -B scripts/smoke_chat_tool_results.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify queued provider credential rotation and revocation
         run: python3 -B scripts/smoke_provider_credentials.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify provider cooldowns, retries, and expired leases
@@ -132,6 +138,8 @@ jobs:
         run: python3 -B scripts/smoke_trace_baseline.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify reliability and settled-cost ranking under mixed workload
         run: python3 -B scripts/smoke_route_performance.py target/debug/api-gateway target/debug/admin-cli
+      - name: Verify direct chat offer evidence and thresholds
+        run: python3 -B scripts/smoke_chat_route_performance.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify model advice across previews and admission
         run: python3 -B scripts/smoke_advised_routing.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify client binding for signed quotes
@@ -205,17 +213,21 @@ jobs:
         run: node --experimental-strip-types --test ../scripts/console_webhook_rotation.test.mjs
       - name: Verify console export recovery state
         run: node --experimental-strip-types --test ../scripts/console_export_receipts.test.mjs
-      - name: Reject a hosted console build without a revision
+      - name: Verify scoped console output policy choices
+        run: node --experimental-strip-types --test ../scripts/console_output_default_choices.test.mjs ../scripts/console_workflow_output_choices.test.mjs
+      - name: Verify the console model community score
+        run: node --experimental-strip-types --test ../scripts/console_quote_model_rating.test.mjs
+      - name: Reject a revision-verified console build without a revision
         env:
           TOKENCRAFT_REQUIRE_SOURCE_REVISION: "1"
         run: |
           log="$RUNNER_TEMP/console-missing-revision.log"
-          if env -u TOKENCRAFT_SOURCE_REVISION -u VERCEL_GIT_COMMIT_SHA \
+          if env -u TOKENCRAFT_SOURCE_REVISION \
             ./node_modules/.bin/vite build >"$log" 2>&1; then
-            echo 'Hosted console build succeeded without a source revision' >&2
+            echo 'Revision-verified console build succeeded without a source revision' >&2
             exit 1
           fi
-          grep -F 'A hosted console build needs a source revision.' "$log"
+          grep -F 'Set TOKENCRAFT_SOURCE_REVISION for a revision-verified console build.' "$log"
       - name: Reject a native console with a fixed API origin
         env:
           VITE_TOKENCRAFT_PACKAGED: "true"
@@ -229,10 +241,8 @@ jobs:
           grep -F 'A packaged console uses the launcher API port.' "$log"
       - run: npm run build
         env:
-          VITE_API_BASE_URL: /
-          VITE_TOKENCRAFT_DEMO: "true"
           TOKENCRAFT_REQUIRE_SOURCE_REVISION: "1"
-          VERCEL_GIT_COMMIT_SHA: ${{ github.sha }}
+          TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
       - name: Check the published catalog, API contract, and console manifest
         run: |
           cmp ../catalog/artcraft-v1.json dist/catalog/artcraft-v1.json

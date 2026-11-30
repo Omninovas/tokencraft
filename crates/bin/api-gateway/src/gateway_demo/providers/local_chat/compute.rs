@@ -136,7 +136,7 @@ impl ComputeBinding {
             name: self.name,
             targets,
         })?;
-        Ok(Binding { digest, client })
+        Ok(Binding { digest, client, consumer_byok: None })
     }
 }
 

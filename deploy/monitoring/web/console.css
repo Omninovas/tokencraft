@@ -157,6 +157,16 @@ canvas { display: block; width: 100%; height: clamp(164px, 18vw, 245px); border-
 .panel-link:hover { background: var(--brand-wash); border-radius: 0 0 12px 12px; }
 .filters { flex-wrap: nowrap; }
 .filters input { width: min(180px, 100%); min-width: 0; }
+.investigation-form,
+#investigation-status,
+#investigation-result { margin: 0 1rem .85rem; }
+.investigation-form { display: flex; flex-wrap: wrap; align-items: end; gap: .55rem; }
+.investigation-form label { display: grid; gap: .25rem; flex: 0 1 22rem; min-width: 0; }
+.investigation-form input { min-width: 0; width: 100%; font-family: var(--mono); }
+#investigation-result { display: grid; gap: .85rem; }
+#investigation-result .tile strong { overflow-wrap: anywhere; }
+.investigation-exports { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
+.investigation-exports a { color: var(--brand); text-decoration: underline; text-underline-offset: .16em; }
 .table { overflow-x: auto; scrollbar-color: var(--line) transparent; }
 table { width: 100%; border-collapse: collapse; text-align: left; white-space: nowrap; }
 th, td { padding: .57rem .78rem; border-top: 1px solid var(--line); font-size: .82rem; font-variant-numeric: tabular-nums; }
@@ -193,11 +203,14 @@ th:last-child, td:last-child { padding-inline-end: 1rem; }
   .summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .overview-grid { grid-template-columns: minmax(0, 1fr); }
   .sample { justify-content: flex-start; }
-  nav { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: .18rem; overflow: visible; }
+  nav { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: .18rem; overflow: visible; }
   nav a { position: relative; justify-content: center; min-height: 40px; padding: .3rem .1rem; font-size: clamp(.71rem, 3vw, .83rem); }
   nav .nav-mark { display: none; }
   nav .nav-count { position: absolute; top: 3px; right: 3px; width: 5px; height: 5px; padding: 0; font-size: 0; background: var(--danger); }
   .filters { width: 100%; flex-wrap: wrap; }
   .filters input { min-width: min(135px, 100%); flex: 1 1 135px; }
   .filters select { flex: 1 1 115px; min-width: 0; }
+}
+@media (max-width: 485px) {
+  nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

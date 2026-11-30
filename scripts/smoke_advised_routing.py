@@ -18,10 +18,10 @@ def verify(gateway, directory, settings, session, account, project):
             })
             return {"Authorization": "Bearer " + row["token"]}
 
-        def policy(revision, enabled):
+        def policy(revision, enabled, ranking="recent_reliability"):
             call(port, f"/v1/routing-policy?account_id={account}", 200, method="PUT", headers=session, body={
                 "expected_revision": revision,
-                "policy": {"route_ranking": "recent_reliability", "advisor_enabled": enabled},
+                "policy": {"route_ranking": ranking, "advisor_enabled": enabled},
             })
 
         auth = key("client-a")
@@ -64,7 +64,12 @@ def verify(gateway, directory, settings, session, account, project):
             assert view["model"] == "steady_image" and record["quote"]["selected_offer_id"] == "steady"
             if receipt == direct:
                 assert record["quote"]["advisor"] == expected
-        policy(1, False)
+        policy(1, True, "cost_per_completion")
+        lower_settled_cost, _ = call(port, "/v1/quotes/scoped", 200, method="POST", headers=auth,
+                                     body={"model": "auto", "workload": workload})
+        assert lower_settled_cost["selected_offer_id"] == "steady"
+        assert lower_settled_cost["performance_window"]["applied"] is True
+        policy(2, False)
         assert submit(direct_key, 200) == direct
         submit({**auth, "Idempotency-Key": token_hex(16)}, 400)
         assert preview(model="advise")["advisor"]["model"] == "steady_image"

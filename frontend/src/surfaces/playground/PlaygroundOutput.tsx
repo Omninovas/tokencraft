@@ -3,13 +3,33 @@ import type { ProjectScope } from "@/lib/gateway";
 import { formatNanoUsd, usd, type Trace } from "@/surfaces/comparison/api";
 import { modalityNames, type Modality } from "@/surfaces/requests/modelOptions";
 import { RequestResult } from "@/surfaces/requests/RequestResult";
+import { fundingLabel, useConsumerCredits } from "@/surfaces/providers/consumerApi";
 
 const modalityIcons = { text: FileText, image: FileImage, video: Film, audio: FileAudio, mesh: Box };
 
-export function PlaygroundOutput({ scope, trace, requestId, submitting, selectedKind, statusError }: {
+type OutputProps = {
   scope: ProjectScope; trace?: Trace; requestId: string | null;
   submitting: boolean; selectedKind?: Modality; statusError?: string;
-}) {
+};
+
+export function PlaygroundOutput(props: OutputProps) {
+  const { scope, trace } = props;
+  const managed = trace?.funding?.mode === "managed_credits";
+  const wallet = useConsumerCredits(managed ? scope : undefined, trace?.id, trace?.status);
+  const charge = wallet?.credits?.request;
+  if (!managed) return <OutputContent {...props} />;
+  return <div className="flex flex-1 flex-col gap-3">
+    <p className="text-xs text-muted" role="status">
+      {charge?.status === "captured" ? `TokenCraft charged ${formatNanoUsd(charge.charged_usd_nanos)}`
+        : charge?.status === "held" ? `TokenCraft reserved ${formatNanoUsd(charge.amount_usd_nanos)}`
+        : charge?.status === "released" ? "TokenCraft released the reservation"
+        : wallet ? "Request charge unavailable" : "Checking request charge…"}
+    </p>
+    <OutputContent {...props} />
+  </div>;
+}
+
+function OutputContent({ scope, trace, requestId, submitting, selectedKind, statusError }: OutputProps) {
   if (submitting) return <OutputState pending title="Submitting request" />;
   if (!trace) {
     if (statusError) return <OutputState title="Request status unavailable" />;
@@ -23,7 +43,9 @@ export function PlaygroundOutput({ scope, trace, requestId, submitting, selected
     case "running":
       return <OutputState pending title="Generating output" details="Follow the waterfall for recorded steps." />;
     case "failed":
-      return <OutputState title="Request failed" details="Open the failed step in the waterfall for error details." />;
+      return <OutputState title="Request failed" details={trace.funding?.mode === "provider_account"
+        ? `${fundingLabel(trace.funding)} if the provider accepted the job. Check your key, provider limits, and the failed step before starting a new run.`
+        : "Open the failed step in the waterfall for error details."} />;
     case "canceled":
       return <OutputState title="Request canceled" />;
     case "awaiting_reconciliation":
@@ -42,6 +64,7 @@ export function PlaygroundOutput({ scope, trace, requestId, submitting, selected
     <div className="space-y-4">
       <dl className="flex flex-wrap gap-x-6 gap-y-2 border-b border-border pb-3 text-xs">
         <div><dt className="text-muted">Model</dt><dd className="mt-0.5 break-all font-mono">{trace.model}</dd></div>
+        {trace.funding && <div><dt className="text-muted">Payment</dt><dd className="mt-0.5">{fundingLabel(trace.funding)}</dd></div>}
         <div><dt className="text-muted">{cost[0]}</dt><dd className="mt-0.5 font-mono">{cost[1]}</dd></div>
       </dl>
       {trace.upstream?.result_expires_at ? (

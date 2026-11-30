@@ -3,6 +3,7 @@ import { ArrowLeft, Link2, ChevronDown, ChevronLeft, ChevronRight, Clock, List, 
 import { Badge, Button, Card } from "@/components/ui";
 import { providerLabel, usd, type HistoryFilters, type Trace } from "@/surfaces/comparison/api";
 import { costStateNames, RequestHistoryFilters, statusNames } from "@/surfaces/comparison/RequestHistoryFilters";
+import { fundingLabel } from "@/surfaces/providers/consumerApi";
 import { CopyRequestId } from "./CopyRequestId";
 import { diagnosticNames, shiftDate, validDate } from "./historyDiagnostics";
 import type { useRequestHistory } from "./useRequestHistory";
@@ -25,6 +26,8 @@ function filterChips(filters: HistoryFilters) {
   if (model) chips.push({ label: `${filters.exact_model ? "Exact model" : "Model"} · ${model}`, keys: ["model", "exact_model"] });
   if (client_ref || filters.client_unattributed) chips.push({ label: client_ref ? `Client · ${client_ref}` : "Unattributed clients", keys: ["client_ref", "client_unattributed"] });
   if (app_ref || filters.app_unattributed) chips.push({ label: app_ref ? `App · ${app_ref}` : "Unattributed apps", keys: ["app_ref", "app_unattributed"] });
+  if (filters.api_key_ref || filters.api_key_unattributed) chips.push({ label: filters.api_key_ref ? `API key · ${filters.api_key_ref}` : "No API key", keys: ["api_key_ref", "api_key_unattributed"] });
+  if (filters.credential_id) chips.push({ label: `Credential · ${filters.credential_id}`, keys: ["credential_id"] });
   if (trace_id) chips.push({ label: `Trace · ${trace_id}`, keys: ["trace_id"] });
   if (cost_state) chips.push({ label: costStateNames[cost_state] ?? cost_state, keys: ["cost_state"] });
   return chips;
@@ -205,9 +208,10 @@ export function RequestsWorkspace({
                           <span className="min-w-0">
                             <span className="block truncate font-semibold" title={item.model}>{item.model}</span>
                             <span className="tc-requests-wide block truncate text-xs text-muted">
-                              {[item.app_ref && `App ${item.app_ref}`, item.client_ref && `Client ${item.client_ref}`].filter(Boolean).join(" · ")}
+                              {[item.app_ref && `App ${item.app_ref}`, item.client_ref && `Client ${item.client_ref}`, item.api_key_ref && `Key ${item.api_key_ref}`].filter(Boolean).join(" · ")}
                             </span>
                             <span className="tc-requests-narrow block truncate text-xs text-muted">{provider}{time && <> · {time}</>}</span>
+                            {item.funding && <span className="block truncate text-xs text-muted">{fundingLabel(item.funding)}</span>}
                           </span>
                           <ChevronRight className="h-4 w-4 shrink-0 text-muted" aria-hidden />
                         </button>

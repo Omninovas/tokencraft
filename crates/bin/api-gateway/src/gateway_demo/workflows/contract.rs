@@ -19,6 +19,7 @@ pub(super) fn document(graph: &Graph, endpoint: &str, version: i32) -> Value {
                 json!({"type":"string","minLength":1,"maxLength":MAX_INPUT_BYTES}),
                 json!("Example value"),
             ),
+            ValueType::Boolean => (json!({"type":"boolean"}), json!(false)),
             ValueType::Integer => (json!({"type":"integer","minimum":1,"maximum":32000}), json!(1)),
             ValueType::Parameter => field.parameter.as_ref()
                 .map_or_else(|| (json!(false), Value::Null), |parameter| parameter.contract()),
@@ -27,10 +28,13 @@ pub(super) fn document(graph: &Graph, endpoint: &str, version: i32) -> Value {
                 for content_type in upload_content_types(kind) {
                     upload_content.insert(content_type, json!({"schema":{"type":"string","format":"binary"}}));
                 }
-                (json!({
-                    "type":"object", "required":["upload_id"], "additionalProperties":false,
-                    "properties":{"upload_id":{"type":"string","description":"ID returned by uploadWorkflowInput"}}
-                }), json!({"upload_id":"REPLACE_WITH_UPLOAD_ID"}))
+                (json!({"oneOf":[
+                    {
+                        "type":"object", "required":["upload_id"], "additionalProperties":false,
+                        "properties":{"upload_id":{"type":"string","description":"ID returned by uploadWorkflowInput"}}
+                    },
+                    {"$ref":"#/components/schemas/WorkflowOutputRef"}
+                ]}), json!({"upload_id":"REPLACE_WITH_UPLOAD_ID"}))
             }
         };
         if let (Some(default), Some(schema)) = (&field.default, schema.as_object_mut()) {
@@ -122,7 +126,7 @@ pub(super) fn document(graph: &Graph, endpoint: &str, version: i32) -> Value {
         "x-workflow-output-types":output_types,
     });
     let artifact_names: Vec<_> = output_types.iter()
-        .filter(|(_, kind)| **kind != ValueType::Text)
+        .filter(|(_, kind)| !matches!(**kind, ValueType::Text | ValueType::Boolean))
         .map(|(name, _)| name)
         .collect();
     if !artifact_names.is_empty() {
@@ -180,6 +184,15 @@ fn schemas() -> Value {
             "type":"object", "required":["upload_id","expires_at"],
             "properties":{"upload_id":{"type":"string"},"expires_at":{"type":"string","format":"date-time"}}
         },
+        "WorkflowOutputRef":{
+            "type":"object", "required":["type","run_id","output"], "additionalProperties":false,
+            "description":"Use a compatible retained media output from a successful published run of this workflow, application, and client. Requires runs:read and outputs:read.",
+            "properties":{
+                "type":{"const":"workflow_output"},
+                "run_id":{"type":"string","pattern":"^wfr_[0-9a-hjkmnp-tv-z]{26}$"},
+                "output":{"type":"string","pattern":"^[a-z][a-z0-9_]{0,47}$"}
+            }
+        },
         "WorkflowRun":{
             "type":"object", "required":["id","status","workflow_version","draft_revision","created_at","steps","error"],
             "properties":{
@@ -189,6 +202,7 @@ fn schemas() -> Value {
                 "status":{"enum":["queued","running","reconciling","succeeded","failed","canceled","expired"]},
                 "steps":{"type":"array","items":{"type":"object","required":["node","request","status"],
                     "properties":{"node":{"type":"string"},"request":{"type":"string"},"status":{"type":"string"}}}},
+                "skipped_steps":{"type":"array","items":{"type":"string"},"description":"Steps bypassed by a workflow condition."},
                 "tools":{"type":"object","additionalProperties":{"type":"object","required":["request_id","status","admitted_at","finished_at"],
                     "properties":{"request_id":{"type":"string"},"status":{"type":"string"},
                         "admitted_at":{"type":"string","format":"date-time"},"finished_at":{"type":["string","null"],"format":"date-time"}}}},
@@ -199,6 +213,7 @@ fn schemas() -> Value {
             }
         },
         "WorkflowOutput":{"oneOf":[
+            {"type":"object","required":["type","value"],"properties":{"type":{"const":"boolean"},"value":{"type":"boolean"}}},
             {"type":"object","required":["type","text"],"properties":{"type":{"const":"text"},"text":{"type":"string"}}},
             {"type":"object","required":["type","kind","download_url"],"properties":{"type":{"const":"media"},"kind":{"type":"string"},"download_url":{"type":"string"}}},
             {"type":"object","required":["type","kind"],"properties":{"type":{"const":"fixture"},"kind":{"type":"string"}}}
@@ -235,6 +250,15 @@ mod tests {
         assert_eq!(doc["x-workflow-upload-inputs"], json!({ "source": "image" }));
 
         let invoke = &paths[format!("{ENDPOINT}/runs")]["post"];
+        let body = &invoke["requestBody"]["content"]["application/json"];
+        let media = &body["schema"]["properties"]["inputs"]["properties"]["source"];
+        assert_eq!(media["oneOf"][0]["required"], json!(["upload_id"]));
+        assert_eq!(media["oneOf"][1]["$ref"], "#/components/schemas/WorkflowOutputRef");
+        assert_eq!(body["example"]["inputs"]["source"], json!({"upload_id":"REPLACE_WITH_UPLOAD_ID"}));
+        let prior = &doc["components"]["schemas"]["WorkflowOutputRef"];
+        assert_eq!(prior["required"], json!(["type","run_id","output"]));
+        assert_eq!(prior["properties"]["type"]["const"], "workflow_output");
+        assert_eq!(prior["additionalProperties"], false);
         for code in ["200", "202"] {
             assert_eq!(invoke["responses"][code]["headers"]["Retry-After"]["schema"]["type"], "integer");
             assert_eq!(invoke["responses"][code]["content"]["application/json"]["schema"]["$ref"],
@@ -267,6 +291,26 @@ mod tests {
         let input = &invoke["requestBody"]["content"]["application/json"]["schema"]["properties"]["inputs"];
         assert_eq!(input["properties"]["prompt"]["default"], "A default");
         assert_eq!(input["required"], json!([]));
+    }
+
+    #[test]
+    fn boolean_workflow_documents_false_defaults_and_excludes_downloads() {
+        let graph: Graph = serde_json::from_value(json!({
+            "schema": 1, "title": "Check flag", "max_usd_nanos": 0,
+            "inputs": {"flag": {"title":"Flag","kind":"boolean","default":false}},
+            "nodes": [{"id":"condition","title":"Flag is true","kind":"condition","model":"","max_usd_nanos":0,
+                "condition":"is_true","settings":{"left":{"source":"request","field":"flag"}}}],
+            "outputs":{"flag":"condition"}
+        })).unwrap();
+        assert!(graph.compile().is_ok());
+        let doc = document(&graph, ENDPOINT, 1);
+        let invoke = &doc["paths"][format!("{ENDPOINT}/runs")]["post"];
+        let inputs = &invoke["requestBody"]["content"]["application/json"]["schema"]["properties"]["inputs"];
+        assert_eq!(inputs["properties"]["flag"], json!({"type":"boolean","default":false}));
+        assert_eq!(inputs["required"], json!([]));
+        assert_eq!(doc["x-workflow-output-types"], json!({"flag":"boolean"}));
+        assert!(doc["paths"].get(format!("{ENDPOINT}/runs/{{run_id}}/outputs/{{name}}")).is_none());
+        assert!(doc["paths"].get(format!("{ENDPOINT}/uploads")).is_none());
     }
 
     #[test]

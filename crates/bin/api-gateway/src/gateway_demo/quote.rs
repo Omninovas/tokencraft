@@ -1,20 +1,24 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
+use std::time::Duration;
 
 use db_queries::gateway_requests::RequestScope;
 
 use super::data_handling::{DataHandling, DataMismatch, DataRequirements};
 use super::availability::RouteAvailability;
-use super::route_performance::{OfferPerformance, PerformanceWindow};
+use super::capabilities::{OperationCapability, OperationInput, OperationKind, OutputOptions, MAX_IMAGE_COUNT};
+use super::route_performance::{OfferPerformance, OfferThresholds, PerformanceWindow};
 use serde::{Deserialize, Serialize};
 
-use super::catalog::{digest, public_model_id, valid_identifier, Catalog, Offer, Pricing, Provider};
+use super::catalog::{digest, public_model_id, valid_identifier, Adapter, Catalog, Offer, Pricing, Provider};
 use super::chat_input::ChatOptions;
 use super::routing_policy::{
     validate_model_floors, validate_provider_order, Policies, Resolution, Setting, Source, MAX_COST_NANOS, MAX_TOLERANCE_BPS,
 };
 use crate::error::{ApiError, ApiResult};
+
+pub(super) const MAX_QUOTE_ALTERNATIVES: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AspectRatio(u32, u32);
@@ -95,12 +99,20 @@ pub struct QuoteInput {
     pub provider: Option<Provider>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_providers: Option<Vec<Provider>>,
+    /// Ordered same-model alternatives approved for this scoped native quote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_offer_ids: Vec<String>,
+    /// Required recent delivery measurements for comparable accepted jobs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) offer_thresholds: Option<OfferThresholds>,
     pub max_total_usd_nanos: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_requirements: Option<DataRequirements>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<OperationInput>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, utoipa::ToSchema)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, utoipa::ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 #[schema(as = QuoteWorkload)]
 pub enum Workload {
@@ -129,6 +141,14 @@ pub enum Workload {
     Mesh {
         format: String,
     },
+    Inference {
+        operation: OperationKind,
+        units: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        results: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dimensions: Option<u16>,
+    },
 }
 
 impl QuoteInput {
@@ -146,6 +166,11 @@ impl QuoteInput {
 
     pub(super) fn considers(&self, offer: &Offer) -> bool {
         if self.is_auto() {
+            if let (Workload::Inference { operation, .. }, Pricing::Inference { operation: offered, .. }) =
+                (&self.workload, &offer.pricing)
+            {
+                return operation == offered;
+            }
             matches!(
                 (&self.workload, &offer.pricing),
                 (Workload::Image { .. }, Pricing::Image { .. })
@@ -161,6 +186,9 @@ impl QuoteInput {
 
     pub(super) fn normalize(&mut self) -> ApiResult<()> {
         self.validate_model_selection()?;
+        if let Some(operation) = &self.operation {
+            operation.validate()?;
+        }
         if let Some(data) = &mut self.data_requirements {
             data.normalize().map_err(|message| ApiError::BadRequest(message.into()))?;
             if data.is_empty() {
@@ -168,6 +196,16 @@ impl QuoteInput {
             }
         }
         validate_provider_order(self.preferred_providers.as_deref())?;
+        if let Some(thresholds) = self.offer_thresholds {
+            thresholds.validate()?;
+        }
+        if self.fallback_offer_ids.len() > MAX_QUOTE_ALTERNATIVES
+            || self.fallback_offer_ids.iter().enumerate().any(|(index, id)| {
+                !valid_identifier(id) || self.fallback_offer_ids[..index].contains(id)
+            })
+        {
+            return Err(ApiError::BadRequest("supply up to three distinct fallback offer IDs".into()));
+        }
         if !valid_identifier(&self.model)
             || self
                 .max_total_usd_nanos
@@ -181,7 +219,7 @@ impl QuoteInput {
                 aspect_ratio,
                 max_relative_error_bps,
             } => {
-                if !(1..=8).contains(count)
+                if !(1..=u16::from(MAX_IMAGE_COUNT)).contains(count)
                     || max_relative_error_bps.is_some_and(|limit| limit > MAX_TOLERANCE_BPS)
                 {
                     return Err(ApiError::BadRequest(
@@ -237,6 +275,16 @@ impl QuoteInput {
                     return Err(ApiError::BadRequest("invalid mesh format".into()));
                 }
             }
+            Workload::Inference { operation, units, results, dimensions } => {
+                if super::plugin_inference::unit(*operation).is_none()
+                    || !(1..=super::plugin_inference::MAX_AUDIO_INPUT as u32).contains(units)
+                    || results.is_some_and(|count| !(1..=64).contains(&count))
+                    || dimensions.is_some_and(|size| !(1..=4096).contains(&size))
+                    || self.operation.as_ref().is_none_or(|required| required.kind != *operation)
+                {
+                    return Err(ApiError::BadRequest("invalid connector inference terms".into()));
+                }
+            }
         }
         Ok(())
     }
@@ -252,6 +300,7 @@ pub enum Reason {
     ProviderRegionUnmet,
     ProviderRetentionUnmet,
     WorkloadUnsupported,
+    OperationUnsupported,
     AspectRatioUnsupported,
     AboveCostCap,
     PriceStale,
@@ -260,6 +309,9 @@ pub enum Reason {
     InsufficientModelRatings,
     BelowModelQuality,
     BelowModelUsage,
+    InsufficientOfferEvidence,
+    BelowOfferSuccessRate,
+    AboveOfferMedianLatency,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -290,6 +342,8 @@ pub struct Candidate {
     pub artcraft_reference: Option<super::catalog::ArtCraftReference>,
     pub reason: Reason,
     pub estimated_usd_nanos: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) catalog_rate_status: Option<super::cost_reconciliation::rate_verification::CatalogRateStatus>,
     pub applied_aspect_ratio: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offer_tolerance: Option<Setting<u16>>,
@@ -302,6 +356,25 @@ pub struct Candidate {
     pub available_after: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) performance: Option<OfferPerformance>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) capability: Option<OperationCapability>,
+    #[serde(default, skip_serializing_if = "OutputOptions::is_empty")]
+    pub(super) applied_output: OutputOptions,
+}
+
+impl Candidate {
+    pub(super) fn same_applied_output(&self, other: &Self) -> bool {
+        self.model == other.model
+            && self.applied_aspect_ratio == other.applied_aspect_ratio
+            && self.output_size == other.output_size
+            && self.applied_output == other.applied_output
+    }
+
+    pub(super) fn comparable_to(&self, selected: &Self) -> bool {
+        self.offer_id != selected.offer_id
+            && self.reason == Reason::Eligible
+            && self.same_applied_output(selected)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -311,6 +384,13 @@ pub enum QuoteProfile {
     Native,
     QueueMedia,
     Chat,
+}
+
+#[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
+pub(super) struct ModelCommunityRating {
+    pub model: String,
+    pub average_rating: f64,
+    pub rating_count: i64,
 }
 
 #[derive(Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -334,6 +414,15 @@ pub struct Quote {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_edit: bool,
     pub candidates: Vec<Candidate>,
+    /// Public community rating for the quoted model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) model_rating: Option<ModelCommunityRating>,
+    /// Other eligible offers for the same model and applied output shape, in quote order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) other_supported_offers: Vec<Candidate>,
+    /// Monthly budget reservation for the selected offer and approved alternatives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) fallback_max_estimated_usd_nanos: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing: Option<Resolution>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -342,6 +431,8 @@ pub struct Quote {
     #[serde(default, skip_serializing_if = "ChatOptions::is_empty")]
     #[schema(required = false)]
     pub chat_options: ChatOptions,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) funding: Option<super::consumer_funding::Funding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) performance_window: Option<PerformanceWindow>,
 }
@@ -358,6 +449,47 @@ impl Quote {
             .unwrap_or_else(|| public_model_id(&self.input.model))
     }
 
+    pub(super) async fn include_model_rating(&mut self, pool: &db::PgPool, catalog: &Catalog) {
+        let model = self.selected_model();
+        if model == "auto" || !catalog.contains_public_model(model) {
+            return;
+        }
+        let models = [model.to_owned()];
+        // Review aggregation is optional display data. A slow read must leave the route estimate usable.
+        let ratings = db_queries::model_reviews::model_ratings(pool, &models);
+        if let Ok(Ok(mut rows)) = tokio::time::timeout(Duration::from_millis(500), ratings).await {
+            self.model_rating = rows.pop().map(|row| ModelCommunityRating {
+                average_rating: crate::model_reviews::average(&row),
+                model: row.model,
+                rating_count: row.rating_count,
+            });
+        }
+    }
+
+    pub(super) fn alternatives(&self) -> impl Iterator<Item = &Candidate> {
+        let selected = self.selected_candidate();
+        self.candidates.iter()
+            .filter(move |candidate| selected.is_some_and(|selected| candidate.comparable_to(selected)))
+            .take(MAX_QUOTE_ALTERNATIVES)
+    }
+
+    pub(super) fn include_alternatives(&mut self) {
+        self.other_supported_offers = self.alternatives().cloned().collect();
+        self.fallback_max_estimated_usd_nanos = self.fallback_reservation();
+    }
+
+    pub(super) fn fallback_reservation(&self) -> Option<i64> {
+        let primary = self.selected_candidate()?;
+        if self.input.fallback_offer_ids.is_empty() {
+            return None;
+        }
+        self.candidates.iter()
+            .filter(|candidate| candidate.offer_id == primary.offer_id
+                || self.input.fallback_offer_ids.contains(&candidate.offer_id))
+            .filter_map(|candidate| candidate.estimated_usd_nanos)
+            .max()
+    }
+
     pub(super) fn into_preview(mut self) -> Self {
         self.id.replace_range(..4, "preview_");
         self
@@ -369,16 +501,24 @@ pub(super) enum QuoteTarget<'a> {
     Any,
     Chat,
     Offer(&'a str),
+    Consumer(&'a str),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum QuoteUse {
+    Standard,
+    Consumer,
+    WorkflowFrame,
 }
 
 impl Catalog {
     pub fn quote(&self, input: QuoteInput) -> ApiResult<Quote> {
-        self.quote_matching(input, None, None, None, |offer| !offer.image_edit)
+        self.quote_matching(input, None, None, None, QuoteUse::Standard, |offer| !offer.image_edit)
     }
 
     #[cfg(test)]
     fn chat_quote(&self, input: QuoteInput) -> ApiResult<Quote> {
-        self.quote_matching(input, None, None, None, |offer| offer.adapter.supports_chat())
+        self.quote_matching(input, None, None, None, QuoteUse::Standard, |offer| offer.adapter.supports_chat())
     }
 
     pub(super) fn scoped_quote(
@@ -393,11 +533,13 @@ impl Catalog {
             return Err(ApiError::BadRequest("use /v1/quotes/scoped for automatic model selection".into()));
         }
         let pinned_offer = match target {
-            QuoteTarget::Offer(id) => Some(id),
+            QuoteTarget::Offer(id) | QuoteTarget::Consumer(id) => Some(id),
             _ => None,
         };
-        self.quote_matching(input, Some((scope, policies)), Some((scope, availability)), pinned_offer, |offer| {
-            !offer.image_edit && (!matches!(target, QuoteTarget::Chat) || offer.adapter.supports_chat())
+        let editing = input.operation.as_ref().is_some_and(|operation| operation.kind == OperationKind::ImageEdit);
+        let quote_use = if matches!(target, QuoteTarget::Consumer(_)) { QuoteUse::Consumer } else { QuoteUse::Standard };
+        self.quote_matching(input, Some((scope, policies)), Some((scope, availability)), pinned_offer, quote_use, |offer| {
+            editing == offer.image_edit && (!matches!(target, QuoteTarget::Chat) || offer.adapter.supports_chat())
         })
     }
 
@@ -409,7 +551,18 @@ impl Catalog {
         availability: &RouteAvailability,
         eligible: impl Fn(&Offer) -> bool,
     ) -> ApiResult<Quote> {
-        self.quote_matching(input, Some((scope, policies)), Some((scope, availability)), None, eligible)
+        self.quote_matching(input, Some((scope, policies)), Some((scope, availability)), None, QuoteUse::Standard, eligible)
+    }
+
+    pub(super) fn scoped_workflow_frame_quote(
+        &self,
+        input: QuoteInput,
+        scope: RequestScope<'_>,
+        policies: &Policies,
+        availability: &RouteAvailability,
+        eligible: impl Fn(&Offer) -> bool,
+    ) -> ApiResult<Quote> {
+        self.quote_matching(input, Some((scope, policies)), Some((scope, availability)), None, QuoteUse::WorkflowFrame, eligible)
     }
 
     fn quote_matching(
@@ -418,9 +571,21 @@ impl Catalog {
         policies: Option<(RequestScope<'_>, &Policies)>,
         availability: Option<(RequestScope<'_>, &RouteAvailability)>,
         pinned_offer: Option<&str>,
+        quote_use: QuoteUse,
         eligible: impl Fn(&Offer) -> bool,
     ) -> ApiResult<Quote> {
         input.normalize()?;
+        let consumer = quote_use == QuoteUse::Consumer;
+        let editing = input.operation.as_ref().is_some_and(|operation| operation.kind == OperationKind::ImageEdit);
+        if input.offer_thresholds.is_some() && policies.is_none() {
+            return Err(ApiError::BadRequest("offer thresholds require /v1/quotes/scoped".into()));
+        }
+        if !input.fallback_offer_ids.is_empty() && (policies.is_none() || input.is_auto()) {
+            return Err(ApiError::BadRequest("fallback offers require a scoped quote for a named model".into()));
+        }
+        if consumer && !input.fallback_offer_ids.is_empty() {
+            return Err(ApiError::BadRequest("consumer funding requires one pinned offer".into()));
+        }
         if input.is_auto() && (availability.is_none() || pinned_offer.is_some()) {
             return Err(ApiError::BadRequest("automatic model selection requires a scoped quote without an offer pin".into()));
         }
@@ -448,8 +613,11 @@ impl Catalog {
                     None => self.visible_to(offer, None),
                 };
                 visible && input.considers(offer)
-                    && pinned_offer.is_none_or(|id| id == offer.id)
+                    && pinned_offer.is_none_or(|id| id == offer.id || input.fallback_offer_ids.contains(&offer.id))
+                    && super::consumer_funding::is_reserved_offer(self, offer) == consumer
                     && eligible(offer)
+                    && (input.operation.is_some() || offer.image_edit || offer.capabilities.is_empty()
+                        || offer.capabilities.iter().any(|operation| operation.kind == OperationKind::legacy(&offer.pricing)))
             })
             .map(|offer| {
                 let (tolerance, cap) = match &policy {
@@ -461,7 +629,10 @@ impl Catalog {
                 };
                 let allowed = policies.is_none_or(|(scope, rules)| rules.allows_offer(self, offer, scope));
                 let allowed = allowed && availability.is_none_or(|(_, limits)| !limits.compute_unavailable(&offer.id));
-                let mut candidate = compare(offer, &input, tolerance, cap, allowed);
+                let mut candidate = compare(
+                    offer, &input, tolerance, cap, allowed, policies.map(|(_, rules)| rules),
+                    quote_use == QuoteUse::WorkflowFrame,
+                );
                 if candidate.reason == Reason::Eligible {
                     match data_requirements.and_then(|rules| rules.mismatch(offer.data_handling.as_ref())) {
                         Some(DataMismatch::Region) => candidate.reason = Reason::ProviderRegionUnmet,
@@ -507,13 +678,17 @@ impl Catalog {
         }
         candidates.sort_by(|a, b| {
             (
+                pinned_offer.is_some_and(|id| id != a.offer_id),
                 a.reason != Reason::Eligible,
+                input.fallback_offer_ids.contains(&a.offer_id),
                 a.preference_rank.unwrap_or(u8::MAX),
                 a.estimated_usd_nanos.unwrap_or(i64::MAX),
                 &a.offer_id,
             )
                 .cmp(&(
+                    pinned_offer.is_some_and(|id| id != b.offer_id),
                     b.reason != Reason::Eligible,
+                    input.fallback_offer_ids.contains(&b.offer_id),
                     b.preference_rank.unwrap_or(u8::MAX),
                     b.estimated_usd_nanos.unwrap_or(i64::MAX),
                     &b.offer_id,
@@ -521,8 +696,18 @@ impl Catalog {
         });
         let selected_offer_id = candidates
             .first()
-            .filter(|c| c.reason == Reason::Eligible)
+            .filter(|c| c.reason == Reason::Eligible && !input.fallback_offer_ids.contains(&c.offer_id))
             .map(|c| c.offer_id.clone());
+        if !input.fallback_offer_ids.is_empty() {
+            let primary = candidates.first()
+                .filter(|candidate| Some(&candidate.offer_id) == selected_offer_id.as_ref());
+            let eligible = primary.is_some_and(|primary| self.valid_fallbacks(primary, &candidates, &input));
+            if !eligible {
+                return Err(ApiError::BadRequest(
+                    "fallbacks require distinct bindings with the same model, adapter and output shape".into(),
+                ));
+            }
+        }
         let identity = match (pinned_offer, &policy, availability) {
             (Some(id), policy, Some((scope, _))) => serde_json::to_vec(&(
                 "pinned_offer_v1",
@@ -559,12 +744,30 @@ impl Catalog {
             selected_offer_id,
             pinned_offer_id: pinned_offer.map(str::to_owned),
             profile: None,
-            image_edit: false,
+            image_edit: editing,
             candidates,
+            model_rating: None,
+            other_supported_offers: Vec::new(),
+            fallback_max_estimated_usd_nanos: None,
             advisor: None,
             routing: policy.map(|(_, _, resolution)| resolution).or(public_resolution),
             chat_options: ChatOptions::default(),
+            funding: None,
             performance_window: None,
+        })
+    }
+
+    pub(super) fn valid_fallbacks(&self, primary: &Candidate, candidates: &[Candidate], input: &QuoteInput) -> bool {
+        let Some(offer) = self.offers.iter().find(|offer| offer.id == primary.offer_id
+            && offer.adapter != super::catalog::Adapter::Mock) else { return false };
+        let Some(binding) = offer.local_binding.as_deref() else { return false };
+        let mut bindings = vec![binding];
+        input.fallback_offer_ids.iter().all(|id| {
+            let next_binding = self.offers.iter().find(|next| &next.id == id && next.adapter == offer.adapter)
+                .and_then(|next| next.local_binding.as_deref());
+            let Some(next) = next_binding.filter(|next| !bindings.contains(next)) else { return false };
+            bindings.push(next);
+            candidates.iter().any(|candidate| &candidate.offer_id == id && candidate.comparable_to(primary))
         })
     }
 }
@@ -575,6 +778,8 @@ fn compare(
     tolerance: Option<Setting<u16>>,
     cap: Option<i64>,
     allowed: bool,
+    policies: Option<&Policies>,
+    workflow_frame: bool,
 ) -> Candidate {
     let mut result = Candidate {
         offer_id: offer.id.clone(),
@@ -587,12 +792,15 @@ fn compare(
         artcraft_reference: offer.artcraft_reference.clone(),
         reason: Reason::Eligible,
         estimated_usd_nanos: None,
+        catalog_rate_status: None,
         applied_aspect_ratio: None,
         offer_tolerance: None,
         rate_evidence: None,
         preference_rank: None,
         available_after: None,
         performance: None,
+        capability: None,
+        applied_output: OutputOptions::default(),
     };
     if !allowed {
         result.reason = Reason::ProviderPolicyExcluded;
@@ -604,6 +812,52 @@ fn compare(
     {
         result.reason = Reason::ProviderExcluded;
         return result;
+    }
+    let legacy_edit = offer.image_edit && input.operation.is_none();
+    let kind = input.operation.as_ref().map_or_else(|| {
+        if legacy_edit { OperationKind::ImageEdit } else { OperationKind::legacy(&offer.pricing) }
+    }, |operation| operation.kind);
+    let inherited;
+    let operation = if let Some(operation) = &input.operation {
+        operation
+    } else {
+        inherited = OperationInput::new(kind);
+        &inherited
+    };
+    let mut effective_output = policies.map_or_else(
+        || operation.output.clone(),
+        |rules| rules.output_options(kind, &operation.output),
+    );
+    let capability = offer.capability(kind).or_else(|| {
+        if workflow_frame && offer.capabilities.is_empty() && kind == OperationKind::ImageToVideo {
+            OperationCapability::legacy_frame(&offer.pricing)
+        } else {
+            None
+        }
+    });
+    if !capability.as_ref().is_some_and(|value| {
+        let supports_count = match &input.workload {
+            Workload::Image { count, .. } => value.max_output_count.is_none_or(|max| *count <= u16::from(max)),
+            _ => true,
+        };
+        supports_count && if legacy_edit {
+            value.supports_legacy_edit(&effective_output)
+        } else {
+            value.supports(operation, &effective_output)
+        }
+    }) {
+        result.reason = Reason::OperationUnsupported;
+        return result;
+    }
+    if input.operation.is_some() || !effective_output.is_empty() {
+        if effective_output.format.is_none() {
+            effective_output.format = capability.as_ref().and_then(|capability| {
+                let [format] = capability.output.formats.as_slice() else { return None; };
+                Some(*format)
+            });
+        }
+        result.capability = capability;
+        result.applied_output = effective_output;
     }
     let amount = match (&input.workload, &offer.pricing) {
         (
@@ -625,6 +879,15 @@ fn compare(
                 *max_relative_error_bps,
             ) {
                 return result;
+            }
+            if let Some(size) = result.applied_output.dimensions {
+                if !result.applied_aspect_ratio.as_deref().and_then(|ratio| ratio.parse::<AspectRatio>().ok())
+                    .is_some_and(|ratio| size.width * ratio.1 == size.height * ratio.0)
+                {
+                    result.reason = Reason::OperationUnsupported;
+                    return result;
+                }
+                result.output_size = Some(ImageSize { width: size.width, height: size.height });
             }
             i64::from(*count) * usd_nanos_per_image
         }
@@ -669,6 +932,18 @@ fn compare(
             ) {
                 return result;
             }
+            if let Some(size) = result.applied_output.dimensions
+                .filter(|_| offer.adapter == Adapter::ConnectorQueue)
+            {
+                let actual = result.applied_aspect_ratio.as_deref().and_then(|ratio| {
+                    super::providers::connector::video_dimensions(ratio, resolution)
+                });
+                if actual != Some((size.width, size.height)) {
+                    result.reason = Reason::OperationUnsupported;
+                    result.applied_output = OutputOptions::default();
+                    return result;
+                }
+            }
             i64::from(*duration_seconds) * usd_nanos_per_second
         }
         (
@@ -691,6 +966,10 @@ fn compare(
                 format: offered_format,
             },
         ) if offered_format == format => *usd_nanos_per_mesh,
+        (
+            Workload::Inference { operation, units, .. },
+            Pricing::Inference { operation: offered, usd_nanos_per_unit, max_units, .. },
+        ) if operation == offered && units <= max_units => i64::from(*units) * usd_nanos_per_unit,
         _ => {
             result.reason = Reason::WorkloadUnsupported;
             return result;

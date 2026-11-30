@@ -1,5 +1,6 @@
 export const legacyModel = 'fal-ai/flux/dev';
 export const imageEditModel = 'fal-ai/flux-general/image-to-image';
+export const maskedEditModel = 'fal-ai/flux-pro/v1/fill';
 export const imageEditSourceLimit = 2 * 1024 * 1024;
 export const imagePromptByteLimit = 4_000;
 
@@ -12,11 +13,27 @@ const sizes = new Map([
 ]);
 const mediaLimit = 8 * 1024 * 1024;
 const pngSignature = Buffer.from('89504e470d0a1a0a', 'hex');
+const videoStyles = ['anime', '3d_animation', 'clay', 'comic', 'cyberpunk'];
 
-function imageOptions({ prompt, count, aspect_ratio: aspect }) {
+function pngInput(value) {
+  const encoded = value?.data_base64;
+  if (value?.media_type !== 'image/png' || typeof encoded !== 'string'
+      || encoded.length > Math.ceil(imageEditSourceLimit / 3) * 4) return;
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length < 24 || bytes.length > imageEditSourceLimit || bytes.toString('base64') !== encoded
+      || !bytes.subarray(0, pngSignature.length).equals(pngSignature)
+      || bytes.toString('ascii', 12, 16) !== 'IHDR') return;
+  return { url: `data:image/png;base64,${encoded}`, width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) };
+}
+
+function imageOptions({ prompt, count, aspect_ratio: aspect, output = {}, assets = [] }) {
   const size = sizes.get(aspect);
-  if (!size || Buffer.byteLength(prompt) > imagePromptByteLimit || !Number.isInteger(count) || count < 1 || count > 4) return;
-  const [width, height] = size;
+  if (!size || Buffer.byteLength(prompt) > imagePromptByteLimit || !Number.isInteger(count) || count < 1 || count > 4
+      || assets.length !== 0 || Object.keys(output).some((key) => !['format', 'dimensions'].includes(key))
+      || (output.format !== undefined && output.format !== 'png')) return;
+  const [width, height] = output.dimensions ? [output.dimensions.width, output.dimensions.height] : size;
+  if (![width, height].every((edge) => Number.isInteger(edge) && edge > 0 && edge <= 2048)
+      || width * size[1] !== height * size[0]) return;
   return { prompt, image_size: { width, height }, num_images: count, output_format: 'png',
     enable_safety_checker: true };
 }
@@ -42,13 +59,24 @@ export const models = new Map([
     maxBytes: imageEditSourceLimit,
     input(edit) {
       const options = imageOptions(edit);
-      const encoded = edit.source_image?.data_base64;
-      if (!options || edit.source_image?.media_type !== 'image/png' || typeof encoded !== 'string'
-          || encoded.length > Math.ceil(imageEditSourceLimit / 3) * 4) return;
-      const bytes = Buffer.from(encoded, 'base64');
-      if (bytes.length > imageEditSourceLimit || bytes.toString('base64') !== encoded
-          || !bytes.subarray(0, pngSignature.length).equals(pngSignature)) return;
-      return { ...options, image_url: `data:image/png;base64,${encoded}` };
+      const source = pngInput(edit.source_image);
+      if (!options || !source) return;
+      return { ...options, image_url: source.url };
+    },
+    files: imageFiles,
+  }],
+  [maskedEditModel, {
+    kind: 'image_edit', statusPath: 'fal-ai/flux-pro', mediaType: 'image/png', maxBytes: imageEditSourceLimit,
+    input({ prompt, count, aspect_ratio: aspect, source_image: source, assets = [], output = {} }) {
+      const image = pngInput(source);
+      const [candidate] = assets;
+      const mask = candidate?.kind === 'mask' && pngInput(candidate);
+      if (!image || !mask || assets.length !== 1 || count !== 1 || aspect !== '1:1'
+          || image.width !== 1024 || image.height !== 1024 || mask.width !== image.width || mask.height !== image.height
+          || Object.keys(output).some((key) => !['format', 'dimensions'].includes(key))
+          || (output.format !== undefined && output.format !== 'png')
+          || (output.dimensions && (output.dimensions.width !== image.width || output.dimensions.height !== image.height))) return;
+      return { prompt, image_url: image.url, mask_url: mask.url, num_images: 1, output_format: 'png', safety_tolerance: '2' };
     },
     files: imageFiles,
   }],
@@ -57,9 +85,42 @@ export const models = new Map([
     statusPath: 'fal-ai/pixverse',
     mediaType: 'video/mp4',
     maxBytes: mediaLimit,
-    input({ prompt, duration_seconds: duration, aspect_ratio: aspect, resolution }) {
-      if (duration !== 5 || aspect !== '16:9' || resolution !== '720p' || Buffer.byteLength(prompt) > 2048) return;
+    input({ prompt, duration_seconds: duration, aspect_ratio: aspect, resolution, assets = [] }) {
+      if (duration !== 5 || aspect !== '16:9' || resolution !== '720p' || Buffer.byteLength(prompt) > 2048 || assets.length) return;
       return { prompt, duration, aspect_ratio: aspect, resolution, enable_safety_checker: true };
+    },
+    files: (result) => [result?.video?.url],
+  }],
+  ['fal-ai/pixverse/v6/image-to-video', {
+    kind: 'video',
+    statusPath: 'fal-ai/pixverse',
+    mediaType: 'video/mp4',
+    maxBytes: mediaLimit,
+    input({ prompt, duration_seconds: duration, aspect_ratio: aspect, resolution, first_frame: frame, output = {}, assets = [] }) {
+      const first = pngInput(frame);
+      if (duration !== 5 || aspect !== '16:9' || resolution !== '720p' || Buffer.byteLength(prompt) > 2048
+          || !first || assets.length
+          || Object.keys(output).some((key) => !['format', 'style'].includes(key))
+          || (output.format !== undefined && output.format !== 'mp4')
+          || (output.style !== undefined && !videoStyles.includes(output.style))) return;
+      return { prompt, duration, resolution, image_url: first.url,
+        ...(output.style === undefined ? {} : { style: output.style }), enable_safety_checker: true };
+    },
+    files: (result) => [result?.video?.url],
+  }],
+  ['fal-ai/pixverse/v6/transition', {
+    kind: 'video', statusPath: 'fal-ai/pixverse', mediaType: 'video/mp4', maxBytes: mediaLimit,
+    input({ prompt, duration_seconds: duration, aspect_ratio: aspect, resolution, first_frame: frame, output = {}, assets = [] }) {
+      const first = pngInput(frame);
+      const [end] = assets;
+      const last = end?.kind === 'last_frame' && pngInput(end);
+      if (duration !== 5 || aspect !== '16:9' || resolution !== '720p' || Buffer.byteLength(prompt) > 2048
+          || !first || !last || assets.length !== 1
+          || Object.keys(output).some((key) => !['format', 'style'].includes(key))
+          || (output.format !== undefined && output.format !== 'mp4')
+          || (output.style !== undefined && !videoStyles.includes(output.style))) return;
+      return { prompt, duration, resolution, aspect_ratio: aspect, first_image_url: first.url, end_image_url: last.url,
+        ...(output.style === undefined ? {} : { style: output.style }), enable_safety_checker: true };
     },
     files: (result) => [result?.video?.url],
   }],
@@ -69,8 +130,8 @@ export const models = new Map([
     mediaType: 'audio/wav',
     mediaAliases: ['audio/x-wav', 'audio/wave'],
     maxBytes: mediaLimit,
-    input({ prompt, duration_seconds: duration, format }) {
-      if (![5, 10].includes(duration) || format !== 'wav' || Buffer.byteLength(prompt) > 2048) return;
+    input({ prompt, duration_seconds: duration, format, assets = [] }) {
+      if (![5, 10].includes(duration) || format !== 'wav' || Buffer.byteLength(prompt) > 2048 || assets.length) return;
       return { prompt, seconds_total: duration, enable_safety_checker: true };
     },
     // fal documents a File object and also shows a bare URL in its example.
@@ -81,8 +142,8 @@ export const models = new Map([
     statusPath: 'fal-ai/meshy',
     mediaType: 'model/gltf-binary',
     maxBytes: mediaLimit,
-    input({ prompt, format }) {
-      if (format !== 'glb' || [...prompt].length > 600) return;
+    input({ prompt, format, assets = [] }) {
+      if (format !== 'glb' || [...prompt].length > 600 || assets.length) return;
       return { prompt, mode: 'preview', should_remesh: true, target_polycount: 10_000, enable_safety_checker: true };
     },
     files: (result) => [result?.model_glb?.url],

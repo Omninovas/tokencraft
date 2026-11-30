@@ -21,6 +21,7 @@ enum GroupBy {
     Model,
     Client,
     App,
+    ApiKey,
     Day,
 }
 
@@ -31,6 +32,7 @@ impl GroupBy {
             Self::Model => "model",
             Self::Client => "client",
             Self::App => "app",
+            Self::ApiKey => "api_key",
             Self::Day => "day",
         }
     }
@@ -49,23 +51,27 @@ pub struct UsageQuery {
     client_ref: Option<String>,
     /// Exact application reference.
     app_ref: Option<String>,
+    /// Stable project service principal or account API key.
+    api_key_ref: Option<String>,
+    /// Exact credential that originally admitted the request.
+    credential_id: Option<String>,
     provider: Option<Provider>,
     model: Option<String>,
     #[serde(default)]
-    /// Group results by provider, model, client, app, or UTC day. Defaults to provider.
+    /// Group results by provider, model, client, app, API key, or UTC day. Defaults to provider.
     group_by: GroupBy,
     /// Use the previous page’s next_after value with the same filters.
     after: Option<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
-struct ReportWindow {
-    from: NaiveDate,
-    to: NaiveDate,
+pub(super) struct ReportWindow {
+    pub(super) from: NaiveDate,
+    pub(super) to: NaiveDate,
 }
 
 impl ReportWindow {
-    fn resolve(from: Option<NaiveDate>, to: Option<NaiveDate>) -> ApiResult<Self> {
+    pub(super) fn resolve(from: Option<NaiveDate>, to: Option<NaiveDate>) -> ApiResult<Self> {
         let invalid =
             || ApiError::BadRequest("use a positive UTC date range of up to 92 days".into());
         let to = to
@@ -144,6 +150,8 @@ impl From<UsageRow> for UsageMetrics {
 #[derive(Serialize, utoipa::ToSchema)]
 struct UsageGroup {
     key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_label: Option<String>,
     #[serde(flatten)]
     metrics: UsageMetrics,
 }
@@ -160,6 +168,10 @@ pub struct UsageReport {
     client_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     app_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_id: Option<String>,
     provider: Option<Provider>,
     model: Option<String>,
     totals: UsageMetrics,
@@ -199,6 +211,7 @@ pub(super) async fn report_for(
     let scope = access.for_client(query.client_ref.as_deref())?;
     let app_ref = query.app_ref.as_deref();
     validate_app_ref(app_ref)?;
+    access::validate_key_filters(query.api_key_ref.as_deref(), query.credential_id.as_deref())?;
     let model = query.model.as_deref();
     if model.is_some_and(|model| !valid_identifier(model)) {
         return Err(ApiError::BadRequest("invalid model filter".into()));
@@ -223,6 +236,8 @@ pub(super) async fn report_for(
             model,
             alternate_model: model.and_then(alternate_model_id),
             app_ref,
+            api_key_ref: query.api_key_ref.as_deref(),
+            credential_id: query.credential_id.as_deref(),
             group_by: query.group_by.as_str(),
             after: query.after.as_deref(),
         },
@@ -239,6 +254,7 @@ pub(super) async fn report_for(
         .take(PAGE_SIZE)
         .map(|mut row| UsageGroup {
             key: row.group_key.take(),
+            key_label: row.key_label.take(),
             metrics: row.into(),
         })
         .collect();
@@ -263,6 +279,8 @@ pub(super) async fn report_for(
         group_by: query.group_by,
         client_ref: scope.client_ref.map(str::to_owned),
         app_ref: query.app_ref,
+        api_key_ref: query.api_key_ref,
+        credential_id: query.credential_id,
         provider: query.provider,
         model: query.model,
         totals: totals.into(),

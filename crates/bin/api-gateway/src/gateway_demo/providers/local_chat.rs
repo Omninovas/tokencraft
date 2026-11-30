@@ -43,6 +43,9 @@ struct LocalBinding {
     #[serde(default)]
     tenant_keys: bool,
     revision: Option<String>,
+    consumer_byok: Option<super::super::consumer_funding::Integration>,
+    #[serde(default)]
+    reports_billed_usd: bool,
 }
 
 pub(super) fn load(catalog: &Catalog) -> anyhow::Result<BTreeMap<String, Binding<ChatClient>>> {
@@ -105,6 +108,9 @@ fn parse(
 
 impl LocalBinding {
     fn build(&self) -> anyhow::Result<Binding<ChatClient>> {
+        if let Some(byok) = &self.consumer_byok {
+            byok.validate(self.tenant_keys)?;
+        }
         let path = "/v1/chat/completions";
         let endpoint = match fixture_endpoint(&self.endpoint, path) {
             Ok(endpoint) => endpoint,
@@ -113,6 +119,7 @@ impl LocalBinding {
         };
         let token = self.key_env.as_deref().map(bearer_key).transpose()?;
         let identity = format!("{}/v1/{}/{endpoint}", Adapter::OpenAiCompatibleChat.as_str(), self.name);
+        ensure!(!self.tenant_keys || !self.reports_billed_usd, "managed billing evidence requires a managed chat binding");
         let (client, digest) = if self.tenant_keys {
             let revision = self.revision.as_deref()
                 .filter(|revision| crate::gateway_demo::catalog::valid_identifier(revision))
@@ -123,9 +130,12 @@ impl LocalBinding {
             (ChatClient::tenant(endpoint, token)?, digest)
         } else {
             ensure!(self.revision.is_none(), "a chat binding revision requires tenant_keys");
-            (ChatClient::local(endpoint, token.as_deref())?, digest(identity))
+            let client = ChatClient::local(endpoint, token.as_deref())?
+                .with_billing_authority(self.reports_billed_usd);
+            let billing = if self.reports_billed_usd { "/billed-usd-v1" } else { "" };
+            (client, digest(format!("{identity}{billing}")))
         };
-        Ok(Binding { digest, client })
+        Ok(Binding { digest, client, consumer_byok: self.consumer_byok.clone() })
     }
 }
 

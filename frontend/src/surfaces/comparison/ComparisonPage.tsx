@@ -5,6 +5,7 @@ import { Button, Card, Container, Input, Select } from "@/components/ui";
 import { useOrg } from "@/lib/org";
 import { type ProjectScope, withProject } from "@/lib/gateway";
 import { parseDollarCap, parseToleratedPercent } from "@/lib/routing-policy";
+import type { OperationInput, OperationKind, OutputOptions } from "@/lib/operation";
 import { ProjectPicker, ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
 import { webhooksApi } from "@/surfaces/projects/api";
 import { comparisonApi, errorMessage, type ModelCatalog, type ModelQuote, type PromptMode, type QuoteInput } from "./api";
@@ -12,9 +13,13 @@ import { OfferComparison } from "./OfferComparison";
 import { ProviderOrder, providerOrderValue } from "./ProviderOrder";
 import { RequestActivity, type RequestDelivery } from "./RequestActivity";
 import { parseClientReference } from "./modelSubmission";
+import { MediaOperationControls, operationAssetReferences, type AssetEntries } from "./MediaOperationControls";
 import { catalogModelName, defaultImageAspectRatio, modelChoices, modelPresets, presetLabels, validAspectRatio } from "@/surfaces/requests/modelOptions";
 
 const labelClass = "block space-y-1.5 text-sm font-medium";
+const defaultOperation = {
+  image: "text_to_image", video: "text_to_video", audio: "text_to_audio", mesh: "text_to_mesh", text: "chat",
+} as const satisfies Record<QuoteInput["workload"]["kind"], OperationKind>;
 
 function AspectRatioInput({ label, value, ratios, invalid, onChange }: {
   label: string; value: string; ratios: string[]; invalid: boolean; onChange: (value: string) => void;
@@ -60,6 +65,9 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
   const [catalogVersion, setCatalogVersion] = useState(0);
   const [modelChoice, setModelChoice] = useState("");
   const [presetChoice, setPresetChoice] = useState("");
+  const [operationKind, setOperationKind] = useState<OperationKind>();
+  const [output, setOutput] = useState<OutputOptions>({});
+  const [assetEntries, setAssetEntries] = useState<AssetEntries>({});
   const [imageRatios, setImageRatios] = useState<Record<string, string>>({});
   const [ratioMode, setRatioMode] = useState(() => {
     const mode = params.get("ratio");
@@ -97,8 +105,33 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
     return () => controller.abort();
   }, [scope, catalogVersion]);
 
-  const models = useMemo(() => modelChoices(catalog), [catalog]);
+  const models = useMemo(() => modelChoices(catalog, scope ? "scoped" : undefined), [catalog, scope]);
   const selected = models.find(([id]) => id === modelChoice) ?? models.find(([, model]) => model.kind === "image") ?? models[0];
+  const selectedOperations = useMemo(() => {
+    if (!selected) return [];
+    const fallback = defaultOperation[selected[1].kind];
+    return (catalog?.models.find((model) => model.id === selected[1].model)?.capabilities ?? [])
+      .filter(({ kind }) => kind === fallback || Boolean(scope &&
+        ((selected[1].kind === "image" && kind === "image_edit") || (selected[1].kind === "video" && kind === "image_to_video"))));
+  }, [catalog, scope, selected]);
+  const baselineKind = selected ? defaultOperation[selected[1].kind] : undefined;
+  const effectiveKind = operationKind && selectedOperations.some(({ kind }) => kind === operationKind)
+    ? operationKind
+    : selectedOperations.find(({ kind }) => kind === baselineKind)?.kind ?? selectedOperations[0]?.kind ?? baselineKind;
+  const assets = useMemo(() => operationAssetReferences(
+    selectedOperations.filter(({ kind }) => kind === effectiveKind), assetEntries
+  ), [assetEntries, effectiveKind, selectedOperations]);
+  const operation = useMemo<OperationInput | undefined>(() => {
+    if (!effectiveKind || !assets) return;
+    const hasOutput = Object.values(output).some((value) => value !== undefined);
+    if (!assets.length && !hasOutput) return;
+    return { kind: effectiveKind, ...(assets.length ? { assets } : {}), ...(hasOutput ? { output } : {}) };
+  }, [effectiveKind, output, assets]);
+  function resetOperation(next?: OperationKind) {
+    setOperationKind(next);
+    setOutput({});
+    setAssetEntries({});
+  }
   const presets = useMemo(() => modelPresets(selected?.[1]), [selected]);
   const preset = presets.find(([label]) => label === presetChoice) ?? presets[0];
   const videoPreset = preset?.[1].kind === "video" ? preset[1] : undefined;
@@ -120,15 +153,17 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
   const tolerance = matchingMode === "default" ? null : matchingMode === "exact" ? 0 : parseToleratedPercent(scope ? matchingPercent : "8") ?? undefined;
   const input = useMemo<QuoteInput | null>(() => {
     if (!quoteEnabled || !selected || maxNanos === undefined || invalidRatio) return null;
+    if (assets === null) return null;
     const { kind, model } = selected[1];
     if (providerOrder.mode === "ordered" && !providerOrder.order.length) return null;
     const preference = providerOrder.mode === "inherit" ? {} : {
       preferred_providers: providerOrder.mode === "ordered" ? providerOrder.order : [],
     };
+    const settings = operation ? { operation } : {};
     if ((kind === "image" || kind === "video") && tolerance === undefined) return null;
     if (videoPreset) {
       return {
-        model, provider: null, max_total_usd_nanos: maxNanos, ...preference,
+        model, provider: null, max_total_usd_nanos: maxNanos, ...preference, ...settings,
         workload: {
           ...videoPreset, aspect_ratio: aspectRatio,
           ...(tolerance == null ? {} : { max_relative_error_bps: tolerance }),
@@ -136,15 +171,15 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
       };
     }
     if (kind === "video" || kind === "audio" || kind === "mesh") {
-      return preset ? { model, provider: null, max_total_usd_nanos: maxNanos, workload: preset[1], ...preference } : null;
+      return preset ? { model, provider: null, max_total_usd_nanos: maxNanos, workload: preset[1], ...preference, ...settings } : null;
     }
     return {
-      model, provider: null, max_total_usd_nanos: maxNanos, ...preference,
+      model, provider: null, max_total_usd_nanos: maxNanos, ...preference, ...settings,
       workload: kind === "image"
         ? { kind, count, aspect_ratio: aspectRatio, max_relative_error_bps: tolerance ?? null }
         : { kind, max_input_tokens: inputTokens, max_output_tokens: outputTokens },
     };
-  }, [quoteEnabled, selected, maxNanos, invalidRatio, count, aspectRatio, tolerance, inputTokens, outputTokens, preset, providerOrder, videoPreset]);
+  }, [assets, quoteEnabled, selected, maxNanos, invalidRatio, count, aspectRatio, tolerance, inputTokens, outputTokens, preset, providerOrder, videoPreset, operation]);
 
   useEffect(() => {
     if (!input) return;
@@ -171,7 +206,11 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
           <h2 className="mb-5 flex items-center gap-2 text-lg font-semibold"><SlidersHorizontal className="h-4 w-4 text-brand" aria-hidden /> Request settings</h2>
           <div className="space-y-4">
             <label className={labelClass}>Model
-              <Select value={selected?.[0] ?? ""} disabled={!models.length} onChange={(event) => { setModelChoice(event.target.value); setVideoAspectRatio(null); }}>
+              <Select value={selected?.[0] ?? ""} disabled={!models.length} onChange={(event) => {
+                setModelChoice(event.target.value);
+                setVideoAspectRatio(null);
+                resetOperation();
+              }}>
                 {!models.length && <option value="">{catalogError ? "Models unavailable" : catalog ? "No models available" : "Loading models…"}</option>}
                 {models.map(([id, item]) => <option key={id} value={id}>{catalogModelName(item.model) ?? item.model} · {item.kind === "mesh" ? "3D" : item.kind}</option>)}
               </Select>
@@ -214,6 +253,15 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
               </label>
             ))}
             <label className={labelClass}>Cost cap (USD)<Input inputMode="decimal" maxLength={14} value={maxUsd} onChange={(event) => setMaxUsd(event.target.value)} placeholder={scope ? "Use policy" : "Optional"} /></label>
+            {effectiveKind && selectedOperations.length > 0 &&
+              <MediaOperationControls key={selected?.[0]} scope={scope} clientRef={clientRef}
+                capabilities={selectedOperations} kind={effectiveKind} onKind={resetOperation}
+                entries={assetEntries} onEntry={(role, index, entry) => setAssetEntries((current) => {
+                  const fields = Array.from(current[role] ?? []);
+                  fields[index] = entry;
+                  return { ...current, [role]: fields };
+                })}
+                output={output} onOutput={setOutput} />}
             {scope && <details className="rounded-md border border-border p-3">
               <summary className="cursor-pointer text-sm font-medium">Provider priority</summary>
               <div className="mt-3">

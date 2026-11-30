@@ -3,6 +3,8 @@ import { useSearchParams } from "react-router-dom";
 import { ArrowLeft, Braces, Download, ListChecks, Play, Plus, Save, Sparkles, Upload, Workflow as WorkflowIcon } from "lucide-react";
 import { ApiError } from "@/lib/api";
 import { errorMessage, type ProjectScope } from "@/lib/gateway";
+import { policyRequestTimeoutMs } from "@/lib/routing-policy";
+import { scopedModelCatalog, type ModelCatalog } from "@/surfaces/comparison/api";
 import { ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
 import { workflowApi } from "./api";
 import { Canvas } from "./Canvas";
@@ -10,7 +12,7 @@ import { EMPTY } from "./editor";
 import { Endpoint } from "./Endpoint";
 import { Dialog, IntentDialog } from "./IntentDialog";
 import { Runs, TestDialog } from "./Runs";
-import type { Capabilities, Graph, InvocationInput, Workflow, WorkflowSummary } from "./types";
+import type { Capabilities, DraftInvocationInput, Graph, Workflow, WorkflowSummary } from "./types";
 import "./workflows.css";
 
 const tabs = [["build", "Build", WorkflowIcon], ["runs", "Runs", ListChecks], ["endpoint", "Endpoint", Braces]] as const;
@@ -29,9 +31,21 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
   const [saved, setSaved] = useState("");
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<"test" | "reuse" | "publish">();
-  const [lastTest, setLastTest] = useState<{ id: string; revision: number; inputs: Record<string, InvocationInput> }>();
+  const [lastTest, setLastTest] = useState<{ id: string; revision: number; inputs: Record<string, DraftInvocationInput>; clientRef?: string }>();
+  const [outputCatalog, setOutputCatalog] = useState<ModelCatalog | null>();
   const dirty = graph !== workflow.draft;
   const reuseSource = !dirty && lastTest?.id === run && lastTest?.revision === workflow.revision ? lastTest : undefined;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(policyRequestTimeoutMs)]);
+    scopedModelCatalog(scope, signal).then((catalog) => {
+      if (!controller.signal.aborted) setOutputCatalog(catalog);
+    }).catch(() => {
+      if (!controller.signal.aborted) setOutputCatalog(null);
+    });
+    return () => controller.abort();
+  }, [scope]);
 
   function openView(nextView: View, nextRun?: string) {
     setParams((previous) => {
@@ -92,7 +106,8 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
     </nav>
     {error && <p className="wf-banner wf-error" role="alert">{error}</p>}
     {saved && <p className="wf-banner wf-muted" role="status">{saved}</p>}
-    {view === "build" && <Canvas workflowId={workflow.id} graph={graph} capabilities={capabilities} onChange={(next) => { setGraph(next); setSaved(""); }} />}
+    {view === "build" && <Canvas workflowId={workflow.id} graph={graph} capabilities={capabilities} outputCatalog={outputCatalog}
+      onChange={(next) => { setGraph(next); setSaved(""); }} />}
     {view === "runs" && <Runs scope={scope} id={workflow.id} graph={workflow.draft} selected={run} onSelect={(id) => openView("runs", id)}
       onReuse={reuseSource ? () => setModal("reuse") : undefined} />}
     {view === "endpoint" && <Endpoint scope={scope} workflow={workflow} admin={admin} onUpdate={(next) => {
@@ -101,10 +116,13 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
     }} />}
     {(modal === "test" || modal === "reuse" && reuseSource) && <TestDialog graph={workflow.draft}
       priorInputs={modal === "reuse" ? reuseSource?.inputs : undefined}
+      priorClientRef={modal === "reuse" ? reuseSource?.clientRef : undefined}
       onUpload={(file, type, digest) => workflowApi.upload(scope, workflow.id, file, type, digest)}
-      onClose={() => setModal(undefined)} onRun={async (inputs, key) => {
-      const launched = await workflowApi.test(scope, workflow, inputs, key, modal === "reuse" ? reuseSource?.id : undefined);
-      setLastTest({ id: launched.id, revision: workflow.revision, inputs });
+      onClose={() => setModal(undefined)} onRun={async (inputs, key, clientRef) => {
+      const launched = await workflowApi.test(scope, workflow, inputs, key, {
+        reuseRunId: modal === "reuse" ? reuseSource?.id : undefined, clientRef,
+      });
+      setLastTest({ id: launched.id, revision: workflow.revision, inputs, clientRef });
       openView("runs", launched.id); setModal(undefined);
     }} />}
     {modal === "publish" && <Dialog title="Publish workflow" onClose={() => setModal(undefined)}>

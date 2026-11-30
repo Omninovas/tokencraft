@@ -19,11 +19,15 @@ pub struct GenerationDependency {
     pub kind: String,
     pub first_frame: bool,
     pub frame_from_upload: bool,
+    pub asset_roles: Vec<String>,
+    pub output_options: Option<serde_json::Value>,
     pub aspect_ratio: Option<String>,
     pub duration_seconds: Option<i32>,
     pub resolution: Option<String>,
     pub max_output_tokens: Option<i32>,
     pub prompt_bytes: Option<i32>,
+    pub speech_characters: Option<i32>,
+    pub transcribes_speech_wav: bool,
     pub system_bytes: Option<i32>,
     pub max_usd_nanos: i64,
     pub runs: i64,
@@ -72,6 +76,14 @@ pub async fn generation_dependencies(conn: &mut PgConnection, limit: i64) -> Res
              SELECT run.id, run.account_id, run.project_id, node->>'model' AS model, node->>'kind' AS kind,
                     coalesce(settings ? 'first_frame', false) AS first_frame,
                     coalesce(settings#>>'{first_frame,source}' = 'request', false) AS frame_from_upload,
+                    ARRAY(
+                        SELECT role FROM unnest(ARRAY[
+                            'source_image', 'mask', 'first_frame', 'last_frame',
+                            'reference_image', 'reference_audio', 'reference_video', 'document'
+                        ]) AS role
+                        WHERE settings ? role
+                    ) AS asset_roles,
+                    nullif(node->'output', 'null'::jsonb) AS output_options,
                     CASE WHEN settings#>>'{aspect_ratio,source}' = 'fixed'
                          THEN settings#>>'{aspect_ratio,value}' END AS aspect_ratio,
                     CASE WHEN settings#>>'{duration_seconds,source}' = 'fixed'
@@ -84,6 +96,15 @@ pub async fn generation_dependencies(conn: &mut PgConnection, limit: i64) -> Res
                         CASE WHEN settings#>>'{prompt,source}' = 'fixed'
                              THEN octet_length(settings#>>'{prompt,value}') ELSE 1 END
                     END AS prompt_bytes,
+                    CASE WHEN node->>'kind' = 'speech_synthesis' THEN
+                        CASE WHEN settings#>>'{prompt,source}' = 'fixed'
+                             THEN char_length(settings#>>'{prompt,value}') ELSE 1 END
+                    END AS speech_characters,
+                    (node->>'kind' = 'transcription' AND EXISTS (
+                        SELECT 1 FROM jsonb_array_elements(run.graph->'nodes') AS source
+                        WHERE source->>'kind' = 'speech_synthesis'
+                          AND source->>'id' = settings#>>'{reference_audio,step}'
+                    )) AS transcribes_speech_wav,
                     CASE WHEN node->>'kind' = 'text' AND settings ? 'system' THEN
                         CASE WHEN settings#>>'{system,source}' = 'fixed'
                              THEN octet_length(settings#>>'{system,value}') ELSE 1 END
@@ -93,15 +114,15 @@ pub async fn generation_dependencies(conn: &mut PgConnection, limit: i64) -> Res
                CROSS JOIN LATERAL jsonb_array_elements(run.graph->'nodes') AS node
                CROSS JOIN LATERAL (SELECT node->'settings' AS settings) fields
               WHERE run.status IN ('queued', 'running', 'reconciling') AND run.deadline > now()
-                AND node->>'kind' IN ('text', 'image', 'video')
+                AND node->>'kind' IN ('text', 'image', 'video', 'speech_synthesis', 'transcription')
            )
-           SELECT account_id, project_id, model, kind, first_frame, frame_from_upload, aspect_ratio, duration_seconds,
-                  resolution, max_output_tokens, prompt_bytes, system_bytes, max_usd_nanos, count(DISTINCT id) AS runs
+           SELECT account_id, project_id, model, kind, first_frame, frame_from_upload, asset_roles, output_options, aspect_ratio, duration_seconds,
+                  resolution, max_output_tokens, prompt_bytes, speech_characters, transcribes_speech_wav, system_bytes, max_usd_nanos, count(DISTINCT id) AS runs
              FROM requirements
-            GROUP BY account_id, project_id, model, kind, first_frame, frame_from_upload, aspect_ratio, duration_seconds,
-                     resolution, max_output_tokens, prompt_bytes, system_bytes, max_usd_nanos
-            ORDER BY account_id, project_id, model, kind, first_frame, frame_from_upload, aspect_ratio, duration_seconds,
-                     resolution, max_output_tokens, prompt_bytes, system_bytes, max_usd_nanos
+            GROUP BY account_id, project_id, model, kind, first_frame, frame_from_upload, asset_roles, output_options, aspect_ratio, duration_seconds,
+                     resolution, max_output_tokens, prompt_bytes, speech_characters, transcribes_speech_wav, system_bytes, max_usd_nanos
+            ORDER BY account_id, project_id, model, kind, first_frame, frame_from_upload, asset_roles, output_options, aspect_ratio, duration_seconds,
+                     resolution, max_output_tokens, prompt_bytes, speech_characters, transcribes_speech_wav, system_bytes, max_usd_nanos
             LIMIT $1"#,
     )
     .bind(limit)

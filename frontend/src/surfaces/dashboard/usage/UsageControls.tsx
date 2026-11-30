@@ -23,6 +23,8 @@ export function UsageControls({ query, boundClient, models, providers, onChange 
     query.model && { label: usageModelName(query.model), field: "model" as const },
     query.provider && { label: providerLabel(query.provider), field: "provider" as const },
     query.client_ref && !boundClient && { label: `Client · ${query.client_ref}`, field: "client_ref" as const },
+    query.api_key_ref && { label: `API key · ${query.api_key_ref}`, field: "api_key_ref" as const },
+    query.credential_id && { label: `Credential · ${query.credential_id}`, field: "credential_id" as const },
     query.app_ref && { label: `App · ${query.app_ref}`, field: "app_ref" as const },
   ].filter((item) => item !== "" && item !== false);
 
@@ -71,13 +73,13 @@ export function UsageControls({ query, boundClient, models, providers, onChange 
           <span className="break-all">{label}</span><X className="h-3 w-3 shrink-0 text-muted" aria-hidden />
         </button>)}
         {applied.length > 1 && <Button type="button" variant="ghost" size="sm" className="h-7 px-2 text-xs"
-          onClick={() => onChange({ ...query, provider: "", model: "", client_ref: "", app_ref: "" })}>Clear filters</Button>}
+          onClick={() => onChange({ ...query, provider: "", model: "", client_ref: "", app_ref: "", api_key_ref: "", credential_id: "" })}>Clear filters</Button>}
         <details className="group w-full">
           <summary className="inline-flex cursor-pointer list-none items-center gap-2 rounded-md py-1 pr-2 text-sm font-medium text-muted hover:text-fg focus-visible:outline-brand [&::-webkit-details-marker]:hidden">
             <SlidersHorizontal className="h-4 w-4" aria-hidden /> More filters
             <ChevronDown className="h-3.5 w-3.5 group-open:rotate-180" aria-hidden />
           </summary>
-          <form key={JSON.stringify([query.model, query.provider, query.client_ref, query.app_ref])}
+          <form key={JSON.stringify([query.model, query.provider, query.client_ref, query.app_ref, query.api_key_ref, query.credential_id])}
             className="mt-3 grid items-end gap-3 sm:grid-cols-2 xl:grid-cols-4" onSubmit={(event) => {
             event.preventDefault();
             const fields = new FormData(event.currentTarget);
@@ -88,7 +90,8 @@ export function UsageControls({ query, boundClient, models, providers, onChange 
             }
             setFilterError("");
             onChange({ ...query, provider, model: String(fields.get("model")).trim(),
-              client_ref: boundClient ? "" : String(fields.get("client")).trim(), app_ref: String(fields.get("app")).trim() });
+              client_ref: boundClient ? "" : String(fields.get("client")).trim(), app_ref: String(fields.get("app")).trim(),
+              api_key_ref: String(fields.get("apiKey")).trim(), credential_id: String(fields.get("credential")).trim() });
           }}>
             <label className={fieldClass}>Model ID
               <Input name="model" defaultValue={query.model} maxLength={64} placeholder="All models" />
@@ -102,6 +105,12 @@ export function UsageControls({ query, boundClient, models, providers, onChange 
             </label>
             <label className={fieldClass}>App reference
               <Input name="app" defaultValue={query.app_ref} maxLength={64} placeholder="All apps" />
+            </label>
+            <label className={fieldClass}>API key reference
+              <Input name="apiKey" defaultValue={query.api_key_ref} maxLength={64} placeholder="All keys" spellCheck={false} />
+            </label>
+            <label className={fieldClass}>Credential ID
+              <Input name="credential" defaultValue={query.credential_id} maxLength={64} placeholder="All credentials" spellCheck={false} />
             </label>
             <Button type="submit" variant="outline" className="justify-self-start rounded-lg">Apply filters</Button>
             {filterError && <p role="alert" className="text-sm text-rose-500 sm:col-span-2 xl:col-span-4">{filterError}</p>}

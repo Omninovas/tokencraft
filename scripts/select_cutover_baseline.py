@@ -1,6 +1,7 @@
-"""Select the first-parent source revision before the candidate's latest migration."""
+"""Select a parent of the latest migration with the candidate's exact ledger prefix."""
 
 import argparse
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
@@ -15,25 +16,33 @@ DECLARATION = re.compile(
 )
 
 
+@dataclass(frozen=True)
+class Migration:
+    path: str
+    blob: str
+
+
 def git(repo, *args):
     return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
 
 def migrations(repo, revision):
     versions = {}
-    for path in git(repo, "ls-tree", "-r", "--name-only", revision, "--", MIGRATIONS).splitlines():
+    for row in git(repo, "ls-tree", "-r", revision, "--", MIGRATIONS).splitlines():
+        attributes, path = row.split("\t", 1)
         name = PurePosixPath(path).name
         if name.endswith(".sql") and not name.endswith(".down.sql"):
             version = int(name.split("_", 1)[0])
             if version in versions:
                 raise ValueError(f"{revision} contains more than one migration for schema {version}")
-            versions[version] = path
+            versions[version] = Migration(path, attributes.split()[-1])
     return versions
 
 
 def expected_overlap(repo, revision, pending, baseline):
     compatible = True
-    for version, path in pending.items():
+    for version, migration in pending.items():
+        path = migration.path
         declarations = DECLARATION.findall(git(repo, "show", f"{revision}:{path}"))
         if not declarations:
             compatible = False
@@ -55,20 +64,20 @@ def select(repo, *, deepen=False):
     latest = max(candidate)
     while True:
         introduced = git(repo, "log", "--first-parent", "--diff-merges=first-parent", "--diff-filter=A", "--no-renames", "--no-patch",
-                         "-1", "--format=%H", revision, "--", candidate[latest])
+                         "-1", "--format=%H", revision, "--", candidate[latest].path)
         if introduced:
-            parent = subprocess.run(
-                ["git", "rev-parse", "--verify", "--quiet", f"{introduced}^1"], cwd=repo,
-                capture_output=True, text=True, check=False,
-            )
-            if parent.returncode == 0:
-                baseline_revision = parent.stdout.strip()
+            parents = git(repo, "show", "-s", "--format=%P", introduced).split()
+            # In an integration merge, unpublished migrations on the first parent
+            # can collide with the published ledger carried by another parent.
+            for baseline_revision in parents:
                 baseline = migrations(repo, baseline_revision)
-                if baseline and max(baseline) < latest and all(candidate.get(v) == p for v, p in baseline.items()):
-                    schema = max(baseline)
+                schema = max(baseline, default=0)
+                prefix = {v: migration for v, migration in candidate.items() if v <= schema}
+                if 0 < schema < latest and baseline == prefix:
                     pending = {v: p for v, p in candidate.items() if v > schema}
                     return baseline_revision, schema, expected_overlap(repo, revision, pending, schema)
-                raise ValueError("The prior source revision must contain a prefix of the candidate migrations")
+            if parents:
+                raise ValueError("A parent revision must contain a byte-identical prefix of the candidate migrations")
         if not deepen or git(repo, "rev-parse", "--is-shallow-repository") != "true":
             raise ValueError("Could not find the first parent of the latest migration's introduction")
         previous_boundary = git(repo, "rev-parse", "--git-path", "shallow")

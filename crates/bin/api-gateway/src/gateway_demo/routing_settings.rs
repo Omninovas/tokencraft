@@ -78,10 +78,15 @@ pub async fn scoped_quote(
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
     caller: GatewayCaller,
     Query(query): Query<QuoteScopeQuery>,
-    Json(input): Json<QuoteInput>,
+    Json(mut input): Json<QuoteInput>,
 ) -> ApiResult<Json<Quote>> {
     let access = query.resolve(&state, caller).await?;
+    if input.offer_thresholds.is_some() {
+        route_performance::require_evidence_access(access.can_read_requests)?;
+    }
     let scope = access.for_client(query.client_ref.as_deref())?;
+    super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await?;
+    super::chat_input::validate_scoped_asset_quote(&input)?;
     let policies = Policies::load(&state.pool, scope).await?;
     let catalog = catalog.current();
     let availability = RouteAvailability::for_pool(&state.pool, AvailabilityInput {
@@ -89,9 +94,15 @@ pub async fn scoped_quote(
     }).await?;
     let target = query.pinned_offer_id.as_deref().map_or(QuoteTarget::Any, QuoteTarget::Offer);
     let quote = catalog.scoped_quote(input, scope, &policies, &availability, target)?;
-    let mut quote = route_performance::rank(&state.pool, scope, &catalog, providers.as_deref(), quote).await?;
+    let mut quote = route_performance::for_comparison(
+        &state.pool, scope, &catalog, providers.as_deref(), quote, access.can_read_requests,
+    ).await?;
+    quote.include_model_rating(&state.pool, &catalog).await;
     seals.seal(&mut quote, scope)?;
     route_performance::apply_visibility(&access, &mut quote);
+    super::cost_reconciliation::rate_verification::annotate(
+        &state.pool, scope.account.as_str(), &catalog, providers.as_deref(), &mut quote,
+    ).await;
     Ok(Json(quote))
 }
 
@@ -161,19 +172,33 @@ pub(super) async fn scoped_model_quote(
     if query.pinned_offer_id.is_some() {
         return Err(ApiError::BadRequest("offer pins require /v1/quotes/scoped".into()));
     }
+    if !input.fallback_offer_ids.is_empty() {
+        return Err(ApiError::BadRequest("fallback offers require /v1/quotes/scoped".into()));
+    }
+    if input.offer_thresholds.is_some() {
+        return Err(ApiError::BadRequest("offer thresholds require /v1/quotes/scoped".into()));
+    }
     input.provider = None;
     input.model = public_model_id(&input.model).to_owned();
     let access = query.resolve(&state, caller).await?;
     let scope = access.for_client(query.client_ref.as_deref())?;
+    super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await?;
+    super::chat_input::validate_scoped_asset_quote(&input)?;
     let policies = Policies::load(&state.pool, scope).await?;
     let catalog = catalog.current();
     let availability = RouteAvailability::for_pool(&state.pool, AvailabilityInput {
         scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
     }).await?;
     let quote = catalog.scoped_quote(input, scope, &policies, &availability, QuoteTarget::Any)?;
-    let mut quote = route_performance::rank(&state.pool, scope, &catalog, providers.as_deref(), quote).await?;
+    let mut quote = route_performance::for_comparison(
+        &state.pool, scope, &catalog, providers.as_deref(), quote, access.can_read_requests,
+    ).await?;
+    quote.include_model_rating(&state.pool, &catalog).await;
     seals.seal(&mut quote, scope)?;
     route_performance::apply_visibility(&access, &mut quote);
+    super::cost_reconciliation::rate_verification::annotate(
+        &state.pool, scope.account.as_str(), &catalog, providers.as_deref(), &mut quote,
+    ).await;
     Ok(Json(catalog.model_quote(quote)))
 }
 
@@ -277,7 +302,8 @@ pub async fn preview(
         scope, catalog: &catalog, providers: providers.as_deref(), quote: &draft.input, policies: &policies,
     }).await?;
     let quote = catalog.scoped_quote(draft.input, scope, &policies, &availability, QuoteTarget::Any)?;
-    let quote = route_performance::rank(&state.pool, scope, &catalog, providers.as_deref(), quote).await?;
+    let mut quote = route_performance::rank(&state.pool, scope, &catalog, providers.as_deref(), quote).await?;
+    quote.include_model_rating(&state.pool, &catalog).await;
     Ok(Json(quote.into_preview()))
 }
 

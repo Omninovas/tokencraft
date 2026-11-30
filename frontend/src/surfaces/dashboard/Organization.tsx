@@ -5,7 +5,7 @@ import { Badge, Button, Card, Input, Label, Select } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { accountDisplayName, api, ApiError, type ApiAccountUser, type ApiMember, type ApiPendingInvitation } from "@/lib/api";
 import { useOrg } from "@/lib/org";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 import { OrganizationRouting } from "@/surfaces/projects/ProjectRouting";
 import { OrganizationGeneral } from "./OrganizationGeneral";
 
@@ -24,7 +24,7 @@ export default function Organization({ routing = false }: { routing?: boolean })
   if (loading) return <p className="text-muted" role="status">Loading organization…</p>;
   if (!current) return <p className="text-muted">You don't belong to any organization yet.</p>;
 
-  const canManageRouting = demoEnabled && (current.role === "owner" || current.role === "admin");
+  const canManageRouting = gatewayEnabled && (current.role === "owner" || current.role === "admin");
   const sectionLink = ({ isActive }: { isActive: boolean }) =>
     "rounded-md px-3 py-2 text-sm font-medium " + (isActive ? "bg-brand/10 text-brand" : "text-muted hover:bg-surface2 hover:text-fg");
 

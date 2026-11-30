@@ -128,7 +128,7 @@ impl ProviderPath {
             .map(|(index, retry)| ProviderAttempt {
                 offer_id: retry.decision.offer_id.clone(),
                 provider: provider(&retry.decision.offer_id),
-                state: AttemptState::RateLimited,
+                state: if retry.is_fallback() { AttemptState::Failed } else { AttemptState::RateLimited },
                 adapter: None,
                 step_id: format!("route-retry-{}", index + 1),
                 requested_model: None,

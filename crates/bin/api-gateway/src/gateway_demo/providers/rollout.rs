@@ -173,7 +173,9 @@ fn generation_binding(
         }),
         Adapter::ConnectorQueue => connectors
             .for_offer(slot)
-            .is_some_and(|binding| !frame || binding.accepts_workflow_frames),
+            .is_some_and(|binding| {
+                (!frame || binding.accepts_workflow_frames) && (!offer.image_edit || binding.accepts_image_edits)
+            }),
         Adapter::Mock => false,
     }
 }

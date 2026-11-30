@@ -2,6 +2,8 @@
 
 The Rust quickstart supports macOS and Linux. Install the PostgreSQL 17 server tools and Rust with rustup. Put the server's bin directory on `PATH`. The launcher looks for `postgres`, `initdb`, `pg_ctl`, `pg_isready`, and `createdb` in the same directory. It can also find the directory through `pg_config --bindir`.
 
+For a first run, follow the [synthetic image quickstart](quickstart.md). It uses `tokencraft doctor --fixture` before startup and checks the served OpenAPI before it creates a disposable project.
+
 ## Backend
 
 From the core repository root, run:
@@ -45,10 +47,11 @@ Choose the `.tar.gz` for your OS and architecture and keep its `.sha256` file al
 shasum -a 256 -c tokencraft-0.1.0-darwin-arm64.tar.gz.sha256
 tar -xzf tokencraft-0.1.0-darwin-arm64.tar.gz
 cd tokencraft-0.1.0-darwin-arm64
-./bin/tokencraft dev
+./bin/tokencraft doctor --fixture
+./bin/tokencraft dev --fixture
 ```
 
-Use `sha256sum -c` on systems with GNU coreutils. From a second terminal in the package directory, run `bash examples/connector/smoke.sh` to run the synthetic image walkthrough. To start with your own catalog, use `./bin/tokencraft dev --profile ./reviewed-models`.
+Use `sha256sum -c` on systems with GNU coreutils. From a second terminal in the package directory, run the [synthetic image quickstart](quickstart.md#submit-and-verify-an-image). To start with your own catalog, use `./bin/tokencraft dev --profile ./reviewed-models`.
 
 Archives ending in `-console.tar.gz` include a `console/` directory. Run `./bin/tokencraft dev --console-dir ./console` and open the localhost console URL printed by the launcher. The same command accepts `--profile` for a reviewed catalog. Use `--web-port` when the default port 3000 is occupied.
 
@@ -125,7 +128,17 @@ tokencraft dev --webhook-config ./webhooks.json
 
 The development launcher accepts HTTP on a literal IPv4 or IPv6 loopback address with an explicit port. The flag also works with `--profile`. In the console or project API, register a subscription using `local_events`, save the issued signing secret in your receiver, and reference the subscription when submitting a request. Restart the launcher to apply configuration changes. [Subscription and signature verification](api-contracts.md#manage-project-webhooks)
 
-The state directory preserves the signing identity across restarts and restores. Keep the destination file with your configuration and pass it again when reopening restored state. For a hosted gateway, configure reviewed HTTPS destinations and its persistent signing key separately. [Hosted webhook setup](deployment.md#run-behind-an-https-ingress)
+The state directory preserves the signing identity across restarts and restores. Keep the destination file with your configuration and pass it again when reopening restored state. For an internet-facing gateway, configure reviewed HTTPS destinations and its persistent signing key. [Webhook setup](deployment.md#run-behind-an-https-ingress)
+
+### Verify a Claude Code tool round trip
+
+Use the macOS fixture with an existing Claude Code 2.1.319 executable, matching TokenCraft gateway and admin binaries, and the PostgreSQL 17 tools on your path. It launches the client with fresh settings and a synthetic project key in a temporary directory. The only tool is Read, confined to the fixture workspace. The client subprocess can connect only to its loopback Messages recorder.
+
+```sh
+python3 -B scripts/smoke_claude_agent.py "$gateway_bin" "$admin_bin" --claude "$claude_bin"
+```
+
+The fixture uses the client's built-in Messages stream parser to execute a tool call whose arguments arrive in two fragments. It verifies that Claude Code returns the synthetic file's unique content as a tool result, receives the final text stream, and creates two scoped receipts with trace and usage.
 
 ### Browser console
 
@@ -133,7 +146,7 @@ The browser console is built from the frontend checkout. For a console you can r
 
 ```sh
 npm ci --ignore-scripts
-VITE_TOKENCRAFT_DEMO=true VITE_TOKENCRAFT_PACKAGED=true VITE_API_BASE_URL= npm run build
+VITE_TOKENCRAFT_PACKAGED=true npm run build
 ```
 
 Point `tokencraft dev --console-dir` at the resulting `dist/` directory. The launcher serves it on the web port and supplies the active API port to the frontend. Use that compiled directory with `scripts/native_package.py --console-dir ./path/to/dist` to include the console in a native package. When packaging with `--source-revision`, set `TOKENCRAFT_SOURCE_REVISION` to the same commit when building the console. Packaging checks the launcher API setting in `release.json`, the console's embedded OpenAPI and catalog bytes, and the source revision for stamped packages.
@@ -142,15 +155,43 @@ For frontend development, run these commands from `frontend/` with the gateway a
 
 ```sh
 npm ci --ignore-scripts
-VITE_TOKENCRAFT_DEMO=true VITE_API_BASE_URL=http://localhost:4000 \
-  npm run dev -- --host 127.0.0.1 --port 3000 --strictPort
+npm run dev -- --host 127.0.0.1 --port 3000 --strictPort
 ```
 
-Open [local sign-up](http://localhost:3000/signup). Use `localhost` for both browser-facing URLs so the session cookie works across ports. If you change Vite's port, pass the same `--web-port` to `tokencraft dev`. Provider inventory and operational views use the gateway's configured offers. The browser console checkout and its distribution are separate from this backend repository.
+Open [local sign-up](http://localhost:3000/signup). Use `localhost` for both browser-facing URLs so the session cookie works across ports. If you change Vite's port, pass the same `--web-port` to `tokencraft dev`. Provider inventory and operational views use the gateway's configured offers.
 
 In the signed-in Playground, choose **Compare routes** to compare prices for the selected project. The model picker includes custom models shared with that project. Each route shows its price deadline when it uses a reviewed rate feed. When a quote expires, choose **Refresh quote** to see the currently eligible routes before submitting. Submit from the comparison to follow the request trace in the same workspace.
 
 On the public **Compare models** page, gateway prices for configured models use the remaining eligible rates as individual prices expire. Choose **Refresh prices** to request new estimates from the connected gateway.
+
+### Verify Studio Analyze media
+
+Run the Chromium fixture from the TokenCraft repository with an ArtCraft checkout that includes **Analyze media** and the standalone Studio relay. The fixture uses a fresh loopback PostgreSQL database and synthetic image, audio, video, and document inputs. It checks that Studio rejects a sibling principal’s document, quotes and submits the exact inputs in order through the native Rust transport, and recovers the original receipt after losing the admission response. It also checks that the provider receives each original input and dispatches once.
+
+Use matching TokenCraft `api-gateway` and `admin-cli` binaries. Have Python 3.10 or later, PostgreSQL 17 tools, FFmpeg, and Node.js 22 on your path. Supply paths to cached Chromium and the installed Playwright `index.mjs`. The fixture uses React, React DOM, and esbuild from `frontend/node_modules` by default.
+
+If the relay is already built, point `studio_relay` at it. To build the checked-in relay from an existing Cargo cache, run the following with `artcraft_checkout` and `relay_target` set.
+
+```sh
+cargo build --locked --offline \
+  --manifest-path "$artcraft_checkout/tools/tokencraft-studio-relay/Cargo.toml" \
+  --target-dir "$relay_target"
+studio_relay="$relay_target/debug/studio-browser-relay"
+```
+
+Set the remaining paths for your checkout and cached tools, then run the fixture.
+
+```sh
+python3 -B scripts/smoke_studio_analyze.py "$gateway_bin" "$admin_bin" \
+  --studio-checkout "$artcraft_checkout" \
+  --relay "$studio_relay" \
+  --playwright "$playwright_entry" \
+  --chromium "$chromium_bin"
+```
+
+Pass `--frontend-dependencies "$frontend_dependencies"` to use frontend packages from a separate checkout.
+
+Add `--retained-speech` to move the prior audio into the fixture archive before Studio quotes and reuses it.
 
 ## Back up and restore dev state
 

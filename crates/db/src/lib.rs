@@ -7,6 +7,19 @@ use sqlx::postgres::{PgConnectOptions, PgConnection, PgPoolOptions, PgSslMode};
 
 pub use sqlx::PgPool;
 
+/// Set instance-operator access through the database operator's local CLI.
+pub async fn set_instance_staff(pool: &PgPool, user_id: &str, is_staff: bool) -> sqlx::Result<bool> {
+    let affected = sqlx::query(
+        "UPDATE users SET is_staff = $2, updated_at = now() WHERE id = $1 AND deleted_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(is_staff)
+    .execute(pool)
+    .await?
+    .rows_affected();
+    Ok(affected == 1)
+}
+
 pub mod admission_control;
 mod schema;
 pub use schema::{initialize_demo, migrations_current, schema_status, SchemaState, SchemaStatus};

@@ -9,21 +9,22 @@ TokenCraft routes requests across AI providers and records the quotes, execution
 Install the PostgreSQL 17 server tools and put their bin directory or `pg_config` on `PATH`. From the extracted package directory, start TokenCraft.
 
 ```sh
-./bin/tokencraft dev
+./bin/tokencraft doctor --fixture
+./bin/tokencraft dev --fixture
 ```
 
-In a second terminal, check readiness and submit a synthetic image. The walkthrough uses Bash, curl, jq, OpenSSL, and a SHA-256 command. It creates a fixture account and project in the local database.
+In a second terminal, verify the release and submit a synthetic image. The walkthrough uses Bash, curl, jq, and OpenSSL. It creates a fixture project in the local database and prints the paths to a verified PNG and trace.
 
 ```sh
-curl -fsS http://localhost:4000/ready
-bash examples/connector/smoke.sh http://localhost:4000
+export TOKENCRAFT_EXPECTED_REVISION="$(jq -r '.source_revision // empty' VERSION.json)"
+bash examples/connector/quickstart.sh
 ```
 
-The demo starts a private PostgreSQL database and stores its data and encryption keys in `.tokencraft-dev/`. Stop it with Ctrl+C. Use `--state-dir` to choose a location or reopen the same state. [Back up and restore dev state](docs/setup.md#back-up-and-restore-dev-state)
+The demo starts a private PostgreSQL database and stores its data and encryption keys in `.tokencraft-fixture/`. Stop it with Ctrl+C. Use `--state-dir` to choose a location or reopen the same state. [First-image quickstart](docs/quickstart.md) · [Back up and restore dev state](docs/setup.md#back-up-and-restore-dev-state)
 
 The launcher uses and verifies the gateway beside it even when you invoke it from a source checkout. Pass `--gateway-bin` to select an explicit executable.
 
-If this archive includes a `console/` directory, start the launcher with `./bin/tokencraft dev --console-dir ./console` and open the localhost URL printed by the launcher.
+If this archive includes a `console/` directory, start the launcher with `./bin/tokencraft dev --fixture --console-dir ./console` and open the localhost URL printed by the launcher.
 
 ## Configure your gateway
 

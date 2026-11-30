@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Button, Card, Input, Select } from "@/components/ui";
 import { accountDisplayName, api, API_BASE_URL, isDefiniteClientRejection } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { demoEnabled, withProject } from "@/lib/gateway";
+import { gatewayEnabled, withProject } from "@/lib/gateway";
 import { connectionCheckPath } from "@/lib/onboarding";
 import { OrgProvider, useOrg } from "@/lib/org";
 import { projectsApi } from "@/surfaces/projects/api";
@@ -13,16 +13,16 @@ import { agentSetup, secureGatewayUrl, shellSetup } from "./connect-setup";
 
 const keyLifetimeDays = 30;
 const keyCreationTimeoutMs = 15_000;
-const checkPath = connectionCheckPath(demoEnabled);
+const checkPath = connectionCheckPath(gatewayEnabled);
 const linkClass = "inline-flex items-center gap-1.5 font-medium text-brand hover:underline";
 
 export default function Connect() {
-  return <OrgProvider explicitScope={demoEnabled}><ConnectProjectScope /></OrgProvider>;
+  return <OrgProvider explicitScope={gatewayEnabled}><ConnectProjectScope /></OrgProvider>;
 }
 
 function ConnectProjectScope() {
   const { current } = useOrg();
-  return <ProjectProvider accountId={demoEnabled ? current?.account_id : undefined}><ConnectWorkspace /></ProjectProvider>;
+  return <ProjectProvider accountId={gatewayEnabled ? current?.account_id : undefined}><ConnectWorkspace /></ProjectProvider>;
 }
 
 function ConnectWorkspace() {
@@ -35,7 +35,7 @@ function ConnectWorkspace() {
       <header className="flex flex-wrap items-end justify-between gap-x-6 gap-y-4">
         <div>
           <h1 className="font-display text-4xl font-extrabold tracking-[-0.055em] sm:text-5xl">Get your API key</h1>
-          {demoEnabled && <p className="mt-2 text-sm text-muted">Local fixture requests incur no charges.</p>}
+          {gatewayEnabled && <p className="mt-2 text-sm text-muted">Local fixture requests incur no charges.</p>}
         </div>
         {current && (accounts.length > 1 || projects.length > 1) && (
           <fieldset aria-label="API key scope" className="flex min-w-0 flex-wrap items-end gap-3" disabled={creatingKey}>
@@ -47,7 +47,7 @@ function ConnectWorkspace() {
                 </Select>
               </label>
             )}
-            {demoEnabled && projects.length > 1 && <ProjectPicker />}
+            {gatewayEnabled && projects.length > 1 && <ProjectPicker />}
           </fieldset>
         )}
       </header>
@@ -79,8 +79,8 @@ function ConnectFlow({ accountId, organization, busy, setBusy }: {
   const issuing = useRef(false);
   const origin = window.location.origin;
   const baseUrl = secureGatewayUrl(API_BASE_URL, origin);
-  const manageLink = demoEnabled ? withProject(withScope("/projects"), project?.id) : withScope("/keys");
-  const nextLink = demoEnabled ? withProject("/playground", project?.id, accountId) : "/models";
+  const manageLink = gatewayEnabled ? withProject(withScope("/projects"), project?.id) : withScope("/keys");
+  const nextLink = gatewayEnabled ? withProject("/playground", project?.id, accountId) : "/models";
 
   function selectMode(useAgent: boolean) {
     const next = new URLSearchParams(params);
@@ -124,7 +124,7 @@ function ConnectFlow({ accountId, organization, busy, setBusy }: {
         <Card className="min-w-0">
           <section aria-labelledby="key-step" className="space-y-4 p-4 sm:p-6">
             <StepTitle id="key-step" icon={KeyRound}>{secret ? "Your API key" : "Create an API key"}</StepTitle>
-            {demoEnabled && !scope ? <ProjectStatus /> : project && project.role !== "admin" ? (
+            {gatewayEnabled && !scope ? <ProjectStatus /> : project && project.role !== "admin" ? (
               <p className="text-sm text-muted">Ask a project admin for a key, or select a project you manage.</p>
             ) : (
               <>
@@ -161,7 +161,7 @@ function ConnectFlow({ accountId, organization, busy, setBusy }: {
               agent ? (
                 <div className="space-y-4">
                   <p className="text-sm leading-6 text-muted">
-                    {demoEnabled ? "Use a coding agent running on this machine. " : ""}
+                    {gatewayEnabled ? "Use a coding agent running on this machine. " : ""}
                     Start the agent from a terminal where you’ve set the key, or use its secret manager.
                   </p>
                   <p className="text-sm">Need to set the key first?{" "}
@@ -192,7 +192,7 @@ function ConnectFlow({ accountId, organization, busy, setBusy }: {
           <Link to="/docs" className={linkClass}>Read API docs</Link>
         </div>
         <Link to={nextLink} className="inline-flex h-9 items-center gap-2 rounded-md border border-border bg-surface px-3 font-semibold hover:border-brand/60">
-          {demoEnabled ? "Open playground" : "Browse models"} <ArrowRight className="h-4 w-4" aria-hidden />
+          {gatewayEnabled ? "Open playground" : "Browse models"} <ArrowRight className="h-4 w-4" aria-hidden />
         </Link>
       </nav>
     </>

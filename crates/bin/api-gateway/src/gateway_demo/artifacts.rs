@@ -91,6 +91,7 @@ pub(super) enum FetchedMedia {
     Video(FetchedVideo),
     Audio(FetchedAudio),
     Mesh(FetchedMesh),
+    Structured(super::plugin_inference::StructuredResult),
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -100,6 +101,7 @@ pub enum MediaResult {
     Video { video: MediaOutput },
     Audio { audio: AudioOutput },
     Mesh { mesh: MeshOutput },
+    Structured { inference: super::plugin_inference::StructuredResult },
 }
 
 #[derive(Deserialize, Serialize, utoipa::ToSchema)]
@@ -160,8 +162,9 @@ pub(super) async fn prepare(
             let mut outputs = Vec::with_capacity(images.len());
             let mut stored = Vec::with_capacity(images.len());
             for image in images {
-                let (file, row) =
+                let (file, mut row) =
                     store_file(pool, storage, cipher, request, image.slot, PNG, image.bytes).await?;
+                row.image_dimensions = Some((i32::try_from(image.width).ok()?, i32::try_from(image.height).ok()?));
                 outputs.push(MediaOutput {
                     file,
                     width: image.width,
@@ -201,6 +204,7 @@ pub(super) async fn prepare(
             };
             Some((MediaResult::Mesh { mesh }, vec![row]))
         }
+        FetchedMedia::Structured(inference) => Some((MediaResult::Structured { inference }, Vec::new())),
     }
 }
 
@@ -245,6 +249,7 @@ async fn store_file(
             content_type,
             byte_length,
             sha256,
+            image_dimensions: None,
             data,
         },
     ))
@@ -312,6 +317,7 @@ pub(super) async fn download(
     .await
 }
 
+#[derive(Clone, Copy)]
 pub(super) struct ScopedDownload<'a> {
     pub pool: &'a db::PgPool,
     pub scope: db_queries::gateway_requests::RequestScope<'a>,
@@ -326,24 +332,57 @@ pub(super) async fn download_for_scope(
     recheck: Option<access::ReadRecheck<'_>>,
 ) -> ApiResult<Response> {
     let permit = DownloadCapacity::acquire(&capacity.warm)?;
-    let (bytes, content_type, sha256) = read_download(input, recheck).await?;
+    let (bytes, content_type, sha256) = read_warm_verified(input, false, recheck).await?;
     respond(content_type, sha256, response_bytes::from_vec(bytes, permit))
 }
 
-pub(super) async fn read_verified(input: ScopedDownload<'_>) -> ApiResult<(Vec<u8>, String, String)> {
-    read_download(input, None).await
+pub(super) async fn read_input_verified(input: ScopedDownload<'_>) -> ApiResult<(Vec<u8>, String, String)> {
+    match read_warm_verified(input, true, None).await {
+        Err(ApiError::NotFound(_)) => {
+            let archived = read_archive_verified(input, true, None).await?;
+            Ok((archived.bytes, archived.content_type, archived.sha256))
+        }
+        result => result,
+    }
 }
 
-async fn read_download(
+pub(super) async fn download_workflow_output(
     input: ScopedDownload<'_>,
+    capacity: &DownloadCapacity,
+) -> ApiResult<Response> {
+    let permit = DownloadCapacity::acquire(&capacity.warm)?;
+    match read_warm_verified(input, true, None).await {
+        Err(ApiError::NotFound(_)) => {
+            drop(permit);
+            read_archive_verified(input, true, None).await?.respond()
+        }
+        result => {
+            let (bytes, content_type, sha256) = result?;
+            respond(content_type, sha256, response_bytes::from_vec(bytes, permit))
+        }
+    }
+}
+
+async fn warm_record(
+    input: ScopedDownload<'_>, exact_client: bool, with_payload: bool,
+) -> sqlx::Result<Option<db_artifacts::Artifact>> {
+    let ScopedDownload { pool, scope, request, slot, .. } = input;
+    if exact_client {
+        db_artifacts::read_for_input(pool, scope, request, slot, with_payload).await
+    } else {
+        db_artifacts::read(pool, scope, request, slot, with_payload).await
+    }
+}
+
+async fn read_warm_verified(
+    input: ScopedDownload<'_>,
+    exact_client: bool,
     recheck: Option<access::ReadRecheck<'_>>,
 ) -> ApiResult<(Vec<u8>, String, String)> {
     let ScopedDownload { pool, scope, runtime, request, slot } = input;
     let missing = || ApiError::NotFound("request artifact is unavailable or expired".into());
     let runtime = runtime.ok_or_else(missing)?;
-    let mut artifact = db_artifacts::read(pool, scope, request, slot, true)
-        .await?
-        .ok_or_else(missing)?;
+    let mut artifact = warm_record(input, exact_client, true).await?.ok_or_else(missing)?;
     let invalid = || ApiError::Internal("could not verify stored artifact".into());
     let plain = warm_payload(pool, request, runtime.artifact_storage.as_deref(), &mut artifact)
         .await
@@ -363,7 +402,8 @@ async fn read_download(
         None => None,
     };
     let current_scope = renewed.as_ref().map_or(scope, access::Access::scope);
-    let current = db_artifacts::read(pool, current_scope, request, slot, false).await?.ok_or_else(missing)?;
+    let current = warm_record(ScopedDownload { scope: current_scope, ..input }, exact_client, false)
+        .await?.ok_or_else(missing)?;
     if current.sha256 != artifact.sha256 || current.byte_length != artifact.byte_length
         || current.content_type != artifact.content_type
     {
@@ -426,18 +466,49 @@ pub(crate) async fn download_archived(
 ) -> ApiResult<Response> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let request = parse_request_id(&raw)?;
+    read_archive_verified(ScopedDownload {
+        pool: &state.pool, scope: access.scope(), runtime: runtime.as_deref(), request: &request, slot,
+    }, false, Some(access::ReadRecheck { state: &state, headers })).await?.respond()
+}
+
+struct VerifiedArchive {
+    bytes: Vec<u8>,
+    content_type: String,
+    sha256: String,
+    permit: OwnedSemaphorePermit,
+}
+
+impl VerifiedArchive {
+    fn respond(self) -> ApiResult<Response> {
+        respond(self.content_type, self.sha256, response_bytes::from_vec(self.bytes, self.permit))
+    }
+}
+
+async fn archive_record(
+    input: ScopedDownload<'_>, exact_client: bool,
+) -> sqlx::Result<Option<db_artifacts::ArchivedArtifact>> {
+    let ScopedDownload { pool, scope, request, slot, .. } = input;
+    if exact_client {
+        db_artifacts::read_archived_for_input(pool, scope, request, slot).await
+    } else {
+        db_artifacts::read_archived(pool, scope, request, slot).await
+    }
+}
+
+async fn read_archive_verified(
+    input: ScopedDownload<'_>, exact_client: bool, recheck: Option<access::ReadRecheck<'_>>,
+) -> ApiResult<VerifiedArchive> {
+    let ScopedDownload { scope, runtime, request, slot, .. } = input;
     let missing = || ApiError::NotFound("archived artifact is unavailable or expired".into());
     let invalid = || ApiError::Internal("could not verify archived artifact".into());
     let runtime = runtime.ok_or_else(missing)?;
-    let record = db_artifacts::read_archived(&state.pool, access.scope(), &request, slot)
-        .await?
-        .ok_or_else(missing)?;
+    let record = archive_record(input, exact_client).await?.ok_or_else(missing)?;
     let store = runtime.content_archive.as_ref().ok_or_else(|| {
         ApiError::ServiceUnavailable("retained content storage is unavailable".into())
     })?;
     let permit = store.download_slot(&record.target)?;
     let plain = store
-        .read_artifact(&record.target, &request, slot, record.byte_length as usize + 28)
+        .read_artifact(&record.target, request, slot, record.byte_length as usize + 28)
         .await
         .map_err(super::content_history::archive_error)
         .and_then(|payload| {
@@ -445,13 +516,16 @@ pub(crate) async fn download_archived(
                 return Err(invalid());
             }
             verify_payload(
-                &runtime, &request, slot, &record.content_type, record.byte_length, &record.sha256, &payload,
+                runtime, request, slot, &record.content_type, record.byte_length, &record.sha256, &payload,
             )
             .ok_or_else(invalid)
         });
-    let access = access::ReadRecheck { state: &state, headers }
-        .authorize(access.scope(), Permission::ReadRequests).await?;
-    let current = db_artifacts::read_archived(&state.pool, access.scope(), &request, slot)
+    let renewed = match recheck {
+        Some(check) => Some(check.authorize(scope, Permission::ReadRequests).await?),
+        None => None,
+    };
+    let current_scope = renewed.as_ref().map_or(scope, access::Access::scope);
+    let current = archive_record(ScopedDownload { scope: current_scope, ..input }, exact_client)
         .await?.ok_or_else(missing)?;
     if current.target != record.target || current.archive_sha256 != record.archive_sha256
         || current.sha256 != record.sha256 || current.byte_length != record.byte_length
@@ -459,7 +533,7 @@ pub(crate) async fn download_archived(
     {
         return Err(missing());
     }
-    respond(record.content_type, record.sha256, response_bytes::from_vec(plain?, permit))
+    Ok(VerifiedArchive { bytes: plain?, content_type: record.content_type, sha256: record.sha256, permit })
 }
 
 fn respond(content_type: String, sha256: String, plain: Bytes) -> ApiResult<Response> {
@@ -495,6 +569,7 @@ impl MediaResult {
             Self::Video { video } => video.file.archive_url(request),
             Self::Audio { audio } => audio.file.archive_url(request),
             Self::Mesh { mesh } => mesh.file.archive_url(request),
+            Self::Structured { .. } => {}
         }
     }
 }

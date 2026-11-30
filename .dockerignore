@@ -8,6 +8,15 @@
 !README.md
 !crates/**
 !sdk/rust/**
+!plugins/providers/payment/Cargo.toml
+!plugins/providers/payment/README.md
+!plugins/providers/payment/src/fixture.rs
+!plugins/providers/payment/src/lib.rs
+!plugins/providers/payment/src/paypal.rs
+!plugins/providers/payment/src/paypal_tests.rs
+!plugins/providers/payment/src/square.rs
+!plugins/providers/payment/src/stripe.rs
+!plugins/providers/payment/src/stripe_tests.rs
 
 # Sources for the files distributed by scripts/native_package.py
 !LICENSE
@@ -35,24 +44,31 @@
 !deploy/monitoring/web/index.html
 !deploy/monitoring/web/tokencraft-mark.png
 !deploy/postgres/grant-runtime.sql
+!deploy/postgres/grant-checkout.sql
 !deploy/postgres/grant-example-connector.sql
 !docs/README.md
+!docs/cost-reconciliation.md
 !docs/api-contracts.md
 !docs/api-schema.md
 !docs/capacity.md
 !docs/chat-history.md
 !docs/customer-data.md
 !docs/deployment.md
+!docs/commerce.md
+!docs/consumer-provider-connections.md
 !docs/event-archives.md
 !docs/media-tools.md
 !docs/native-package.md
 !docs/provider-connectors.md
+!docs/consumer-provider-connections.md
 !docs/provider-mapping.md
+!docs/quickstart.md
 !docs/request-diagnostics.md
 !docs/setup.md
 !docs/workflows.md
 !examples/connector/bindings.json
 !examples/connector/catalog.json
+!examples/connector/quickstart.sh
 !examples/connector/smoke.sh
 !examples/mapping/chat-request.json
 !examples/mapping/chat-response.json
@@ -127,14 +143,15 @@
 !plugins/tools/media/studio.py
 !scripts/smoke_authenticated_gateway.py
 !scripts/smoke_hosted_console.sh
+!scripts/console_security_headers.mjs
 !sdk/typescript/README.md
+!sdk/typescript/examples/first-image.mts
 
 # Container entry points and native package verification
 !deploy/container/Dockerfile
 !deploy/container/run-demo.sh
 !scripts/native_package.py
 !scripts/postgres_tools.py
-!scripts/serve-render-demo.sh
 !scripts/smoke_native_backup.py
 !scripts/smoke_workflow_contract.py
 

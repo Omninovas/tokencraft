@@ -34,7 +34,6 @@ jobs:
         working-directory: frontend
         env:
           TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
-          VITE_TOKENCRAFT_DEMO: "true"
           VITE_TOKENCRAFT_PACKAGED: "true"
           VITE_API_BASE_URL: ""
         run: |
@@ -116,17 +115,15 @@ jobs:
           docker compose up --no-build --wait --wait-timeout 90
           curl --noproxy '*' -fsS --cookie "$cookie" "$api/v1/accounts" \
             | jq -e --arg account "$account" '.accounts | map(.account_id) | index($account) != null'
-      - name: Verify the hosted console against the running gateway
+      - name: Verify the console behind a same-origin gateway proxy
         working-directory: frontend
         env:
           TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
           TOKENCRAFT_REQUIRE_SOURCE_REVISION: "1"
-          VITE_TOKENCRAFT_DEMO: "true"
-          VITE_API_BASE_URL: /
         run: |
-          hosted_dir="$RUNNER_TEMP/tokencraft-hosted"
-          npm run build -- --outDir "$hosted_dir" --emptyOutDir
-          node scripts/rehearse-hosted-release.mjs "$hosted_dir" 4000 "$GITHUB_SHA"
+          proxy_dir="$RUNNER_TEMP/tokencraft-console-release"
+          npm run build -- --outDir "$proxy_dir" --emptyOutDir
+          node scripts/rehearse-hosted-release.mjs "$proxy_dir" 4000 "$GITHUB_SHA"
       - name: Verify the mounted release console
         shell: bash
         run: |
@@ -143,22 +140,14 @@ jobs:
                          Path.cwd(), 4000, os.environ["GITHUB_SHA"],
                          console_dir=Path(os.environ["TOKENCRAFT_CONSOLE_DIR"]))
           PY
-      - name: Retain the tested hosted release manifest
+      - name: Retain the tested console release manifest
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: tokencraft-hosted-release-manifest-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/tokencraft-hosted/release.json
+          name: tokencraft-console-release-manifest-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/tokencraft-console-release/release.json
           if-no-files-found: error
           retention-days: 14
-      - name: Install PostgreSQL 17 for the Render rehearsal
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        run: bash .github/scripts/install-postgresql17-ubuntu.sh
-      - name: Verify the Render image and runtime before archiving
-        if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
-        env:
-          PACKAGE_VERSION: ${{ steps.image_metadata.outputs.version }}
-        run: bash .github/scripts/verify-render-image.sh "$GITHUB_SHA" "$PACKAGE_VERSION"
       - name: Archive the versioned gateway image
         if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
         shell: bash
@@ -191,16 +180,3 @@ jobs:
       - name: Clean up disposable state
         if: always()
         run: docker compose down --volumes
-
-  render:
-    if: github.ref_type != 'tag' && github.event_name != 'workflow_dispatch'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Install PostgreSQL 17 for the Render rehearsal
-        run: bash .github/scripts/install-postgresql17-ubuntu.sh
-      - name: Verify the Render image and runtime
-        run: bash .github/scripts/verify-render-image.sh "$GITHUB_SHA"

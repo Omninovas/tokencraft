@@ -14,8 +14,12 @@ function label(status: string) {
 export function RunTimeline({ scope, run, graph }: { scope: ProjectScope; run: Run; graph: Graph }) {
   const steps = run.execution?.nodes.map((node) => ({
     id: node.id, title: node.title, status: node.status, request: node.request,
-    requestStatus: node.request_status, provider: node.provider,
+    requestStatus: node.request_status, provider: node.provider, conditionResult: node.condition_result,
   })) ?? [
+    ...(run.skipped_steps ?? []).map((id) => ({
+      id, title: graph.nodes.find((node) => node.id === id)?.title ?? id,
+      status: "skipped", request: null, requestStatus: null, provider: null,
+    })),
     ...(run.reuse?.steps ?? []).map((id) => ({
       id, title: graph.nodes.find((node) => node.id === id)?.title ?? id,
       status: "reused", request: null, requestStatus: null, provider: null,
@@ -46,7 +50,8 @@ export function RunTimeline({ scope, run, graph }: { scope: ProjectScope; run: R
             .filter(Boolean).join(" · ")}
         </small>}
       </div>
-      <span>{label(step.status)}</span>
+      <span>{"conditionResult" in step && typeof step.conditionResult === "boolean"
+        ? (step.conditionResult ? "True branch" : "False branch") : label(step.status)}</span>
     </li>)}</ol>}
   </>;
 }

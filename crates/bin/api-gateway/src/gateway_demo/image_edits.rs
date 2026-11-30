@@ -122,6 +122,11 @@ impl Source {
 
 impl ImageEditRequest {
     fn into_admission(mut self, headers: &HeaderMap) -> ApiResult<(AdmissionInput, bool)> {
+        if self.input.operation.is_some() {
+            return Err(ApiError::BadRequest(
+                "use /v1/requests for typed image edit operations".into(),
+            ));
+        }
         if !matches!(self.input.workload, Workload::Image { count: 1..=4, .. }) {
             return Err(ApiError::BadRequest(
                 "image edits require an image workload with one to four outputs".into(),
@@ -208,6 +213,8 @@ impl ImageEditRequest {
                 audio_prompt: None,
                 mesh_prompt: None,
                 chat_options: Default::default(),
+                chat_parameters: Default::default(),
+                inference: None,
                 stream: false,
             },
             self.dry_run,

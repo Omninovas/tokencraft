@@ -18,6 +18,8 @@ mod contract;
 mod endpoints;
 mod execution;
 mod graph;
+mod logic;
+mod input_assets;
 pub(super) mod generation_rollout;
 mod management;
 mod parameters;
@@ -27,6 +29,7 @@ pub(super) mod rollout;
 mod runner;
 mod tool_plugins;
 mod tool_execution;
+pub(super) use tool_execution::matches_type as asset_matches_type;
 mod uploads;
 mod worker;
 

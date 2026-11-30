@@ -94,6 +94,30 @@ pub async fn revoke(conn: &mut PgConnection, scope: Scope<'_>, version: i32) -> 
     Ok(result.rows_affected() == 1)
 }
 
+pub async fn revoke_all(conn: &mut PgConnection, scope: Scope<'_>) -> sqlx::Result<bool> {
+    let result = sqlx::query!(
+        "UPDATE gateway_provider_credentials SET revoked_at = clock_timestamp(), encrypted_key = NULL
+         WHERE account_id = $1 AND scope_id = $2 AND adapter = $4 AND binding_slot = $3
+           AND revoked_at IS NULL AND encrypted_key IS NOT NULL",
+        scope.account.as_str(), scope.id(), scope.binding, scope.adapter,
+    )
+        .execute(conn).await?;
+    Ok(result.rows_affected() > 0)
+}
+
+pub async fn accepted_request(conn: &mut PgConnection, scope: Scope<'_>, version: i32) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+            SELECT 1 FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+            WHERE r.account_id = $1 AND r.provider_credential_scope_id = $2
+              AND r.provider_credential_binding_slot = $3 AND r.adapter = $4
+              AND r.provider_credential_version = $5 AND p.upstream_handle IS NOT NULL
+        ) AS "verified!""#,
+        scope.account.as_str(), scope.id(), scope.binding, scope.adapter, version,
+    )
+        .fetch_one(conn).await
+}
+
 #[derive(FromRow)]
 pub struct Pinned {
     pub adapter: String,

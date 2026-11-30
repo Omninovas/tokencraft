@@ -19,6 +19,7 @@ pub struct ClaimedProviderRun {
     pub request_payload: Vec<u8>,
     pub lease: DateTime<Utc>,
     pub credential_version: Option<i32>,
+    pub fallback_requested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -127,6 +128,7 @@ async fn start(
                ))
              RETURNING r.id, r.account_id, r.project_id, r.provider, r.adapter, r.provider_credential_version,
                        r.trace_id, r.admission_span_id, r.offer_id,
+                       coalesce(r.quote #> '{input,fallback_offer_ids}' <> '[]'::jsonb, false) AS fallback_requested,
                        r.quote #> '{routing,data_requirements}' AS data_requirements
            ), served AS (
              INSERT INTO gateway_queue_turns (project_id, lane)
@@ -144,6 +146,7 @@ async fn start(
                      started.data_requirements AS "data_requirements?",
                      started.trace_id AS "trace_id?", started.admission_span_id AS "admission_span_id?",
                      p.request_payload AS "request_payload!", p.lease_until AS "lease!",
+                     started.fallback_requested AS "fallback_requested!",
                      started.provider_credential_version AS "credential_version?""#,
         request,
         lane.key(),

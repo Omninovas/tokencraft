@@ -44,6 +44,9 @@ BEGIN
         WHERE n.nspname = 'public' AND c.relowner = migration_owner
           AND c.relkind IN ('r', 'p', 'v', 'm', 'S')
           AND c.relname NOT IN ('_sqlx_migrations', 'gateway_schema_compatibility', 'gateway_admission_control')
+          AND c.relname NOT IN ('gateway_credit_accounts', 'gateway_credit_holds', 'gateway_credit_postings',
+                                'gateway_credit_admission_control')
+          AND c.relname NOT LIKE 'gateway_checkout_%'
     LOOP
         CASE relation.relkind
             WHEN 'S' THEN
@@ -56,6 +59,18 @@ BEGIN
         END CASE;
     END LOOP;
 
+    IF to_regclass('public.gateway_credit_accounts') IS NOT NULL THEN
+        EXECUTE format('REVOKE ALL ON FUNCTION public.gateway_credit_grant(text, text, bigint)
+                       FROM PUBLIC, %I', runtime_name);
+        IF EXISTS (
+            SELECT 1 FROM pg_roles WHERE pg_has_role(runtime_oid, oid, 'SET')
+              AND has_function_privilege(oid, 'public.gateway_credit_grant(text, text, bigint)', 'EXECUTE')
+        ) THEN
+            RAISE EXCEPTION 'Runtime role has inherited credit issuance privileges';
+        END IF;
+        EXECUTE format('GRANT EXECUTE ON FUNCTION public.gateway_credit_reserve(text) TO %I', runtime_name);
+    END IF;
+
     FOR routine IN
         SELECT p.oid::regprocedure AS signature
         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -65,7 +80,11 @@ BEGIN
         EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO %I', routine.signature, runtime_name);
     END LOOP;
 
-    FOREACH metadata_name IN ARRAY ARRAY['_sqlx_migrations', 'gateway_schema_compatibility', 'gateway_admission_control']
+    FOREACH metadata_name IN ARRAY ARRAY[
+        '_sqlx_migrations', 'gateway_schema_compatibility', 'gateway_admission_control',
+        'gateway_credit_accounts', 'gateway_credit_holds', 'gateway_credit_postings',
+        'gateway_credit_admission_control', 'gateway_checkout_test_funding'
+    ]
     LOOP
         metadata := to_regclass(format('public.%I', metadata_name));
         CONTINUE WHEN metadata IS NULL;

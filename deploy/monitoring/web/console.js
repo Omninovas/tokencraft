@@ -20,10 +20,13 @@ let hours = 1;
 let autoRefresh = true;
 let chartLayout;
 let chartIndex = null;
+let investigationReload;
+let investigationAuditReload;
+let investigationRecord;
 
 const viewTitles = {
   compute: "Compute overview", queues: "Request queues", workflows: "Workflows",
-  delivery: "Delivery", incidents: "Incidents",
+  delivery: "Delivery", incidents: "Incidents", requests: "Request investigation",
 };
 const healthLabels = { up: "Healthy", degraded: "Degraded", down: "Down", unknown: "Unknown" };
 
@@ -84,6 +87,7 @@ function showView(fromNavigation = false) {
   el("page-title").textContent = viewTitles[activeView];
   if (activeView === "compute") loadHistory();
   else historyReload?.abort();
+  if (activeView === "requests") loadInvestigationAudit();
   if (fromNavigation) {
     window.scrollTo(0, 0);
     el("page-title").focus({ preventScroll: true });
@@ -252,11 +256,12 @@ function display() {
       value(responses?.ok), value(responses?.throttled), value(responses?.client_error),
       value(responses?.server_error), value(responses?.interrupted), p95];
   })), "No provider plugin has reported traffic telemetry.");
-  displayTable("providers", ["Provider", "Admitted", "Succeeded", "Failed", "Unconfirmed", "Queue p95", "Provider p95", "Result p95"],
-    sample ? state.providers.map((id) => {
+  displayTable("providers", ["Provider", "Admitted", "Succeeded", "Failed", "Unconfirmed", "Rejected before fallback",
+    "Queue p95", "Provider p95", "Result p95"], sample ? state.providers.map((id) => {
       const row = sample.provider[id] ?? {};
+      const rejected = sample.provider_fallback_rejections ? sample.provider_fallback_rejections[id] ?? 0 : null;
       return [id, value(row.admitted ?? 0), value(row.succeeded ?? 0), value(row.failed ?? 0), value(row.uncertain ?? 0),
-        seconds(row.p95_queue_seconds), seconds(row.p95_provider_seconds), seconds(row.p95_total_seconds)];
+        value(rejected), seconds(row.p95_queue_seconds), seconds(row.p95_provider_seconds), seconds(row.p95_total_seconds)];
     }) : [], missing);
   displayTable("attempts", ["Target", "Provider", "Attempts", "Response started", "Rate limited", "Connection failed",
     "Upstream error", "Unconfirmed", "Unobserved", "Deadline before send", "Response p95"],
@@ -272,7 +277,9 @@ function display() {
       : "Worker bindings unavailable for queue eligibility";
   const labels = [];
   if (sample?.truncated) labels.push("Traffic sample capped at 10,001 recent gateway records.");
-  if (sample?.request_queues_capped) labels.push("Active request sample capped at 5,001.");
+  if (sample?.request_queues_capped) labels.push(sample.publication_pending_capped
+    ? "Active requests and pending publications use a sample capped at 5,001."
+    : "Active request sample capped at 5,001.");
   if (sample?.workflow_queues_capped) labels.push("Active workflow sample capped at 5,001.");
   if (sample?.workflow_outcomes?.sampled >= 5001) labels.push("Recent workflow outcome sample capped at 5,001.");
   if (sample?.delivery_queues.some((row) => row.count >= 5001)) labels.push("Delivery counts at 5,001 reached the sample cap.");
@@ -288,10 +295,10 @@ function display() {
   tiles("workflow-outcomes", outcomes ? [["Succeeded", value(outcomes.succeeded)], ["Failed", value(outcomes.failed)],
     ["Canceled", value(outcomes.canceled)], ["Expired", value(outcomes.expired)],
     ["Successful run p95", seconds(outcomes.p95_succeeded_seconds)]] : []);
-  displayTable("publication", ["Provider", "Workload", "Observed", "Published", "Pending", "Unconfirmed", "Oldest pending", "Publish p95"],
+  displayTable("publication", ["Provider", "Workload", "Recently observed", "Recently published", "Pending", "Recently unconfirmed", "Oldest pending", "Recent publish p95"],
     (sample?.publication ?? []).map((row) => [row.provider, row.workload, value(row.observed), value(row.published),
       value(row.pending), value(row.unconfirmed), seconds(row.oldest_pending_seconds), seconds(row.p95_seconds)]),
-    sample ? "No provider results observed in this window." : missing);
+    sample ? "No recent provider results or pending publications." : missing);
   displayTable("delivery-queues", ["Queue", "Count", "Oldest sampled"],
     (sample?.delivery_queues ?? []).map((row) => [text(row.kind), value(row.count), seconds(row.oldest_seconds)]), missing);
   const choices = targets.flatMap((target) => [
@@ -333,6 +340,100 @@ async function api(path, options) {
   return response.json();
 }
 
+function investigationScope() {
+  const cell = el("cell");
+  if (cell.disabled) return null;
+  const scope = el("scope").value;
+  return new URLSearchParams(scope ? { cell: cell.value, scope } : { cell: cell.value });
+}
+
+function clearInvestigation() {
+  investigationReload?.abort();
+  investigationRecord = null;
+  el("investigation-result").hidden = true;
+  el("investigation-status").textContent = "";
+}
+
+async function loadInvestigationAudit() {
+  const scope = investigationScope();
+  el("investigation-submit").disabled = !scope;
+  if (!scope || activeView !== "requests") return;
+  investigationAuditReload?.abort();
+  const controller = new AbortController();
+  investigationAuditReload = controller;
+  const table = "investigation-history";
+  try {
+    const report = await api("/api/investigations?" + scope, { signal: controller.signal });
+    if (controller.signal.aborted) return;
+    displayTable(table, ["Time", "Request", "Outcome"], report.investigations.map(entry => [
+      time(entry.observed_at), entry.request_id, {
+        200: "Found", 404: "Unavailable in scope", 409: "Trace unavailable", 503: "Source unavailable",
+      }[entry.outcome],
+    ]), "No recent investigations in this scope.");
+  } catch (failure) {
+    if (!controller.signal.aborted) displayTable(table, [], [], failure.message);
+  }
+}
+
+function renderInvestigation(record) {
+  investigationRecord = record;
+  const trace = el("investigation-trace");
+  trace.hidden = !record.trace_id || !record.admission_span_id;
+  if (!trace.hidden) {
+    trace.href = "/api/requests/" + encodeURIComponent(record.request_id) + "/otlp?" + investigationScope();
+    trace.download = record.request_id + ".otlp.json";
+  }
+  const status = record.status === "running" && record.timing.claimed_at != null && record.timing.dispatched_at == null
+    ? "Preparing dispatch" : text(record.status);
+  tiles("investigation-summary", [
+    ["Status", status, record.error_code ? text(record.error_code) : undefined],
+    ["Model", record.model, record.provider],
+    ["Admitted offer", record.admitted_offer_id],
+    ["Trace ID", record.trace_id ?? "Unavailable"],
+  ]);
+  displayTable("investigation-timing", ["Stage", "Time"], Object.entries(record.timing)
+    .filter(([, observed]) => observed != null)
+    .map(([stage, observed]) => [text(stage.replace(/_at$/, "")), time(observed)]), "No recorded timing.");
+  displayTable("investigation-routing", ["Route retry", "Next offer", "Time"], record.routing.map(retry => [
+    retry.offer_id ?? "—", retry.next_offer_id ?? "—", retry.at ?? "—",
+  ]), "No route retries recorded.");
+  displayTable("investigation-compute", ["Compute target", "Outcome", "HTTP status"], record.compute_attempts.map(attempt => [
+    attempt.target ?? "—", attempt.outcome ? text(attempt.outcome) : "Observation pending", attempt.http_status ?? "—",
+  ]), "No compute attempts recorded.");
+  el("investigation-result").hidden = false;
+}
+
+async function investigate(event) {
+  event.preventDefault();
+  const scope = investigationScope();
+  if (!scope) return;
+  clearInvestigation();
+  const id = el("investigation-id").value;
+  const message = el("investigation-status");
+  const controller = new AbortController();
+  investigationReload = controller;
+  message.textContent = "Looking up request…";
+  try {
+    const response = await fetch("/api/requests/" + encodeURIComponent(id) + "?" + scope, {
+      signal: controller.signal, cache: "no-store",
+    });
+    if (response.status === 404) {
+      if (!controller.signal.aborted) message.textContent = "No request found in the selected scope.";
+    } else if (response.ok) {
+      const record = await response.json();
+      if (controller.signal.aborted) return;
+      renderInvestigation(record);
+      message.textContent = "Showing " + record.request_id + ".";
+    } else if (!controller.signal.aborted) {
+      message.textContent = "Request investigation is unavailable.";
+    }
+  } catch {
+    if (!controller.signal.aborted) message.textContent = "Request investigation is unavailable.";
+  } finally {
+    if (!controller.signal.aborted) loadInvestigationAudit();
+  }
+}
+
 function collectorStatus(state, label, observedAt) {
   const badge = el("freshness");
   badge.dataset.state = state;
@@ -370,6 +471,7 @@ async function refresh() {
       el("cell").disabled = false;
       setOptions(el("cell"), ids.map(name => [name, name]), ids[0]);
       display();
+      if (!investigationAuditReload) loadInvestigationAudit();
     } else {
       displayMaintenance();
     }
@@ -549,10 +651,27 @@ try { theme = localStorage.getItem("theme:operations"); } catch { /* use the sys
 applyTheme(theme === "dark" || theme === "light" ? theme : matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 
 el("cell").addEventListener("change", () => {
+  clearInvestigation();
   el("scope").value = "";
   display();
+  loadInvestigationAudit();
 });
-el("scope").addEventListener("change", display);
+el("scope").addEventListener("change", () => {
+  clearInvestigation();
+  display();
+  loadInvestigationAudit();
+});
+el("investigation-form").addEventListener("submit", investigate);
+el("investigation-export").addEventListener("click", () => {
+  if (!investigationRecord) return;
+  const body = new Blob([JSON.stringify(investigationRecord, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(body);
+  const link = node("a");
+  link.href = url;
+  link.download = investigationRecord.request_id + ".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+});
 el("series").addEventListener("change", loadHistory);
 el("target-search").addEventListener("input", displayTargets);
 el("target-status").addEventListener("change", displayTargets);

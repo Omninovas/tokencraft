@@ -1,6 +1,22 @@
 use super::super::artifacts::FetchedAudio;
 
 pub(super) fn parse(bytes: Vec<u8>, expected_seconds: u16) -> Option<FetchedAudio> {
+    let (channels, sample_rate_hz, frames) = samples(&bytes)?;
+    if frames != usize::from(expected_seconds).checked_mul(sample_rate_hz as usize)? {
+        return None;
+    }
+    Some(FetchedAudio { channels, sample_rate_hz,
+        duration_ms: u32::from(expected_seconds) * 1000, bytes })
+}
+
+pub(super) fn parse_speech(bytes: Vec<u8>) -> Option<FetchedAudio> {
+    let (channels, sample_rate_hz, frames) = samples(&bytes)?;
+    let duration_ms = u32::try_from((frames * 1000).div_ceil(sample_rate_hz as usize)).ok()?;
+    if !(1..=120_000).contains(&duration_ms) { return None; }
+    Some(FetchedAudio { channels, sample_rate_hz, duration_ms, bytes })
+}
+
+fn samples(bytes: &[u8]) -> Option<(u16, u32, usize)> {
     if bytes.get(..4)? != b"RIFF"
         || bytes.get(8..12)? != b"WAVE"
         || u32::from_le_bytes(bytes.get(4..8)?.try_into().ok()?) as usize != bytes.len() - 8
@@ -23,16 +39,12 @@ pub(super) fn parse(bytes: Vec<u8>, expected_seconds: u16) -> Option<FetchedAudi
         }
     }
     let (channels, sample_rate_hz) = format?;
-    let frames = usize::from(expected_seconds).checked_mul(sample_rate_hz as usize)?;
-    if data_length? != frames.checked_mul(usize::from(channels) * 2)? {
+    let data_length = data_length?;
+    let alignment = usize::from(channels) * 2;
+    if data_length % alignment != 0 {
         return None;
     }
-    Some(FetchedAudio {
-        channels,
-        sample_rate_hz,
-        duration_ms: u32::from(expected_seconds) * 1000,
-        bytes,
-    })
+    Some((channels, sample_rate_hz, data_length / alignment))
 }
 
 fn pcm(body: &[u8]) -> Option<(u16, u32)> {

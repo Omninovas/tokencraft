@@ -1,5 +1,5 @@
 import { gatewayRequest, withProject, type ProjectScope } from "@/lib/gateway";
-import type { AppKey, Capabilities, Graph, InvocationInput, IssuedKey, Permission, ProposedStep, Receipt, Release, Run, RunSummary, ToolBinding, UploadReference, Workflow, WorkflowRequestParent, WorkflowSummary } from "./types";
+import type { AppKey, Capabilities, DraftInvocationInput, Graph, InvocationInput, IssuedKey, Permission, ProposedStep, Receipt, Release, Run, RunSummary, ToolBinding, UploadReference, Workflow, WorkflowRequestParent, WorkflowSummary } from "./types";
 
 const scopeSuffix = (scope: ProjectScope) => `?account_id=${encodeURIComponent(scope.account_id)}`;
 const projectRoot = (scope: ProjectScope) => `/v1/projects/${encodeURIComponent(scope.project_id)}`;
@@ -49,9 +49,11 @@ export const workflowApi = {
       `${workflowEndpoint(scope, workflow)}/uploads${scopeSuffix(scope)}`,
       { method: "POST", headers: { "Content-Type": type, "X-TokenCraft-Content-Sha256": sha256 }, body: file },
     ),
-  test: (scope: ProjectScope, workflow: Workflow, inputs: Record<string, InvocationInput>, idempotencyKey: string, reuseRunId?: string) =>
+  test: (scope: ProjectScope, workflow: Workflow, inputs: Record<string, DraftInvocationInput>,
+    idempotencyKey: string, options?: { reuseRunId?: string; clientRef?: string }) =>
     gatewayRequest<Receipt>(`${consoleRoot(scope, workflow.id)}/test-runs${scopeSuffix(scope)}`,
-      write({ revision: workflow.revision, inputs, reuse_run_id: reuseRunId }, "POST", { "Idempotency-Key": idempotencyKey })),
+      write({ revision: workflow.revision, inputs, reuse_run_id: options?.reuseRunId, client_ref: options?.clientRef },
+        "POST", { "Idempotency-Key": idempotencyKey })),
   requestParent: (scope: ProjectScope, request: string, signal?: AbortSignal) =>
     gatewayRequest<WorkflowRequestParent | null>(
       `${projectRoot(scope)}/workflow-activity/parents/${encodeURIComponent(request)}${scopeSuffix(scope)}`, { signal }),

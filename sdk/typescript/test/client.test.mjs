@@ -124,26 +124,76 @@ test("uses scoped quotes, preserves the base path, and sends no secret for publi
 
 test("discovers models with project authentication only on the scoped endpoint", async () => {
   const seen = [];
-  const model = { id: "studio_video", text: false, image: false, aspect_ratios: [],
-    video: [{ durations_seconds: [5], aspect_ratios: ["16:9"], resolution: "720p" }] };
-  const fetch = async (url, init) => {
+  const animation = { durations_seconds: [5], aspect_ratios: ["16:9"], resolution: "720p" };
+  const legacy = { id: "fixture_operation_workloads", text: false, image: true, aspect_ratios: ["4:3"],
+    image_edit_aspect_ratios: ["1:1"], video: [
+      animation, { durations_seconds: [10], aspect_ratios: ["9:16"], resolution: "1080p" },
+    ],
+  };
+  const model = {
+    ...legacy,
+    operation_workloads: {
+      image_edit: [{ kind: "image", aspect_ratios: ["1:1"] }],
+      image_to_video: [{ kind: "video", ...animation }],
+    },
+    operation_profiles: {
+      image_to_video: [{
+        capability: {
+          kind: "image_to_video",
+          inputs: { first_frame: { media_types: ["image/png"], min_count: 1, max_count: 1, max_bytes: 4096 } },
+          output: { formats: ["mp4"] },
+        },
+        workload: { kind: "video", ...animation },
+      }],
+    },
+  };
+  const fetchModel = (entry) => async (url, init) => {
     seen.push([url.pathname, init.headers.get("Authorization"), init.cache, init.credentials]);
     const providers = url.pathname.endsWith("/scoped") ? ["private-connector"] : undefined;
-    return Response.json({ revision: "fixture", models: [model], providers });
+    return Response.json({ revision: "fixture", models: [entry], providers });
   };
-  const client = new TokenCraft({ ...options, fetch });
+  const client = new TokenCraft({ ...options, fetch: fetchModel(model) });
   const scoped = await client.models();
   assert.deepEqual(scoped.models, [model]);
   assert.deepEqual(scoped.providers, ["private-connector"]);
-  assert.equal((await client.models({ scope: "public" })).providers, undefined);
-  const anonymous = new TokenCraft({ baseUrl: options.baseUrl, fetch });
-  await anonymous.models();
+  const published = await client.models({ scope: "public" });
+  assert.equal(published.providers, undefined);
+  assert.deepEqual(published.models[0].operation_workloads.image_to_video, [{ kind: "video", ...animation }]);
+  assert.deepEqual(published.models[0].video, legacy.video);
+  const anonymous = new TokenCraft({ baseUrl: options.baseUrl, fetch: fetchModel(legacy) });
+  assert.equal((await anonymous.models()).models[0].operation_workloads, undefined);
   await assert.rejects(anonymous.models({ scope: "project" }), { code: "missing_key" });
   assert.deepEqual(seen, [
     ["/edge/v1/catalog/models/scoped", "Bearer fixture_key", "no-store", "omit"],
     ["/edge/v1/catalog/models", null, undefined, "omit"],
     ["/edge/v1/catalog/models", null, undefined, "omit"],
   ]);
+});
+
+test("native chat keeps an ordered scoped upload and prior artifact in the quote and messages", async () => {
+  const upload = { kind: "document", source: { type: "upload", id: "asset_01m881w0c8np13xfvetqsbk8m0" } };
+  const prior = { kind: "reference_audio", source: { type: "artifact", request_id: requestId, slot: 0 } };
+  const input = {
+    model: "studio-chat", workload: { kind: "text", max_input_tokens: 16000, max_output_tokens: 200 },
+    operation: { kind: "chat", assets: [upload, prior], features: ["text_output"] },
+  };
+  const messages = [{ role: "user", content: [
+    { type: "asset", asset: upload }, { type: "text", text: "Compare these inputs." },
+    { type: "asset", asset: prior },
+  ] }];
+  const client = new TokenCraft({ ...options, fetch: async (url, init) => {
+    assert.equal(url.pathname, "/edge/v1/requests");
+    assert.equal(init.headers.get("Idempotency-Key"), "studio-scoped-chat");
+    const body = JSON.parse(init.body);
+    assert.deepEqual(body.input, input);
+    assert.deepEqual(body.messages, messages);
+    assert.equal(body.client_ref, "studio-a");
+    return Response.json(admissionReceipt(), {status: 202});
+  } });
+  const receipt = await client.submit({ id: "quo_fixture", input }, {
+    idempotencyKey: "studio-scoped-chat", clientRef: "studio-a", messages,
+  });
+  assert.equal(receipt.id, requestId);
 });
 
 test("reuses the supplied intent on explicit replay and preserves scoped filter values", async () => {
@@ -1124,13 +1174,20 @@ test("published workflows replay the same intent and poll through reconciliation
     return responses.shift();
   } });
   const endpoint = client.workflow(project, workflow);
-  const receipt = await endpoint.invoke({ brief: "Test shot" }, {
+  const image = { type: "workflow_output", run_id: prior, output: "master_image" };
+  for (const source of [{ ...image, output: "../secret" }, { ...image, run_id: requestId }]) {
+    await assert.rejects(endpoint.invoke({ image: source }, { idempotencyKey: "workflow-invalid-asset" }), TypeError);
+  }
+  assert.equal(received.length, 0);
+  const receipt = await endpoint.invoke({ brief: "Test shot", image, premium: false }, {
     idempotencyKey: "workflow-key-a", clientRef: "studio.23", reuseRunId: prior,
   });
   assert.deepEqual(received[0], received[1]);
   assert.equal(received[0][0], `/edge${path}`);
   assert.equal(received[0][2], "workflow-key-a");
-  assert.deepEqual(JSON.parse(received[0][4]), { inputs: { brief: "Test shot" }, client_ref: "studio.23", reuse_run_id: prior });
+  assert.deepEqual(JSON.parse(received[0][4]), {
+    inputs: { brief: "Test shot", image, premium: false }, client_ref: "studio.23", reuse_run_id: prior,
+  });
   assert.deepEqual(await endpoint.wait(receipt.id, { pollIntervalMs: 1, timeoutMs: 500 }), status("expired"));
   assert.deepEqual(received.slice(2, 5).map((entry) => entry[3]), [null, '"first"', '"first"']);
   await endpoint.cancel(run);

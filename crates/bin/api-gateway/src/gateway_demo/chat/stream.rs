@@ -11,10 +11,12 @@ use tokio::sync::{mpsc, OwnedSemaphorePermit};
 use tokio_stream::wrappers::ReceiverStream;
 
 use super::{
-    request_headers, requests, responses, result_expired, result_removed, supported_finish_reason,
-    AcceptedRequest, ChatError, ReadAccess, RequestStatus, Wire, X_SHOULD_RETRY,
+    anthropic, request_headers, requests, responses, result_expired, result_removed,
+    supported_finish_reason, AcceptedRequest, ChatError, ReadAccess, RequestStatus, Wire,
+    X_SHOULD_RETRY,
 };
 use crate::error::ApiError;
+use crate::gateway_demo::chat_input::ChatDelta;
 use crate::gateway_demo::providers::{stream_chunk_purpose, ProviderRuntime};
 use crate::state::AppState;
 
@@ -64,9 +66,12 @@ struct Reader {
 impl Reader {
     async fn run(self, send: Sender, permit: OwnedSemaphorePermit) {
         let mut responses_stream = responses::Stream::default();
+        let mut anthropic_stream = anthropic::Stream::default();
         let mut delivery = Delivery::new(&send, DELIVERY_WAIT);
         let outcome = tokio::select! {
-            result = tokio::time::timeout(WAIT, self.pump(&mut delivery, &mut responses_stream)) => Some(result),
+            result = tokio::time::timeout(
+                WAIT, self.pump(&mut delivery, &mut responses_stream, &mut anthropic_stream)
+            ) => Some(result),
             _ = send.closed() => None,
         };
         let (error, mut detached) = match outcome {
@@ -96,6 +101,7 @@ impl Reader {
                 Wire::Chat { .. } => Event::default().data(error.stream_data()),
                 // A batch can reserve sequence numbers for frames that never reached the queue.
                 Wire::Responses(_) => responses::Stream::error(error, delivery.queued),
+                Wire::Anthropic => error.traced(&self.accepted).anthropic_event(),
             };
             detached |= send
                 .send_timeout(Ok(event), Duration::from_secs(1))
@@ -128,6 +134,7 @@ impl Reader {
         &self,
         delivery: &mut Delivery<'_>,
         responses_stream: &mut responses::Stream,
+        anthropic_stream: &mut anthropic::Stream,
     ) -> Result<(), ChatError> {
         let id = &self.accepted.id;
         let scope = self.read.scope();
@@ -149,8 +156,8 @@ impl Reader {
                 self.read.confirm_content(&self.state, id).await?;
             }
             let created = page.created_at.timestamp();
-            let lifecycle = match self.wire {
-                Wire::Chat { .. } => None,
+            let lifecycle = match &self.wire {
+                Wire::Chat { .. } | Wire::Anthropic => None,
                 Wire::Responses(settings) => Some(responses::TextLifecycle {
                     request: id.as_str(),
                     model: &self.model,
@@ -158,32 +165,33 @@ impl Reader {
                     settings,
                 }),
             };
-            if let Some(lifecycle) = lifecycle.as_ref().filter(|_| !response_started) {
-                if !self
-                    .emit_all(delivery, responses_stream.created(lifecycle))
-                    .await?
-                {
+            if !response_started {
+                let sent = if let Some(lifecycle) = lifecycle.as_ref() {
+                    self.emit_all(delivery, responses_stream.created(lifecycle))
+                        .await?
+                } else if matches!(self.wire, Wire::Anthropic) {
+                    self.emit(delivery, anthropic_stream.start(id.as_str(), &self.model))
+                        .await?
+                } else {
+                    true
+                };
+                if !sent {
                     return Ok(());
                 }
                 response_started = true;
             }
-            if !item_started && (!page.chunks.is_empty() || page.status == RequestStatus::Succeeded)
+            if matches!(self.wire, Wire::Chat { .. })
+                && !item_started
+                && (!page.chunks.is_empty() || page.status == RequestStatus::Succeeded)
             {
-                let sent = match &lifecycle {
-                    Some(lifecycle) => {
-                        self.emit_all(delivery, responses_stream.start_item(lifecycle))
-                            .await?
-                    }
-                    None => {
-                        self.emit_chat(
-                            delivery,
-                            created,
-                            json!([choice(json!({"role":"assistant"}), Value::Null)]),
-                            None,
-                        )
-                        .await?
-                    }
-                };
+                let sent = self
+                    .emit_chat(
+                        delivery,
+                        created,
+                        json!([choice(json!({"role":"assistant"}), Value::Null)]),
+                        None,
+                    )
+                    .await?;
                 if !sent {
                     return Ok(());
                 }
@@ -191,7 +199,7 @@ impl Reader {
             }
             let more = page.chunks.len() == chat_streams::PAGE_SIZE;
             for chunk in page.chunks {
-                let text = self
+                let delta = self
                     .runtime
                     .payloads
                     .open(
@@ -199,23 +207,27 @@ impl Reader {
                         &stream_chunk_purpose(chunk.ordinal),
                         &chunk.payload,
                     )
-                    .and_then(|body| String::from_utf8(body).ok())
+                    .and_then(ChatDelta::decode)
                     .ok_or_else(stream_unavailable)?;
                 if chunk.ordinal != after + 1 {
                     return Err(stream_unavailable());
                 }
                 after = chunk.ordinal;
-                sent_bytes += text.len();
+                sent_bytes += delta.content.as_ref().map_or(0, String::len);
                 let sent = match &lifecycle {
                     Some(lifecycle) => {
-                        self.emit(delivery, responses_stream.delta(lifecycle, text))
+                        self.emit_all(delivery, responses_stream.delta(lifecycle, delta))
+                            .await?
+                    }
+                    None if matches!(self.wire, Wire::Anthropic) => {
+                        self.emit_all(delivery, anthropic_stream.delta(delta))
                             .await?
                     }
                     None => {
                         self.emit_chat(
                             delivery,
                             created,
-                            json!([choice(json!({"content":text}), Value::Null)]),
+                            json!([choice(json!(delta), Value::Null)]),
                             None,
                         )
                         .await?
@@ -252,13 +264,22 @@ impl Reader {
                     if let Some(lifecycle) = &lifecycle {
                         let reason = supported_finish_reason(result.finish_reason.as_deref())?;
                         let completed_at = page.succeeded_at.map_or(created, |at| at.timestamp());
-                        let response = lifecycle.terminal(
-                            result.text,
+                        let response =
+                            lifecycle.terminal(result, reason, completed_at, page.token_counts);
+                        self.emit_all(delivery, responses_stream.finish(lifecycle, response))
+                            .await?;
+                        return Ok(());
+                    }
+                    if matches!(self.wire, Wire::Anthropic) {
+                        let reason = supported_finish_reason(result.finish_reason.as_deref())?;
+                        let envelope = anthropic::Envelope::terminal(
+                            id.as_str(),
+                            &self.model,
+                            result,
                             reason,
-                            completed_at,
                             page.token_counts,
-                        );
-                        self.emit_all(delivery, responses_stream.finish(response))
+                        )?;
+                        self.emit_all(delivery, anthropic_stream.finish(envelope))
                             .await?;
                         return Ok(());
                     }
@@ -350,10 +371,10 @@ impl Reader {
             .await
     }
 
-    async fn emit_all<const N: usize>(
+    async fn emit_all(
         &self,
         delivery: &mut Delivery<'_>,
-        events: [Event; N],
+        events: impl IntoIterator<Item = Event>,
     ) -> Result<bool, ChatError> {
         for event in events {
             if !self.emit(delivery, event).await? {

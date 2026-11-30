@@ -48,8 +48,8 @@ def loopback_port():
         return listener.getsockname()[1]
 
 
-def command(*args, cwd, env):
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+def command(*args, cwd, env, stdin=None):
+    result = subprocess.run(args, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, timeout=30)
     if result.returncode:
         raise RuntimeError(f"{Path(args[0]).name} failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -607,6 +607,82 @@ def verify_generation_rollout(gateway, directory, settings, step_cap):
     print("PASS rollout checks queued generation models, fixed shapes, step caps, project policy, sharing and rates")
 
 
+def verify_workflow_conditions(port, peer, session, account, project, query_db):
+    query = f"?account_id={account}"
+    project_path = f"/v1/projects/{project}"
+    scope = query + f"&project_id={project}"
+    capabilities, _ = call(port, "/v1/workflows/capabilities" + scope, 200, headers=session)
+    assert capabilities["logic_steps"] is True
+    cap = 5_000_000
+
+    def branch(name, outcome):
+        return {
+            "id": name, "title": name.title(), "kind": "image", "model": "runtime_image",
+            "max_usd_nanos": cap, "when": {"condition": "route", "outcome": outcome},
+            "settings": {
+                "prompt": {"source": "fixed", "value": f"Synthetic {name} image"},
+                "aspect_ratio": {"source": "fixed", "value": "4:3"},
+            },
+        }
+
+    graph = {
+        "schema": 1, "title": "Branching image fixture", "max_usd_nanos": cap * 2,
+        "inputs": {"premium": {"title": "Premium", "kind": "boolean", "default": False}},
+        "nodes": [
+            {"id": "selected", "title": "Select image", "kind": "select", "model": "",
+             "max_usd_nanos": 0, "select_type": "image", "settings": {
+                 "condition": {"source": "step", "step": "route"},
+                 "on_true": {"source": "step", "step": "premium"},
+                 "on_false": {"source": "step", "step": "standard"},
+             }},
+            branch("premium", True), branch("standard", False),
+            {"id": "route", "title": "Choose image", "kind": "condition", "model": "",
+             "max_usd_nanos": 0, "condition": "is_true",
+             "settings": {"left": {"source": "request", "field": "premium"}}},
+        ],
+        "outputs": {"image": "selected", "premium": "route"},
+    }
+    draft, _ = call(port, project_path + "/workflows" + query, 201, method="POST", body=graph, headers=session)
+    manage = project_path + f"/workflows/{draft['id']}"
+    endpoint = project_path + f"/workflow-endpoints/{draft['id']}"
+    draft_headers = {**session, "Idempotency-Key": token_hex(16)}
+    call(port, manage + "/test-runs" + query, 400, method="POST", headers=draft_headers,
+         body={"revision": draft["revision"], "inputs": {"premium": "false"}})
+    trial, _ = call(port, manage + "/test-runs" + query, 202, method="POST", headers=draft_headers,
+                    body={"revision": draft["revision"], "inputs": {}})
+    trial_state, _ = wait_for_run(peer, trial, session)
+    assert trial_state["outputs"]["premium"] == {"type": "boolean", "value": False}
+    trace, _ = call(peer, trial["status_url"] + "&include_execution=true", 200, headers=session)
+    nodes = {node["id"]: node for node in trace["execution"]["nodes"]}
+    assert nodes["route"]["condition_result"] is False and nodes["selected"]["status"] == "succeeded"
+    assert nodes["premium"]["status"] == "skipped" and nodes["premium"]["request"] is None
+    call(port, manage + "/versions" + query, 200, method="POST", headers=session,
+         body={"revision": draft["revision"], "active_version": None})
+    app, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=session, body={
+        "name": "Branching image app", "days": 1, "scopes": ["runs:submit", "runs:read", "outputs:read"],
+    })
+    auth = {"Authorization": "Bearer " + app["secret"]}
+    spec, _ = call(port, endpoint + "/openapi.json", 200, headers=auth)
+    contract = spec["paths"][endpoint + "/runs"]["post"]["requestBody"]["content"]["application/json"]
+    assert contract["schema"]["properties"]["inputs"]["properties"]["premium"] == {"type": "boolean", "default": False}
+    assert spec["x-workflow-output-types"] == {"image": "image", "premium": "boolean"}
+    assert spec["paths"][endpoint + "/runs/{run_id}/outputs/{name}"]["parameters"][1]["schema"]["enum"] == ["image"]
+
+    for outcome, active, inactive in [(True, "premium", "standard"), (False, "standard", "premium")]:
+        invoke = {**auth, "Idempotency-Key": token_hex(16)}
+        body = {"inputs": {"premium": outcome}}
+        receipt, _ = call(port, endpoint + "/runs", 202, method="POST", body=body, headers=invoke)
+        replay, _ = call(peer, endpoint + "/runs", 200, method="POST", body=body, headers=invoke)
+        assert replay == {**receipt, "replayed": True}
+        state, _ = wait_for_run(peer, receipt, auth)
+        assert [step["node"] for step in state["steps"]] == [active]
+        assert state["skipped_steps"] == [inactive]
+        assert state["outputs"]["premium"] == {"type": "boolean", "value": outcome}
+        assert query_db("SELECT count(*) FROM gateway_requests WHERE actor_id = :'run'", run=receipt["id"]) == "1"
+        assert state["outputs"]["image"] == {"type": "fixture", "kind": "image"}
+    print("PASS boolean forks admit only the chosen request and return its image fixture through Select")
+
+
 def verify_project_catalog(port, session, account, project):
     private = "a_private_image"
     caps_path = "/v1/workflows/capabilities"
@@ -621,6 +697,16 @@ def verify_project_catalog(port, session, account, project):
     caps, _ = call(port, caps_path + owner_scope, 200, headers=session)
     assert private in {model["id"] for model in caps["models"]}
     call(port, caps_path + account_query, 400, headers=session)
+
+    call(port, "/v1/models" + owner_scope, 401)
+    for target_scope, has_private in [(owner_scope, True), (sibling_scope, False)]:
+        compatible, _ = call(port, "/v1/models" + target_scope, 200, headers=session)
+        native, _ = call(port, "/v1/catalog/models/scoped" + target_scope, 200, headers=session)
+        assert compatible["object"] == "list"
+        visible = {model["id"] for model in compatible["data"]}
+        assert visible == {model["id"] for model in native["models"]}
+        assert (private in visible) == has_private
+        assert all(model["object"] == "model" for model in compatible["data"])
 
     intent = {"intent": "Create a hero image", "primitives": [{"kind": "image", "title": "Generate image"}]}
     graph, _ = call(port, "/v1/workflows/plan" + owner_scope, 200, method="POST", headers=session, body=intent)
@@ -2333,6 +2419,8 @@ class ComputeFixture(BaseHTTPRequestHandler):
                                           self.headers.get("tracestate"), self.headers.get("baggage")))
         if self.server.throttled:
             return self.json_reply(429, {"error": {"message": "fixture capacity busy"}})
+        if self.server.rejects:
+            return self.json_reply(400, {"error": {"message": "private fixture supplier error"}})
         self.json_reply(200, {
             "id": "completion-" + self.server.label,
             "model": self.server.model,
@@ -2353,18 +2441,24 @@ def compute_profile(directory):
             ("self_hosted", "fixture-chat", "local-chat", ("primary", "standby")),
             ("openrouter", "fixture-partner", "partner-chat", ("partner",)),
         ):
-            catalog["offers"].append({
+            offer = {
                 "id": group, "provider": supplier, "model": group, "adapter": "openai_compatible_chat",
                 "local_binding": group, "upstream_model": upstream,
                 "pricing": {"kind": "text", "usd_nanos_per_1000_input_tokens": 0,
                             "usd_nanos_per_1000_output_tokens": 0},
-            })
+            }
+            if supplier == "openrouter":
+                offer["capabilities"] = [{
+                    "kind": "chat", "features": ["text_output", "tool_calls"], "output": {"formats": ["json"]},
+                }]
+            catalog["offers"].append(offer)
             targets = []
             for index, label in enumerate(replicas):
                 server = stack.enter_context(HTTPServer((HOST, 0), ComputeFixture))
                 server.label = label
                 server.model = upstream
                 server.throttled = label == "primary"
+                server.rejects = False
                 server.requests = 0
                 server.trace_headers = []
                 thread = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
@@ -2384,6 +2478,175 @@ def compute_profile(directory):
         catalog_path.write_text(json.dumps(catalog))
         bindings_path.write_text(json.dumps({"version": 1, "cell": "fixture", "bindings": bindings}))
         yield {"catalog": str(catalog_path), "bindings": str(bindings_path), "probes": probes}, servers
+
+
+def verify_pending_publication_sample(directory, psql, pg_env, account, project):
+    script = directory / "monitor-old-publication.sql"
+    script.write_text("""
+        BEGIN;
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest, model, offer_id, provider,
+            quote, adapter, estimated_usd_nanos, created_at, dispatched_at
+        ) VALUES (
+            'req_77777777777777777777777777', :'account', :'project', 'ops-fixture', repeat('7', 64), repeat('8', 64),
+            'publication_fixture', 'publication_fixture', 'publication_fixture',
+            '{"input":{"workload":{"kind":"image"}}}', 'connector_queue', 0,
+            now() - interval '30 minutes', now() - interval '16 minutes'
+        );
+        INSERT INTO gateway_provider_runs (
+            request_id, binding_digest, upstream_model, upstream_handle, accepted_at, result_observed_at,
+            queue_state, poll_after, poll_deadline
+        ) VALUES (
+            'req_77777777777777777777777777', repeat('9', 64), 'fixture-model', 'fixture-handle',
+            now() - interval '12 minutes', now() - interval '5 minutes', 'completed',
+            now() + interval '1 minute', now() + interval '3 minutes'
+        );
+        SET LOCAL ROLE tokencraft_monitor_smoke;
+        SELECT jsonb_build_object(
+            'scoped', tokencraft_monitor.sample(
+                '["publication_fixture"]', '[]', '{"local":[],"connector":[]}', 0, :'account', :'project'),
+            'sibling', tokencraft_monitor.sample(
+                '["publication_fixture"]', '[]', '{"local":[],"connector":[]}', 0, :'account', 'gprj_publication_sibling')
+        );
+        ROLLBACK;
+    """, encoding="utf-8")
+    evidence = json.loads(command(*psql, "-q", "-v", "ON_ERROR_STOP=1", "-v", f"account={account}",
+                                  "-v", f"project={project}", "-f", script, cwd=directory, env=pg_env))
+    scoped = evidence["scoped"]
+    assert "publication_fixture" not in scoped["provider"]
+    assert scoped["publication_pending_capped"] is False
+    assert scoped["publication"] == [{
+        "provider": "publication_fixture", "workload": "image", "observed": 0, "published": 0,
+        "unconfirmed": 0, "p95_seconds": None, "pending": 1, "oldest_pending_seconds": 300,
+    }]
+    assert evidence["sibling"]["publication"] == []
+    print("PASS Operations sampled a pending publication after its admission aged out of the traffic cohort")
+
+
+def verify_fallback_rejection_sample(directory, psql, pg_env, account, project):
+    script = directory / "monitor-fallback-rejection.sql"
+    script.write_text("""
+        BEGIN;
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest, model, offer_id, provider,
+            quote, adapter, estimated_usd_nanos, created_at, dispatched_at, succeeded_at
+        ) VALUES (
+            'req_88888888888888888888888888', :'account', :'project', 'ops-fixture', repeat('8', 64), repeat('9', 64),
+            'route_fixture', 'previous_offer', 'alternate_fixture',
+            '{"input":{"workload":{"kind":"image"}}}', 'connector_queue', 0,
+            now() - interval '5 minutes', now() - interval '4 minutes', now() - interval '1 minute'
+        );
+        INSERT INTO gateway_provider_runs (
+            request_id, binding_digest, upstream_model, upstream_handle, accepted_at, result_observed_at,
+            queue_state, route_retries
+        ) VALUES (
+            'req_88888888888888888888888888', repeat('8', 64), 'fixture-model', 'fixture-handle',
+            now() - interval '3 minutes', now() - interval '1 minute', 'completed',
+            '[
+              {"decision":{"offer_id":"previous_offer","next_offer_id":"previous_offer","delay_ms":1000}},
+              {"kind":"offer_fallback","decision":{
+                "offer_id":"previous_offer","next_offer_id":"alternate_offer",
+                "previous_provider":"previous_fixture","next_provider":"alternate_fixture","reason":"connector_rejected"
+              }}
+            ]'
+        );
+        SET LOCAL ROLE tokencraft_monitor_smoke;
+        SELECT jsonb_build_object(
+            'scoped', tokencraft_monitor.sample(
+                '["previous_fixture","alternate_fixture"]', '[]', '{"local":[],"connector":[]}', 0, :'account', :'project'),
+            'unmonitored_alternate', tokencraft_monitor.sample(
+                '["previous_fixture"]', '[]', '{"local":[],"connector":[]}', 0, :'account', :'project'),
+            'sibling', tokencraft_monitor.sample(
+                '["previous_fixture","alternate_fixture"]', '[]', '{"local":[],"connector":[]}', 0,
+                :'account', 'gprj_fallback_sibling')
+        );
+        ROLLBACK;
+    """, encoding="utf-8")
+    evidence = json.loads(command(*psql, "-q", "-v", "ON_ERROR_STOP=1", "-v", f"account={account}",
+                                  "-v", f"project={project}", "-f", script, cwd=directory, env=pg_env))
+    scoped = evidence["scoped"]
+    assert "previous_fixture" not in scoped["provider"]
+    assert scoped["provider"]["alternate_fixture"]["succeeded"] == 1
+    assert scoped["provider"]["alternate_fixture"]["failed"] == 0
+    assert scoped["provider_fallback_rejections"] == {"previous_fixture": 1}
+    assert evidence["unmonitored_alternate"]["provider"] == {}
+    assert evidence["unmonitored_alternate"]["provider_fallback_rejections"] == {"previous_fixture": 1}
+    assert evidence["sibling"]["provider_fallback_rejections"] == {}
+    print("PASS Operations attributed approved fallback rejection to the previous provider without changing final outcomes")
+
+
+def verify_dispatch_evidence_sample(directory, psql, pg_env, account, project):
+    script = directory / "monitor-dispatch-evidence.sql"
+    script.write_text(r"""
+        BEGIN;
+        SELECT EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid = 'public.gateway_requests'::regclass
+              AND attname = 'provider_submit_started_at' AND NOT attisdropped
+        ) AS with_authorization \gset
+        WITH specimens (number, adapter, guarded, connector_offset, billable_offset) AS (
+            VALUES ('1', 'openai_compatible_chat', true, NULL::integer, NULL::integer),
+                   ('2', 'connector_queue', true, 5, NULL),
+                   ('3', 'openai_compatible_chat', true, NULL, 6),
+                   ('4', 'openai_compatible_chat', false, NULL, NULL),
+                   ('5', 'openai_compatible_chat', true, NULL, NULL),
+                   ('6', 'connector_queue', true, -1, -1),
+                   ('7', 'openai_compatible_chat', true, NULL, NULL),
+                   ('8', 'mock', false, NULL, NULL)
+        )
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest, model, offer_id, provider,
+            quote, adapter, mock_latency_ms, estimated_usd_nanos, created_at, dispatched_at, guarded_dispatch_at,
+            connector_submit_started_at, billable_dispatch_at, canceled_at
+        )
+        SELECT 'req_' || repeat(number, 26), :'account', :'project', 'ops-send-fixture', repeat(number, 64),
+               repeat('0', 64), 'dispatch_fixture', 'dispatch_fixture', 'dispatch_fixture',
+               '{"input":{"workload":{"kind":"image"}}}', adapter, CASE WHEN adapter = 'mock' THEN 100 END, 0,
+               now() - interval '60 seconds', now() - interval '40 seconds',
+               CASE WHEN guarded THEN now() - interval '40 seconds' END,
+               now() + (connector_offset - 40) * interval '1 second',
+               now() + (billable_offset - 40) * interval '1 second',
+               CASE WHEN number = '1' THEN now() - interval '20 seconds' END
+        FROM specimens;
+        INSERT INTO gateway_provider_runs (request_id, binding_digest, upstream_model, upstream_handle)
+        VALUES ('req_55555555555555555555555555', repeat('a', 64), 'fixture-model', 'private-dispatch-handle');
+        INSERT INTO gateway_provider_attempts (
+            account_id, request_id, attempt_number, provider_handle, submitted_at, complete_after
+        ) VALUES (
+            :'account', 'req_88888888888888888888888888', 1, 'private-mock-handle',
+            now() - interval '31 seconds', now() + interval '1 minute'
+        );
+        \if :with_authorization
+            UPDATE gateway_requests SET provider_submit_started_at = now() - interval '29 seconds'
+            WHERE id = 'req_77777777777777777777777777';
+        \endif
+        SET LOCAL ROLE tokencraft_monitor_smoke;
+        SELECT jsonb_build_object(
+            'authorized_column', :'with_authorization'::boolean,
+            'requests', (SELECT jsonb_agg(tokencraft_monitor.inspect_request(
+                'req_' || repeat(n::text, 26), :'account', :'project') ORDER BY n) FROM generate_series(1, 8) n),
+            'sibling', tokencraft_monitor.inspect_request(
+                'req_77777777777777777777777777', :'account', 'gprj_dispatch_sibling'),
+            'provider', tokencraft_monitor.sample(
+                '["dispatch_fixture"]', '[]', '{"local":[],"connector":[]}', 0,
+                :'account', :'project')#>'{provider,dispatch_fixture}',
+            'private_projection', NOT has_table_privilege('tokencraft_monitor.request_send_evidence', 'SELECT')
+        );
+        ROLLBACK;
+    """, encoding="utf-8")
+    evidence = json.loads(command(*psql, "-q", "-v", "ON_ERROR_STOP=1", "-v", f"account={account}",
+                                  "-v", f"project={project}", "-f", script, cwd=directory, env=pg_env))
+    assert evidence["sibling"] is None and evidence["private_projection"]
+    assert "private-dispatch-handle" not in json.dumps(evidence) and "private-mock-handle" not in json.dumps(evidence)
+    assert evidence["requests"][0]["status"] == "canceled"
+    expected_offsets = [None, 5, 6, 0, 0, None, 11 if evidence["authorized_column"] else None, 9]
+    for record, expected in zip(evidence["requests"], expected_offsets, strict=True):
+        claimed, dispatched = (record["timing"][key] for key in ("claimed_at", "dispatched_at"))
+        assert claimed is not None
+        actual = None if dispatched is None else round(dispatched - claimed)
+        assert actual == expected, (record["request_id"], actual, expected)
+    assert evidence["provider"]["claimed"] == 8
+    assert evidence["provider"]["dispatched"] == sum(offset is not None for offset in expected_offsets)
+    print("PASS Operations separated claim, authorized send, and compatible legacy dispatch evidence")
 
 
 def verify_operations(directory, env, psql, pg_env, api_port, worker_port, account, project, capacity_token,
@@ -2455,9 +2718,16 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
            AND NOT has_table_privilege('tokencraft_monitor_smoke', 'public.gateway_admission_control', 'SELECT,UPDATE')
            AND NOT has_function_privilege('tokencraft_monitor_smoke', 'tokencraft_monitor.maintenance()', 'EXECUTE')
            AND has_function_privilege('tokencraft_monitor_smoke',
+               'tokencraft_monitor.inspect_request(text,text,text)', 'EXECUTE')
+           AND NOT has_function_privilege('tokencraft_runtime',
+               'tokencraft_monitor.inspect_request(text,text,text)', 'EXECUTE')
+           AND has_function_privilege('tokencraft_monitor_smoke',
                'tokencraft_monitor.sample(jsonb,jsonb,jsonb,integer,text,text)', 'EXECUTE')
     """, cwd=directory, env=pg_env)
     assert rights == "t"
+    verify_pending_publication_sample(directory, psql, pg_env, account, project)
+    verify_fallback_rejection_sample(directory, psql, pg_env, account, project)
+    verify_dispatch_evidence_sample(directory, psql, pg_env, account, project)
     config = directory / "monitor.json"
     config.write_text(json.dumps({
         "version": 1, "interval_seconds": 15,
@@ -2506,6 +2776,96 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
         points, _ = call(port, "/api/history?metric=workflow_p95&id=fixture&scope=workflow-project",
                          200, headers=auth)
         assert any(point["value"] is not None for point in points["points"])
+        servers["partner"].rejects = True
+        try:
+            _, failed_headers = call(api_port, "/v1/chat/completions", 502, method="POST",
+                                     headers={**bearer, **CALLER_CONTEXT}, body={
+                "model": "fixture-partner",
+                "messages": [{"role": "user", "content": "private fixture operator investigation prompt"}],
+                "max_tokens": 8,
+            })
+        finally:
+            servers["partner"].rejects = False
+        failed_id = failed_headers["TokenCraft-Request-Id"]
+        lookup = "/api/requests/" + failed_id + "?cell=fixture&scope="
+        call(port, lookup + "workflow-project", 401)
+        diagnostic, headers = call(port, lookup + "workflow-project", 200, headers=auth)
+        assert_private_response(headers)
+        assert diagnostic["request_id"] == failed_id and diagnostic["status"] == "failed"
+        assert diagnostic["admitted_offer_id"] == "fixture-partner"
+        assert diagnostic["error_code"] == "provider_rejected_request"
+        assert diagnostic["timing"]["completed_at"] >= diagnostic["timing"]["admitted_at"]
+        assert diagnostic["compute_attempts"][0]["http_status"] == "400"
+        encoded = json.dumps(diagnostic)
+        assert not any(private in encoded for private in (
+            "private fixture", "partner-chat", CALLER_TRACE_ID, account, project,
+        ))
+        unseen, _ = call(port, lookup + "other-project", 404, headers=auth)
+        missing, _ = call(port, "/api/requests/req_" + "0" * 26 + "?cell=fixture&scope=other-project", 404, headers=auth)
+        assert unseen == missing == {"error": "request_not_found"}
+        same_cell, _ = call(port, lookup.removesuffix("&scope="), 200, headers=auth)
+        assert same_cell == diagnostic
+        trace_lookup = "/api/requests/" + failed_id + "/otlp?cell=fixture&scope="
+        call(port, trace_lookup + "other-project", 404, headers=auth)
+        telemetry, trace_headers = call(port, trace_lookup + "workflow-project", 200, headers=auth)
+        assert_private_response(trace_headers)
+        (span,) = telemetry["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert span["traceId"] == diagnostic["trace_id"] and span["parentSpanId"] == diagnostic["admission_span_id"]
+        assert span["spanId"] != span["parentSpanId"] and span["status"] == {"code": 2}
+        assert span["events"][-1]["name"] == "tokencraft.completed_at"
+        assert int(span["endTimeUnixNano"]) >= int(span["startTimeUnixNano"])
+        assert "private fixture" not in json.dumps(telemetry) and CALLER_TRACE_ID not in json.dumps(telemetry)
+        investigation_report, _ = call(port, "/api/investigations?cell=fixture&scope=workflow-project",
+                                       200, headers=auth)
+        assert [(entry["request_id"], entry["outcome"]) for entry in investigation_report["investigations"]] == [
+            (failed_id, 200), (failed_id, 200),
+        ]
+        print("PASS private request investigation and OpenTelemetry export normalized a failed upstream and honored scoped redaction",
+              flush=True)
+
+        prompt = "private fixture required-tool investigation prompt"
+        error, forced_headers = call(api_port, "/v1/chat/completions", 502, method="POST", headers={
+            **bearer, **CALLER_CONTEXT, "Idempotency-Key": "operations-required-tool",
+        }, body={
+            "model": "fixture-partner",
+            "messages": [{"role": "user", "content": prompt}],
+            "tools": [{"type": "function", "function": {
+                "name": "fixture_lookup", "parameters": {"type": "object", "properties": {}},
+            }}],
+            "tool_choice": "required", "max_tokens": 8,
+        })
+        code = "provider_required_tool_missing"
+        assert error["error"]["code"] == "provider_failed" and code not in json.dumps(error)
+        forced_id = forced_headers["TokenCraft-Request-Id"]
+        path = "/api/requests/" + forced_id
+        scope = "?cell=fixture&scope=workflow-project"
+        tool_failure, headers = call(port, path + scope, 200, headers=auth)
+        assert_private_response(headers)
+        assert (tool_failure["request_id"], tool_failure["status"], tool_failure["error_code"]) == (forced_id, "failed", code)
+        assert tool_failure["compute_attempts"][0]["http_status"] == "200"
+        trace, headers = call(port, path + "/otlp" + scope, 200, headers=auth)
+        assert_private_response(headers)
+        (tool_span,) = trace["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert {"key": "tokencraft.error_code", "value": {"stringValue": code}} in tool_span["attributes"]
+        assert tool_span["status"] == {"code": 2}
+        assert not any(private in json.dumps([tool_failure, trace]) for private in (
+            prompt, "partner-chat", "completion-partner", CALLER_TRACE_ID, account, project,
+        ))
+
+        # Exercise the diagnostic redaction boundary with an unrecognized stored detail.
+        unknown = "private fixture opaque error"
+        script = directory / "operations-unknown-error.sql"
+        script.write_text("UPDATE gateway_provider_runs SET error_code = :'detail' WHERE request_id = :'request';\n")
+        command(*psql, "-v", f"detail={unknown}", "-v", f"request={forced_id}", "-f", script,
+                cwd=directory, env=pg_env)
+        unknown_failure, _ = call(port, path + scope, 200, headers=auth)
+        unknown_trace, _ = call(port, path + "/otlp" + scope, 200, headers=auth)
+        assert unknown_failure["error_code"] == "unclassified"
+        (unknown_span,) = unknown_trace["resourceSpans"][0]["scopeSpans"][0]["spans"]
+        assert {"key": "tokencraft.error_code", "value": {"stringValue": "unclassified"}} in unknown_span["attributes"]
+        assert unknown not in json.dumps([unknown_failure, unknown_trace])
+        print("PASS private Operations distinguishes missing required tools and redacts unknown failures", flush=True)
+
         stop_worker()
         call(api_port, test_path, 202, method="POST", body=trial,
              headers={**session, "Idempotency-Key": token_hex(16)})
@@ -2572,15 +2932,14 @@ def verify_operations_pause(port, api_port, monitor_auth, request_auth, subscrip
           "and kept the API healthy", flush=True)
 
 
-def rehearse(gateway, admin, directory, *, verification=None):
+def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
     env = {"PATH": os.environ["PATH"], "LANG": "C", "RUST_LOG": "warn"}
     pg = postgres_bin()
-    data, password_file = directory / "pg", directory / "password"
+    data = directory / "pg"
     password, runtime_password = token_hex(24), token_hex(24)
-    password_file.write_text(password + "\n")
     command(pg / "initdb", "-D", data, "--no-locale", "--encoding=UTF8", "--wal-segsize=1",
-            "--auth=scram-sha-256", "--username=tokencraft", "--pwfile", password_file, cwd=directory, env=env)
-    password_file.unlink()
+            "--auth=scram-sha-256", "--username=tokencraft", "--pwfile=/dev/stdin",
+            cwd=directory, env=env, stdin=password + "\n")
     db_port = loopback_port()
     pg_env = dict(env, PGHOST=HOST, PGPORT=str(db_port), PGUSER="tokencraft", PGPASSWORD=password)
 
@@ -2641,7 +3000,8 @@ def rehearse(gateway, admin, directory, *, verification=None):
                 call(api_port, f"{path}?account_id={account}", 404, headers=session)
 
         if verification is not None:
-            verification(gateway, directory, settings, session, account, project)
+            verification(gateway, directory, settings, session, account, project,
+                         **({"owner": owner} if with_owner else {}))
             return
 
         with backpressure_api(gateway, directory, settings) as port:
@@ -2755,6 +3115,7 @@ def rehearse(gateway, admin, directory, *, verification=None):
                 api_port, peer_port, session, account, project, workers.close, start_worker, receiver,
                 check_rollout, submit_trial, query_db, hold_rows)
             verify_project_catalog(api_port, session, account, project)
+            verify_workflow_conditions(api_port, peer_port, session, account, project, query_db)
 
             def check_generation(step_cap):
                 verify_generation_rollout(gateway, directory, settings, step_cap)

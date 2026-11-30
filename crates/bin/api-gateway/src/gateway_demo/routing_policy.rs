@@ -4,6 +4,7 @@ use db_queries::{gateway_requests::RequestScope, gateway_routing_policies};
 use serde::{Deserialize, Serialize};
 
 use super::{
+    capabilities::{OperationKind, OutputOptions},
     catalog::{Catalog, Pricing, Provider},
     data_handling::DataRequirements,
     quote::{QuoteInput, Workload},
@@ -21,6 +22,8 @@ pub(super) const MAX_MONTHLY_BUDGET_NANOS: i64 = 1_000_000_000_000_000;
 pub struct Policy {
     defaults: Bounds,
     limits: Bounds,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    output_defaults: BTreeMap<OperationKind, OutputOptions>,
     offer_overrides: BTreeMap<String, OfferLimit>,
     #[serde(skip_serializing_if = "Option::is_none")]
     allowed_providers: Option<BTreeSet<Provider>>,
@@ -74,6 +77,10 @@ struct OfferLimit {
 impl Policy {
     pub(super) fn validate(&mut self, catalog: &Catalog) -> ApiResult<()> {
         validate_provider_order(self.preferred_providers.as_deref())?;
+        for output in self.output_defaults.values() {
+            output.validate()?;
+        }
+        self.output_defaults.retain(|_, output| !output.is_empty());
         validate_model_floors(self.min_quality, self.min_usage_accounts)?;
         if let Some(data) = &mut self.data_requirements {
             data.normalize().map_err(|message| ApiError::BadRequest(message.into()))?;
@@ -208,6 +215,16 @@ impl Policies {
         for revision in [&self.organization, &self.project] {
             if let Some(requirements) = &revision.policy.data_requirements {
                 effective.intersect(requirements);
+            }
+        }
+        effective
+    }
+
+    pub(super) fn output_options(&self, kind: OperationKind, requested: &OutputOptions) -> OutputOptions {
+        let mut effective = requested.clone();
+        for revision in [&self.project, &self.organization] {
+            if let Some(defaults) = revision.policy.output_defaults.get(&kind) {
+                effective.inherit(defaults);
             }
         }
         effective
@@ -490,5 +507,25 @@ mod advisor_tests {
         assert!(policies.advisor_enabled());
         policies.project.policy = serde_json::from_str(r#"{"advisor_enabled":false}"#).unwrap();
         assert!(!policies.advisor_enabled());
+    }
+
+    #[test]
+    fn output_policy_inherits_each_option_from_the_nearest_scope() {
+        use super::super::capabilities::{Dimensions, OutputFormat, OutputQuality};
+        let mut policies = Policies::default();
+        policies.organization.policy = serde_json::from_str(r#"{
+            "output_defaults":{"image_to_video":{"format":"mp4","style":"anime","quality":"high"}}
+        }"#).unwrap();
+        policies.project.policy = serde_json::from_str(r#"{
+            "output_defaults":{"image_to_video":{"style":"clay","dimensions":{"width":1280,"height":720}}}
+        }"#).unwrap();
+        let output = policies.output_options(OperationKind::ImageToVideo, &OutputOptions {
+            style: Some("comic".into()), ..Default::default()
+        });
+        assert_eq!(output, OutputOptions {
+            format: Some(OutputFormat::Mp4), style: Some("comic".into()), quality: Some(OutputQuality::High),
+            dimensions: Some(Dimensions { width: 1280, height: 720 }),
+        });
+        assert!(policies.output_options(OperationKind::TextToVideo, &OutputOptions::default()).is_empty());
     }
 }

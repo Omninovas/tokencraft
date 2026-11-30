@@ -8,6 +8,9 @@ use super::{CostState, RequestDiagnostic, RequestRow, RequestScope, RequestStatu
 pub struct RequestFilter<'a> {
     pub after: Option<&'a GatewayRequestId>,
     pub app_ref: Option<&'a str>,
+    pub api_key_ref: Option<&'a str>,
+    pub credential_id: Option<&'a str>,
+    pub api_key_unattributed: bool,
     pub client_unattributed: bool,
     pub app_unattributed: bool,
     pub trace_id: Option<&'a str>,
@@ -25,7 +28,11 @@ const PAGE: &str = "WITH page AS MATERIALIZED (SELECT r AS request FROM gateway_
 
 const REQUEST_PROJECTION: &str = r#"
 SELECT r.id, r.project_id, r.client_ref, r.quote, r.created_at,
+       CASE WHEN left(r.actor_id, 4) IN ('svc_', 'key_') THEN r.actor_id END AS api_key_ref,
+       coalesce(r.admitting_key_id, CASE WHEN left(r.actor_id, 4) = 'key_' THEN r.actor_id END) AS credential_id,
        r.app_ref, r.provider, lifecycle.status,
+       CASE WHEN p.route_retries @> '[{"kind":"offer_fallback"}]'::jsonb
+            THEN r.estimated_usd_nanos END AS fallback_estimate,
        cost.cost_state, r.webhook_subscription_id,
        coalesce(p.upstream_handle, a.provider_handle) AS provider_handle,
        CASE
@@ -282,6 +289,19 @@ fn push_cursor<'a>(
 }
 
 fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilter<'a>) {
+    if let Some(key) = filter.api_key_ref {
+        query.push(" AND r.actor_id = ").push_bind(key);
+    }
+    if let Some(id) = filter.credential_id {
+        if id.starts_with("key_") {
+            query.push(" AND r.actor_id = ").push_bind(id);
+        } else {
+            query.push(" AND r.admitting_key_id = ").push_bind(id);
+        }
+    }
+    if filter.api_key_unattributed {
+        query.push(" AND left(r.actor_id, 4) NOT IN ('svc_', 'key_')");
+    }
     if let Some(app) = filter.app_ref {
         query.push(" AND r.app_ref = ").push_bind(app);
     }

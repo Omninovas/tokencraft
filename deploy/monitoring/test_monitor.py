@@ -1,9 +1,11 @@
 """Offline coverage of operator configuration, telemetry, alerts, and policy wiring."""
 
 import base64
+from contextlib import closing
 import json
 import os
 from pathlib import Path
+import sqlite3
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -230,6 +232,37 @@ class Recording(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.record(600, False)
 
+    def test_investigation_upgrade_preserves_legacy_audit_and_scope(self):
+        request = "req_" + "1" * 26
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "legacy.sqlite")
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executescript("""
+                    CREATE TABLE request_investigations (
+                        sequence INTEGER PRIMARY KEY,
+                        observed_at INTEGER NOT NULL,
+                        cell TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        request_id TEXT NOT NULL,
+                        outcome INTEGER NOT NULL CHECK (outcome IN (200, 404, 503))
+                    );
+                    CREATE INDEX request_investigations_scope
+                        ON request_investigations (cell, scope, sequence DESC);
+                    CREATE INDEX request_investigations_expiry ON request_investigations (observed_at);
+                """)
+                db.execute("INSERT INTO request_investigations VALUES (9, 100, 'lab', 'team', ?, 200)", (request,))
+                db.execute("INSERT INTO request_investigations VALUES (12, 101, 'lab', 'other', ?, 404)", (request,))
+
+            upgraded = History(path, 300)
+            upgraded.record_request_investigation(102, "lab", "team", request, 409)
+            reopened = History(path, 300)
+            self.assertEqual([row["outcome"] for row in reopened.request_investigations(103, "lab", "team")], [409, 200])
+            self.assertEqual([row["outcome"] for row in reopened.request_investigations(103, "lab", "other")], [404])
+            with closing(reopened.connect()) as db:
+                self.assertEqual([row["sequence"] for row in db.execute(
+                    "SELECT sequence FROM request_investigations ORDER BY sequence"
+                )], [9, 12, 13])
+
 
 class IntegrationLogic(unittest.TestCase):
     def test_collection_uses_recent_worker_bindings_and_only_exports_aggregates(self):
@@ -266,6 +299,35 @@ class IntegrationLogic(unittest.TestCase):
             self.assertEqual(current["cells"]["lab"]["queue_coverage"], "unknown")
             self.assertIsNone(current["cells"]["lab"]["sample"]["eligible"])
 
+    def test_dispatch_incident_requires_fresh_queue_coverage_to_recover(self):
+        alert = 'tokencraft_monitor_incident_open{rule="dispatch",subject="lab"} 1'
+        with tempfile.TemporaryDirectory() as root:
+            history = History(Path(root, "state.sqlite"), 300)
+
+            def record(at, coverage, count, age, decision, open_incident):
+                data = sample()
+                data.update(eligible=count, oldest_eligible_seconds=age)
+                data["provider_work"]["submit"].update(eligible=count, oldest_seconds=age)
+                snapshot = {"observed_at": at, "targets": {}, "cells": {"lab": {
+                    "sample": data, "status": "up", "queue_coverage": coverage, "providers": [],
+                }}}
+                checks = evaluate(snapshot, POLICY)
+                self.assertIs(checks["dispatch/lab"][1], decision)
+                history.record(snapshot, checks, 2, 15)
+                current, _ = history.overview()
+                active = history.active_incidents()
+                self.assertEqual([item["key"] for item in active], ["dispatch/lab"] if open_incident else [])
+                self.assertEqual(alert in "\n".join(metrics(current, active, False)), open_incident)
+
+            record(100, "fresh", 2, 75, True, False)
+            record(115, "cached", 2, 75, True, True)
+            record(130, "cached", 0, None, None, True)
+            record(145, "cached", 1, 10, None, True)
+            record(160, "unknown", None, None, None, True)
+            record(175, "fresh", 2, None, None, True)
+            record(190, "fresh", 0, None, False, True)
+            record(205, "fresh", 1, 10, False, False)
+
     def test_provider_failure_threshold_and_insufficient_traffic(self):
         data = sample()
         data["provider"] = {"fal": {"failed": 3, "uncertain": 1, "succeeded": 6}}
@@ -274,6 +336,73 @@ class IntegrationLogic(unittest.TestCase):
         alerts = evaluate(state, POLICY)
         self.assertIs(alerts["provider/lab/fal"][1], True)
         self.assertIsNone(alerts["provider/lab/kinovi"][1])
+
+    def test_recovered_fallback_rejections_still_count_against_the_previous_provider(self):
+        data = sample()
+        data["provider"] = {"alternate": {"failed": 0, "uncertain": 0, "succeeded": 10}}
+        data["provider_fallback_rejections"] = {"previous": 10, "sparse": 1}
+        snapshot = {"observed_at": 100, "targets": {}, "cells": {"lab": {
+            "sample": data, "status": "up", "queue_coverage": "fresh",
+            "providers": ["alternate", "previous", "sparse"],
+        }}}
+        alerts = evaluate(snapshot, POLICY)
+        self.assertIs(alerts["provider/lab/previous"][1], True)
+        self.assertIs(alerts["provider/lab/alternate"][1], False)
+        self.assertIsNone(alerts["provider/lab/sparse"][1])
+        self.assertIn('tokencraft_monitor_provider_fallback_rejected{cell="lab",provider="previous"} 10',
+                      "\n".join(metrics(snapshot, [], False)))
+        self.assertIn('tokencraft_monitor_provider_fallback_rejected{cell="lab",provider="alternate"} 0',
+                      "\n".join(metrics(snapshot, [], False)))
+
+        data["truncated"] = True
+        self.assertIsNone(evaluate(snapshot, POLICY)["provider/lab/previous"][1])
+        data["truncated"] = False
+        del data["provider_fallback_rejections"]
+        self.assertIsNone(evaluate(snapshot, POLICY)["provider/lab/alternate"][1])
+
+    def test_incomplete_queue_samples_can_alert_but_cannot_resolve_incidents(self):
+        data = sample()
+        data.update(
+            truncated=True,
+            publication_pending_capped=True,
+            publication=[{"oldest_pending_seconds": 121}],
+            workflow_queues_capped=True,
+            workflow_queues=[{"overdue": 1}],
+            delivery_queues=[{"kind": "webhook_pending", "count": 5001, "oldest_seconds": 301}],
+        )
+        snapshot = {"targets": {}, "cells": {"lab": {
+            "sample": data, "status": "up", "queue_coverage": "unknown", "providers": [],
+        }}}
+        queue_incidents = {"publication/lab", "workflow/lab", "webhook/lab"}
+        with tempfile.TemporaryDirectory() as root:
+            history = History(Path(root, "state.sqlite"), 300)
+
+            def record(at, expected):
+                checks = evaluate(snapshot, POLICY)
+                for key in queue_incidents:
+                    self.assertIs(checks[key][1], expected)
+                history.record({**snapshot, "observed_at": at}, checks, 2, 15)
+
+            record(100, True)
+            record(115, True)
+            self.assertEqual({row["key"] for row in history.active_incidents()}, queue_incidents)
+
+            data["publication"][0]["oldest_pending_seconds"] = 0
+            data["workflow_queues"][0]["overdue"] = 0
+            data["delivery_queues"][0]["oldest_seconds"] = 0
+            record(130, None)
+            record(145, None)
+            self.assertEqual({row["key"] for row in history.active_incidents()}, queue_incidents)
+
+            # Older SQL returned publication counts only for the bounded traffic cohort.
+            del data["publication_pending_capped"]
+            self.assertIsNone(evaluate(snapshot, POLICY)["publication/lab"][1])
+
+            data.update(publication_pending_capped=False, workflow_queues_capped=False)
+            data["delivery_queues"][0]["count"] = 0
+            record(160, False)
+            record(175, False)
+            self.assertEqual(history.active_incidents(), [])
 
     def test_scale_adapter_requires_matching_inventory_freshness_and_headroom(self):
         obs = {"observed_at": 110, "cells": {"lab": {"sample": sample(), "queue_coverage": "fresh",
@@ -339,6 +468,108 @@ class IntegrationLogic(unittest.TestCase):
             request.headers["Authorization"] = request.server.auth.decode()
         request.do_GET()
         self.assertEqual(request.status, 401)
+
+    def test_metrics_keep_open_incidents_when_live_samples_go_stale(self):
+        auth = b"Basic " + base64.b64encode(b"operator:fixture")
+        incident = b'tokencraft_monitor_incident_open{rule="provider",subject="lab/fal"} 1'
+        live_metric = b'tokencraft_monitor_provider_failed{cell="lab",provider="fal"} 3'
+        data = sample()
+        data["provider"] = {"fal": {"failed": 3}}
+        with tempfile.TemporaryDirectory() as root:
+            history = History(Path(root, "state.sqlite"), 300)
+            server = type("Server", (), {"auth": auth, "history": history, "interval": 15, "assets": {}})()
+
+            class Scrape(Handler):
+                def __init__(self, authorized):
+                    self.path, self.server = "/metrics", server
+                    self.headers = HTTPMessage()
+                    if authorized:
+                        self.headers["Authorization"] = auth.decode()
+
+                def reply(self, status, body=b"", _content_type=None):
+                    self.response = (status, body)
+
+            def scrape(now, authorized=True):
+                request = Scrape(authorized)
+                with patch("monitor.time.time", return_value=now):
+                    request.do_GET()
+                return request.response
+
+            def record(at, unhealthy):
+                snapshot = {"observed_at": at, "targets": {}, "cells": {"lab": {
+                    "status": "up", "sample": data,
+                }}}
+                history.record(snapshot, {"provider/lab/fal": ("Fixture outage", unhealthy)}, 2, 15)
+
+            record(100, True)
+            record(115, True)
+            status, fresh = scrape(160)
+            self.assertEqual(status, 200)
+            self.assertIn(b"tokencraft_monitor_up 1", fresh)
+            self.assertIn(live_metric, fresh)
+            self.assertIn(incident, fresh)
+
+            self.assertEqual(scrape(161, authorized=False)[0], 401)
+            status, stale = scrape(161)
+            self.assertEqual(status, 200)
+            self.assertIn(b"tokencraft_monitor_up 0", stale)
+            self.assertNotIn(b"tokencraft_monitor_provider_failed", stale)
+            self.assertIn(incident, stale)
+
+            record(170, False)
+            self.assertIn(incident, scrape(170)[1])
+            record(185, False)
+            self.assertNotIn(incident, scrape(185)[1])
+
+    def test_no_trace_export_requires_auth_and_audits_final_status(self):
+        auth = b"Basic " + base64.b64encode(b"operator:fixture")
+        request = "req_" + "0" * 26
+        record = {"request_id": request, "trace_id": None, "admission_span_id": None}
+        with tempfile.TemporaryDirectory() as root, patch("monitor.inspect_request", return_value=record) as inspect:
+            history = History(Path(root, "state.sqlite"), 300)
+            server = type("Server", (), {
+                "auth": auth, "history": history, "psql": "/psql",
+                "cells": {
+                    "lab": {"pg_service": "fixture", "scopes": {"team": {"account": "fixture"}}},
+                    "probes-only": {"pg_service": None, "scopes": {}},
+                },
+            })()
+
+            class Request(Handler):
+                def __init__(self, path, credential):
+                    self.path, self.server = path, server
+                    self.headers = HTTPMessage()
+                    if credential:
+                        self.headers["Authorization"] = credential.decode()
+
+                def reply(self, status, body=b"", _content_type=None):
+                    self.response = (status, body)
+
+            def call(path, credential=auth):
+                incoming = Request(path, credential)
+                incoming.do_GET()
+                return incoming.response
+
+            lookup = "/api/requests/" + request
+            query = "?cell=lab&scope=team"
+            export = lookup + "/otlp" + query
+            audit = "/api/investigations" + query
+            self.assertEqual(call(export, None)[0], 401)
+            self.assertEqual(call(audit, None)[0], 401)
+            inspect.assert_not_called()
+
+            status, diagnostic = call(lookup + query)
+            self.assertEqual((status, json.loads(diagnostic)), (200, record))
+            status, unavailable = call(export)
+            self.assertEqual((status, json.loads(unavailable)), (409, {"error": "request_trace_unavailable"}))
+            status, report = call(audit)
+            self.assertEqual(status, 200)
+            self.assertEqual([row["outcome"] for row in json.loads(report)["investigations"]], [409, 200])
+            self.assertEqual(call(export, auth + b"invalid")[0], 401)
+            self.assertEqual(inspect.call_count, 2)
+            self.assertEqual(call(lookup + "?cell=probes-only")[0], 503)
+            _, probe_audit = call("/api/investigations?cell=probes-only")
+            self.assertEqual([row["outcome"] for row in json.loads(probe_audit)["investigations"]], [503])
 
 
 if __name__ == "__main__":

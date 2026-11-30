@@ -14,16 +14,6 @@ import {
 } from "./provider-onboarding";
 
 const MAX_MODELS = 24;
-type PluginTemplate = "fal" | "kinovi" | "openrouter";
-const pluginTemplates: Record<PluginTemplate, {
-  name: string;
-  connection: Connection;
-  model: Pick<ModelDraft, "kind" | "upstream" | "alias"> & Partial<ModelDraft>;
-}> = {
-  fal: { name: "fal", connection: "connector", model: { kind: "image", upstream: "fal-ai/flux/dev", alias: "flux-dev" } },
-  kinovi: { name: "Kinovi", connection: "connector", model: { kind: "video", upstream: "seedance-20", alias: "seedance-2" } },
-  openrouter: { name: "OpenRouter", connection: "chat", model: { kind: "text", upstream: "", alias: "" } },
-};
 
 type Props = {
   scope: ProviderScope;
@@ -47,7 +37,6 @@ export function ProviderEditor({ scope, projects, discoveryEnabled, existing, on
   const [envOverride, setEnvOverride] = useState("");
   const [useChatKey, setUseChatKey] = useState(false);
   const [defaultKind, setDefaultKind] = useState<Kind>(existing?.pricing.kind ?? "image");
-  const [template, setTemplate] = useState<PluginTemplate>();
   const [sharing, setSharing] = useState<string[] | null>(null);
   const [models, setModels] = useState<ModelDraft[]>([]);
   const [error, setError] = useState("");
@@ -59,21 +48,6 @@ export function ProviderEditor({ scope, projects, discoveryEnabled, existing, on
     setDefaultKind(kind);
     setModels([]);
     setEnvOverride("");
-  }
-
-  function useTemplate(provider: PluginTemplate | undefined) {
-    clearPreview();
-    setError("");
-    setTemplate(provider);
-    setName(provider ? pluginTemplates[provider]?.name ?? "" : "");
-    setProviderId("");
-    setBindingOverride("");
-    setEndpoint("");
-    setRevision("v1");
-    setUseChatKey(provider === "openrouter");
-    const preset = provider && pluginTemplates[provider];
-    changeConnection(preset?.connection ?? "connector", preset?.model.kind ?? "image");
-    if (preset) setModels([{ ...newModel(preset.model.kind), ...preset.model }]);
   }
 
   function addDiscovered(suggestions: DiscoveredModel[], checkedAt: string) {
@@ -110,7 +84,7 @@ export function ProviderEditor({ scope, projects, discoveryEnabled, existing, on
         kind: connection, name: bindingName, endpoint: endpoint.trim(), ...(useChatKey ? { key_env: env } : {}),
       };
       if (sharing?.length === 0) throw new Error("Select at least one project.");
-      const identity = template ?? (providerId.trim() || undefined);
+      const identity = providerId.trim() || undefined;
       if (identity && !isProviderId(identity)) {
         throw new Error("Enter a lowercase provider ID of up to 64 letters, digits, underscores, or hyphens.");
       }
@@ -130,14 +104,6 @@ export function ProviderEditor({ scope, projects, discoveryEnabled, existing, on
         <fieldset disabled={busy} className="min-w-0 space-y-5">
           {!existing && (
             <>
-              <Field label="Provider plugin">
-                <Select value={template ?? ""} onChange={(event) => useTemplate((event.target.value || undefined) as PluginTemplate | undefined)}>
-                  <option value="">Custom connection</option>
-                  <option value="fal">fal plugin</option>
-                  <option value="kinovi">Kinovi plugin</option>
-                  <option value="openrouter">OpenRouter plugin</option>
-                </Select>
-              </Field>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Provider name"><Input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></Field>
                 <Field label="Connection type"><Select value={connection} disabled={models.length > 0} onChange={(event) => {
@@ -148,10 +114,10 @@ export function ProviderEditor({ scope, projects, discoveryEnabled, existing, on
                   <option value="chat">OpenAI-compatible chat</option>
                 </Select></Field>
               </div>
-              {!template && <Field label="Provider ID">
+              <Field label="Provider ID">
                 <Input maxLength={64} value={providerId} placeholder="self_hosted" autoCapitalize="none" spellCheck={false}
                   onChange={(event) => setProviderId(event.target.value)} />
-              </Field>}
+              </Field>
               <Field label={connection === "connector" ? "Connector origin" : "Chat completions endpoint"}>
                 <Input required maxLength={2048} value={endpoint}
                   placeholder={connection === "connector" ? "https://connector.example.com/" : "http://127.0.0.1:11434/v1/chat/completions"}

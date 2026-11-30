@@ -7,7 +7,7 @@ import { useAuth } from "@/lib/auth";
 import { mockGenerate, playgroundHistory, type GenerateResult, type PlayRun } from "@/lib/mock-api";
 import { MODALITY_LABEL, type Control, type Model } from "@/lib/catalog";
 import { cn } from "@/lib/cn";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 import { generationEndpoint, modelPrimitive } from "@/lib/generation-contract";
 
 type Values = Record<string, unknown>;
@@ -33,7 +33,7 @@ export function Playground({ model, initialValues }: { model: Model; initialValu
     const value = current.get(key);
     if (value) destination.set(key, value);
   }
-  const runnable = demoEnabled && generationEndpoint(modelPrimitive(model.modality));
+  const runnable = gatewayEnabled && generationEndpoint(modelPrimitive(model.modality));
   return (
     <div className="space-y-5">
       {runnable && <Card className="flex flex-wrap items-center justify-between gap-3 p-4">

@@ -80,6 +80,10 @@ use crate::middleware::cache_control::PublicSchema;
     submit_mesh,
     chat::complete,
     chat::responses::create,
+    chat::anthropic::create,
+    crate::gateway_demo::plugin_inference::create,
+    crate::gateway_demo::plugin_batches::create,
+    crate::gateway_demo::plugin_batches::detail,
     connector_completion::receive,
     content_history::get,
     content_history::retrieve,
@@ -285,6 +289,7 @@ mod tests {
       ("/v1/requests/{id}/route-preview", "post"),
       ("/v1/requests/{id}/result", "get"),
       ("/v1/requests/{id}/artifacts/{slot}", "get"),
+      ("/v1/requests/{id}/artifacts/{slot}/metadata", "get"),
       ("/v1/requests/{id}/cancel", "post"),
       ("/v1/usage", "get"),
     ] {
@@ -368,6 +373,11 @@ mod tests {
   fn openapi_describes_scoped_media_contract() {
     let doc = serde_json::to_value(ApiDoc::openapi()).unwrap();
     assert!(doc["components"]["schemas"]["ScopedMediaRequest"].is_object());
+    let asset = &doc["paths"]["/v1/assets/{asset_id}"]["get"];
+    assert_eq!(asset["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+      "#/components/schemas/UploadReceipt");
+    assert!(asset["responses"]["404"].is_object());
+    assert!(asset["security"].as_array().unwrap().iter().any(|scheme| scheme.get("project_api_key").is_some()));
     for path in ["/v1/image", "/v1/video", "/v1/audio", "/v1/3d"] {
       let operation = &doc["paths"][path]["post"];
       assert_eq!(operation["requestBody"]["content"]["application/json"]["schema"]["$ref"], "#/components/schemas/ScopedMediaRequest");

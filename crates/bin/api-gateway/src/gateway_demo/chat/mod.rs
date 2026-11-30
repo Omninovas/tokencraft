@@ -1,3 +1,4 @@
+pub(crate) mod anthropic;
 mod error;
 pub(crate) mod responses;
 mod stream;
@@ -26,7 +27,10 @@ use super::{
     access::{self, GatewayCaller, Permission, ScopeQuery},
     catalog::valid_identifier,
     catalog_refresh::CatalogStore,
-    chat_input::{message_input_bound, ChatOptions, Message},
+    chat_input::{
+        message_input_bound, AudioOptions, AudioOutput, ChatOptions, ChatParameters, ImageOutput,
+        Message, OutputModality, ResponseFormat, Tool, ToolCall, ToolChoice,
+    },
     providers::ProviderRuntime,
     quote::{QuoteInput, Workload},
     routing_policy::{parse_provider_order, PROVIDER_PREFERENCE_HEADER},
@@ -43,6 +47,7 @@ pub(crate) const WEBHOOK_SUBSCRIPTION_ID: &str = "x-tokencraft-webhook-subscript
 
 const WAIT: Duration = Duration::from_secs(8);
 const DEFAULT_OUTPUT_TOKENS: u32 = 512;
+pub(super) const MAX_CHAT_BODY: usize = 1024 * 1024;
 
 pub(super) struct ChatAccess(access::Access);
 
@@ -61,15 +66,16 @@ impl FromRequestParts<AppState> for ChatAccess {
     }
 }
 
-#[derive(Clone, Copy)]
 enum Wire {
     Chat { include_usage: bool },
     Responses(responses::Settings),
+    Anthropic,
 }
 
 enum WireRequest {
     Chat(Result<Json<ChatRequest>, JsonRejection>),
     Responses(Result<Json<responses::CreateResponse>, JsonRejection>),
+    Anthropic(Result<Json<anthropic::CreateMessage>, JsonRejection>),
 }
 
 impl WireRequest {
@@ -84,6 +90,7 @@ impl WireRequest {
                 Ok((body, Wire::Chat { include_usage }))
             }
             Self::Responses(body) => body.map_err(responses::json_error)?.0.normalize(),
+            Self::Anthropic(body) => body.map_err(json_error)?.0.normalize(),
         }
     }
 }
@@ -104,7 +111,7 @@ data: [DONE]
 pub(super) struct ChatRequest {
     /// TokenCraft model alias configured in the chat catalog.
     model: String,
-    /// Plain-text messages, including at least one user message.
+    /// Messages with typed content and tools, including at least one user message.
     #[schema(min_items = 1, max_items = 16)]
     messages: Vec<Message>,
     /// Select server-sent events instead of a buffered JSON response.
@@ -123,6 +130,14 @@ pub(super) struct ChatRequest {
     temperature: Option<f64>,
     #[schema(minimum = 0, maximum = 1)]
     top_p: Option<f64>,
+    #[serde(default)]
+    tools: Vec<Tool>,
+    tool_choice: Option<ToolChoice>,
+    parallel_tool_calls: Option<bool>,
+    response_format: Option<ResponseFormat>,
+    #[serde(default)]
+    modalities: Vec<OutputModality>,
+    audio: Option<AudioOptions>,
     #[serde(flatten)]
     #[schema(ignore)]
     unsupported: BTreeMap<String, IgnoredAny>,
@@ -167,9 +182,22 @@ impl ChatRequest {
                 "model",
             ));
         }
-        let input_tokens = message_input_bound(&self.messages).ok_or_else(|| {
-            ChatError::parameter("invalid_value", "Supply up to 16 non-empty text messages including a user role, within the 6000-byte fixture input limit.", "messages")
+        let message_tokens = message_input_bound(&self.messages).ok_or_else(|| {
+            ChatError::parameter("invalid_value", "Supply up to 16 valid messages including a user role. Use embedded images or a scoped asset reference.", "messages")
         })?;
+        let chat_parameters = ChatParameters {
+            tools: self.tools,
+            tool_choice: self.tool_choice,
+            parallel_tool_calls: self.parallel_tool_calls,
+            response_format: self.response_format,
+            modalities: self.modalities,
+            audio: self.audio,
+        };
+        if let Some(field) = chat_parameters.invalid_parameter() {
+            return Err(ChatError::parameter("invalid_value", "Invalid tool or output configuration.", field));
+        }
+        let input_tokens = message_tokens
+            + chat_parameters.input_bound().expect("validated chat parameters");
         let (max_output_tokens, token_parameter) =
             match (self.max_tokens, self.max_completion_tokens) {
                 (Some(_), Some(_)) => {
@@ -235,11 +263,14 @@ impl ChatRequest {
             selection: QuoteSelection::Chat,
             input: QuoteInput {
                 data_requirements: None,
+                operation: None,
                 min_quality: None,
                 min_usage_accounts: None,
                 model: self.model,
                 provider,
                 preferred_providers,
+                fallback_offer_ids: Vec::new(),
+                offer_thresholds: None,
                 max_total_usd_nanos,
                 workload: Workload::Text {
                     max_input_tokens: input_tokens,
@@ -255,6 +286,8 @@ impl ChatRequest {
             audio_prompt: None,
             mesh_prompt: None,
             chat_options,
+            chat_parameters,
+            inference: None,
             stream: self.stream == Some(true),
         })
     }
@@ -473,7 +506,7 @@ async fn execute(
     let admission = body
         .into_admission(&headers, client.map(str::to_owned))
         .map_err(|error| match wire {
-            Wire::Chat { .. } => error,
+            Wire::Chat { .. } | Wire::Anthropic => error,
             Wire::Responses(_) => error.responses_parameter(),
         })?;
     let stream_slot = if admission.stream {
@@ -540,7 +573,7 @@ async fn execute(
                 let finish_reason = supported_finish_reason(result.finish_reason.as_deref())?;
                 let created = progress.created_at.timestamp();
                 let tokens = progress.token_counts;
-                let response = match wire {
+                let response = match &wire {
                     Wire::Responses(settings) => {
                         let lifecycle = responses::TextLifecycle {
                             request: accepted.id.as_str(),
@@ -549,7 +582,7 @@ async fn execute(
                             settings,
                         };
                         let complete_at = progress.succeeded_at.map_or(created, |at| at.timestamp());
-                        Json(lifecycle.terminal(result.text, finish_reason, complete_at, tokens))
+                        Json(lifecycle.terminal(result, finish_reason, complete_at, tokens))
                             .into_response()
                     }
                     Wire::Chat { .. } => Json(Completion {
@@ -561,7 +594,12 @@ async fn execute(
                             index: 0,
                             message: AssistantMessage {
                                 role: "assistant",
-                                content: result.text,
+                                content: (!result.text.is_empty()
+                                    || (result.tool_calls.is_empty() && result.images.is_empty() && result.audio.is_none()))
+                                    .then_some(result.text),
+                                tool_calls: result.tool_calls,
+                                images: result.images,
+                                audio: result.audio,
                             },
                             finish_reason,
                         }],
@@ -572,6 +610,9 @@ async fn execute(
                         }),
                     })
                     .into_response(),
+                    Wire::Anthropic => Json(anthropic::Envelope::terminal(
+                        accepted.id.as_str(), &model, result, finish_reason, tokens,
+                    )?).into_response(),
                 };
                 Ok(response)
             }
@@ -621,6 +662,7 @@ fn supported_finish_reason(value: Option<&str>) -> Result<&'static str, ChatErro
         Some("stop") => "stop",
         Some("length") => "length",
         Some("content_filter") => "content_filter",
+        Some("tool_calls") => "tool_calls",
         _ => {
             return Err(ChatError::new(
                 StatusCode::BAD_GATEWAY,
@@ -641,7 +683,7 @@ fn json_error(error: JsonRejection) -> ChatError {
         StatusCode::UNSUPPORTED_MEDIA_TYPE => ("unsupported_media_type", "Send a JSON request."),
         _ => (
             "invalid_request",
-            "Use a model alias and plain-text system, user, or assistant messages.",
+            "Use a model alias and valid chat messages.",
         ),
     };
     let status = if status == StatusCode::UNPROCESSABLE_ENTITY {
@@ -695,7 +737,13 @@ struct Choice {
 #[schema(as = ChatAssistantMessage)]
 struct AssistantMessage {
     role: &'static str,
-    content: String,
+    content: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tool_calls: Vec<ToolCall>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    images: Vec<ImageOutput>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    audio: Option<AudioOutput>,
 }
 
 #[derive(Serialize, ToSchema)]

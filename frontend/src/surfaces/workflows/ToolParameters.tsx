@@ -69,6 +69,7 @@ export function ToolParameters({ graph, step, tool, operation, onChange }: {
     <h4>Parameters</h4>
     {properties.map(([name, parameter]) => {
       const input = tool.parameter_inputs?.[name];
+      const field = input ? graph.inputs[input] : undefined;
       const label = name.replaceAll("_", " ");
       const required = operation.parameters.required.includes(name);
       return <fieldset className="wf-binding" key={name}>
@@ -76,7 +77,7 @@ export function ToolParameters({ graph, step, tool, operation, onChange }: {
         {input ? <>
           <small>Request input <code>{input}</code></small>
           <button type="button" className="wf-button wf-small" onClick={() =>
-            fixedParameter(name, graph.inputs[input]?.default ?? undefined)}>Use fixed value</button>
+            fixedParameter(name, field?.kind === "parameter" ? field.default ?? undefined : undefined)}>Use fixed value</button>
         </> : <>
           <ToolParameterInput parameter={parameter} value={tool.parameters[name]} label={label}
             onChange={(value) => fixedParameter(name, value)} required={required} />

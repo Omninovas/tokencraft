@@ -43,6 +43,7 @@ base64.workspace = true
 # image decode/crop/resize (avatars)
 image.workspace = true
 provider_mapping.workspace = true
+payment_providers = { path = "../../../plugins/providers/payment" }
 # internal
 client_core.workspace = true
 money.workspace = true

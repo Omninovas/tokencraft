@@ -1,5 +1,7 @@
 # TokenCraft Rust SDK
 
+Start with the [synthetic image quickstart](../../docs/quickstart.md#try-the-sdks) to submit and reopen a request and download a verified PNG.
+
 Use `tokencraft_sdk` in a Craft backend or another trusted Rust process. For a local checkout, add the SDK as a path dependency.
 
 ```toml
@@ -51,6 +53,60 @@ For a quote that selects an image offer, set `SubmitOptions::image_prompt` and c
 
 The audio, video, and mesh verification examples require `TOKENCRAFT_MODEL` to name a compatible model in the deployment’s catalog. Set `TOKENCRAFT_API_KEY` to a scoped project key and `TOKENCRAFT_BASE_URL` to your gateway when it differs from `http://localhost:4000`.
 
+### Chain generation with existing assets
+
+Read `CatalogModel::operation_workloads` from `client.models().await?` for presets
+specific to an operation. Use `OperationKind::ImageEdit` for edit ratios and
+`OperationKind::ImageToVideo` for animation. Each `OperationWorkload::Video`
+keeps its ratios, durations, and resolution together. The map is empty on
+older gateways. Use a scoped quote to confirm that an offer can serve the
+selected workload. [Model workload presets](../../docs/api-schema.md#quote-with-a-private-input-asset)
+
+Call `quote_operation` with typed input references and output requirements. Use an `AssetSource::Artifact` containing the source request ID and artifact slot to reuse an output directly. The SDK preserves the operation from the normalized quote when it submits or retries.
+
+The `asset_chain_verification` example exercises an image edit followed by animation of the edited artifact. On a disposable gateway with both offers configured, set `TOKENCRAFT_SOURCE_PNG` to a local PNG to upload, or set `TOKENCRAFT_SOURCE_REQUEST_ID` to an available image request in the same project with an image in slot zero. Set `TOKENCRAFT_IMAGE_MODEL`, `TOKENCRAFT_VIDEO_MODEL`, and `TOKENCRAFT_VERIFICATION_KEY` alongside the gateway URL and project key. Run `cargo run --locked -p tokencraft_sdk --example asset_chain_verification`. The example checks that replay returns the original image edit receipt and verifies the final MP4 download.
+
+### Reference scoped media in chat
+
+Use `quote_operation` with a text workload and a chat operation that requires
+`OperationFeature::TextOutput`. List the upload or prior artifact references
+in their message order. Pass them to `submit_chat` in a user message as
+`ChatContentPart::Asset`, alongside any `ChatContentPart::Text`. Use the same
+project and client scope for the quote and submission. Read the completed
+chat response with `result`.
+
+### Transcribe a prior speech artifact
+
+Call `infer` with `InferenceInput::SpeechSynthesis` to create speech. Wait on
+the returned request ID and read the verified WAV reference with
+`inference_result`. Use its request ID, slot, and byte length to submit
+transcription within the same project and client scope.
+
+```rust
+use tokencraft_sdk::{AssetSource, InferenceInput, InferenceOptions, InferenceOutput, InferenceRequest};
+
+let speech = client.inference_result(speech_request_id).await?;
+if let InferenceOutput::Speech { audio } = speech.result {
+    let request = InferenceRequest::new(
+        "studio-transcription",
+        InferenceInput::Transcription {
+            audio: AssetSource::Artifact {
+                request_id: speech_request_id.to_owned(),
+                slot: audio.artifact.slot,
+            },
+            byte_length: audio.artifact.byte_length,
+            language: Some("en"),
+        },
+    );
+    let receipt = client.infer(&request, InferenceOptions::new("studio-transcription-01")).await?;
+    // Wait for the receipt, then use inference_result to read the transcript.
+}
+```
+
+Use `InferenceOutput::Structured` to read the transcript, embedding vectors,
+or reranking scores. A submission uses one attempt by default. Reuse the
+same key and operation to recover an interrupted admission.
+
 ## Reopen a request from a second process
 
 Set `TOKENCRAFT_API_KEY` to a project key with `requests:submit` and `requests:read`. Set `TOKENCRAFT_BASE_URL` to your local fixture gateway if it differs from `http://localhost:4000`.
@@ -84,6 +140,8 @@ if run.status == WorkflowRunStatus::Succeeded {
     std::fs::write("master.mp4", output.bytes)?;
 }
 ```
+
+Supply `WorkflowInput::WorkflowOutput { run_id, output }` for a media input to reuse a compatible named output from a successful run of the same workflow, application, and client. The output must still be retained, and the application key needs both `runs:read` and `outputs:read` in addition to `runs:submit`.
 
 Save the invocation inputs and job key to replay admission after an interruption. Once you have the run ID, use `get` or `wait` to reopen it. Pass `reuse_run_id` for a new invocation that can reuse eligible steps from a prior run. A polling timeout stops the local wait. Call `cancel` with a key that has `runs:cancel` to stop further admission. The download method builds a scoped gateway route from the run ID and output name and verifies the SHA-256 returned with the bytes. [Workflow permissions and lifecycle](../../docs/workflows.md#build-and-invoke)
 

@@ -1,6 +1,8 @@
-use std::{ops::Deref, time::Duration};
+use std::{collections::BTreeMap, ops::Deref, time::Duration};
 
 use serde::{Deserialize, Serialize};
+
+use crate::{AssetReference, OperationCapability, OperationInput, OperationKind, OutputOptions};
 
 /// The catalog's provider identifier, including operator-defined connectors.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +71,21 @@ pub enum Pricing {
         usd_nanos_per_mesh: u64,
         format: String,
     },
+    Inference {
+        operation: OperationKind,
+        unit: InferenceUnit,
+        usd_nanos_per_unit: u64,
+        max_units: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceUnit {
+    Characters,
+    AudioBytes,
+    TextBytes,
+    Documents,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -97,6 +114,8 @@ pub struct Offer {
     pub upstream_model: Option<String>,
     pub data_handling: Option<DataHandling>,
     pub artcraft_reference: Option<ArtCraftReference>,
+    #[serde(default)]
+    pub capabilities: Vec<OperationCapability>,
     #[serde(default)]
     pub image_edit: bool,
 }
@@ -148,9 +167,32 @@ pub struct CatalogModel {
     pub audio: Vec<AudioCapability>,
     #[serde(default)]
     pub mesh_formats: Vec<String>,
+    #[serde(default)]
+    pub capabilities: Vec<OperationCapability>,
+    /// Workload presets from offers that support the named operation.
+    #[serde(default)]
+    pub operation_workloads: BTreeMap<OperationKind, Vec<OperationWorkload>>,
+    /// Input constraints, outputs, and workload presets supported together by an offer.
+    #[serde(default)]
+    pub operation_profiles: BTreeMap<OperationKind, Vec<OperationProfile>>,
 }
 
-#[derive(Clone, Debug, Deserialize)]
+/// One offer's operation capability and compatible workload presets.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+pub struct OperationProfile {
+    pub capability: OperationCapability,
+    pub workload: OperationWorkload,
+}
+
+/// Workload presets for an asset operation. Each video entry keeps one offer's settings together.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OperationWorkload {
+    Image { aspect_ratios: Vec<String> },
+    Video(VideoCapability),
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
 pub struct VideoCapability {
     pub durations_seconds: Vec<u16>,
     pub aspect_ratios: Vec<String>,
@@ -189,6 +231,14 @@ pub enum Workload {
     Mesh {
         format: String,
     },
+    Inference {
+        operation: OperationKind,
+        units: u32,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        results: Option<u16>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dimensions: Option<u16>,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -219,6 +269,15 @@ pub struct QuoteOptions<'a> {
     pub data_requirements: Option<&'a DataRequirements>,
 }
 
+/// Minimum observed success rate and maximum median latency for comparable queued offers.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+pub struct OfferThresholds {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_success_rate_bps: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_median_latency_ms: Option<u32>,
+}
+
 /// The normalized request returned by the gateway, before applying inherited policy.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct QuotedInput {
@@ -232,6 +291,12 @@ pub struct QuotedInput {
     pub min_usage_accounts: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data_requirements: Option<DataRequirements>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<OperationInput>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallback_offer_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer_thresholds: Option<OfferThresholds>,
 }
 
 impl Deref for QuotedInput {
@@ -250,6 +315,9 @@ impl From<QuoteInput> for QuotedInput {
             min_quality: None,
             min_usage_accounts: None,
             data_requirements: None,
+            operation: None,
+            fallback_offer_ids: Vec::new(),
+            offer_thresholds: None,
         }
     }
 }
@@ -263,6 +331,7 @@ pub enum CandidateReason {
     ProviderRegionUnmet,
     ProviderRetentionUnmet,
     WorkloadUnsupported,
+    OperationUnsupported,
     AspectRatioUnsupported,
     AboveCostCap,
     PriceStale,
@@ -271,6 +340,9 @@ pub enum CandidateReason {
     InsufficientModelRatings,
     BelowModelQuality,
     BelowModelUsage,
+    InsufficientOfferEvidence,
+    BelowOfferSuccessRate,
+    AboveOfferMedianLatency,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -339,11 +411,20 @@ pub struct CostEvidence {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LatencyBasis {
+    ProviderSendToCompletion,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct OfferPerformance {
     pub samples: u64,
     pub succeeded: u64,
     pub unconfirmed: u64,
     pub median_ms: Option<u64>,
+    /// Direct chat uses the authorized send. Queued media uses provider acceptance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub latency_basis: Option<LatencyBasis>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost: Option<CostEvidence>,
 }
@@ -354,6 +435,13 @@ pub struct PerformanceWindow {
     pub minimum_samples: u64,
     pub maximum_samples: u64,
     pub applied: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogRateStatus {
+    Unverified,
+    Verified,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -370,6 +458,8 @@ pub struct Candidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub artcraft_reference: Option<ArtCraftReference>,
     pub estimated_usd_nanos: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_rate_status: Option<CatalogRateStatus>,
     pub applied_aspect_ratio: Option<String>,
     pub offer_tolerance: Option<PolicySetting<u16>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -380,6 +470,10 @@ pub struct Candidate {
     pub available_after: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub performance: Option<OfferPerformance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capability: Option<OperationCapability>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_output: Option<OutputOptions>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -399,6 +493,13 @@ pub enum QuoteProfile {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct ModelCommunityRating {
+    pub model: String,
+    pub average_rating: f64,
+    pub rating_count: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Quote {
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +515,14 @@ pub struct Quote {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_edit: bool,
     pub candidates: Vec<Candidate>,
+    /// Public community reviews summarized for the quoted model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_rating: Option<ModelCommunityRating>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub other_supported_offers: Vec<Candidate>,
+    /// Highest estimate reserved across the primary and approved alternatives.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fallback_max_estimated_usd_nanos: Option<u64>,
     pub chat_options: Option<ChatOptions>,
     pub routing: Option<RoutingPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -496,6 +605,25 @@ pub enum Role {
 pub struct Message<'a> {
     pub role: Role,
     pub content: &'a str,
+}
+
+/// A native chat message with plain text or ordered text and scoped media.
+#[derive(Clone, Serialize)]
+#[serde(untagged)]
+pub enum ChatMessage<'a> {
+    Text(Message<'a>),
+    Parts {
+        role: Role,
+        content: &'a [ChatContentPart<'a>],
+    },
+}
+
+#[derive(Clone, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChatContentPart<'a> {
+    Text { text: &'a str },
+    /// Use a user message and the same scoped asset reference in the operation quote.
+    Asset { asset: &'a AssetReference },
 }
 
 pub struct SubmitOptions<'a> {
@@ -639,6 +767,8 @@ pub struct RequestTrace {
     pub provider_handle: Option<String>,
     pub status: RequestStatus,
     pub quote: Quote,
+    /// Estimate for the active offer after switching routes.
+    pub active_estimated_usd_nanos: Option<u64>,
     pub mock_reported_usd_nanos: Option<u64>,
     pub mock_result: Option<FixtureResult>,
     pub upstream: Option<Upstream>,
@@ -754,6 +884,43 @@ pub struct VideoFile {
 pub struct ChatResult {
     pub text: String,
     pub finish_reason: Option<String>,
+    #[serde(default)]
+    pub tool_calls: Vec<ChatToolCall>,
+    #[serde(default)]
+    pub images: Vec<ChatImage>,
+    #[serde(default)]
+    pub audio: Option<ChatAudio>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ChatToolCall {
+    pub id: String,
+    pub function: ChatFunctionCall,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ChatFunctionCall {
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ChatImage {
+    pub image_url: ChatImageUrl,
+    pub index: Option<u8>,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ChatImageUrl {
+    pub url: String,
+}
+
+#[derive(Clone, Deserialize)]
+pub struct ChatAudio {
+    pub id: Option<String>,
+    pub data: Option<String>,
+    pub transcript: Option<String>,
+    pub expires_at: Option<u64>,
 }
 
 #[derive(Clone, Copy, Debug)]

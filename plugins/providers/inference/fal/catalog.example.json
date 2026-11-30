@@ -18,7 +18,11 @@
           "16:9",
           "9:16"
         ]
-      }
+      },
+      "capabilities": [{ "kind": "text_to_image", "max_output_count": 4, "output": { "formats": ["png"], "dimensions": [
+        { "width": 1024, "height": 1024 }, { "width": 1024, "height": 768 }, { "width": 768, "height": 1024 },
+        { "width": 1024, "height": 576 }, { "width": 576, "height": 1024 }
+      ] } }]
     },
     {
       "id": "fal_image_edit_sample",
@@ -32,7 +36,16 @@
         "kind": "image",
         "usd_nanos_per_image": 0,
         "aspect_ratios": ["1:1", "4:3", "3:4", "16:9", "9:16"]
-      }
+      },
+      "capabilities": [{
+        "kind": "image_edit",
+        "max_output_count": 4,
+        "inputs": { "source_image": { "media_types": ["image/png"], "min_count": 1, "max_count": 1, "max_bytes": 2097152 } },
+        "output": { "formats": ["png"], "dimensions": [
+          { "width": 1024, "height": 1024 }, { "width": 1024, "height": 768 }, { "width": 768, "height": 1024 },
+          { "width": 1024, "height": 576 }, { "width": 576, "height": 1024 }
+        ] }
+      }]
     },
     {
       "id": "fal_pixverse_v6",
@@ -48,6 +61,38 @@
         "aspect_ratios": ["16:9"],
         "resolution": "720p"
       }
+    },
+    {
+      "id": "fal_pixverse_v6_image_to_video",
+      "provider": "fal",
+      "model": "pixverse_v6",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/pixverse/v6/image-to-video",
+      "local_binding": "fal_image_to_video",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 0,
+        "durations_seconds": [5],
+        "aspect_ratios": ["16:9"],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "image_to_video",
+          "inputs": {
+            "first_frame": {
+              "media_types": ["image/png"],
+              "min_count": 1,
+              "max_count": 1,
+              "max_bytes": 2097152
+            }
+          },
+          "output": {
+            "formats": ["mp4"],
+            "styles": ["anime", "3d_animation", "clay", "comic", "cyberpunk"]
+          }
+        }
+      ]
     },
     {
       "id": "fal_stable_audio_25",
@@ -75,6 +120,123 @@
         "usd_nanos_per_mesh": 0,
         "format": "glb"
       }
+    },
+    {
+      "id": "fal_flux_fill_masked_edit",
+      "provider": "fal",
+      "model": "flux_fill",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/flux-pro/v1/fill",
+      "local_binding": "fal_edit",
+      "image_edit": true,
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 0,
+        "aspect_ratios": [
+          "1:1"
+        ]
+      },
+      "capabilities": [
+        {
+          "kind": "image_edit",
+          "max_output_count": 1,
+          "inputs": {
+            "source_image": {
+              "media_types": [
+                "image/png"
+              ],
+              "min_count": 1,
+              "max_count": 1,
+              "max_bytes": 2097152,
+              "dimensions": [
+                {
+                  "width": 1024,
+                  "height": 1024
+                }
+              ]
+            },
+            "mask": {
+              "media_types": [
+                "image/png"
+              ],
+              "min_count": 1,
+              "max_count": 1,
+              "max_bytes": 2097152,
+              "dimensions": [
+                {
+                  "width": 1024,
+                  "height": 1024
+                }
+              ]
+            }
+          },
+          "output": {
+            "formats": [
+              "png"
+            ],
+            "dimensions": [
+              {
+                "width": 1024,
+                "height": 1024
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_pixverse_v6_transition",
+      "provider": "fal",
+      "model": "pixverse_v6",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/pixverse/v6/transition",
+      "local_binding": "fal_image_to_video",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 0,
+        "durations_seconds": [
+          5
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "image_to_video",
+          "inputs": {
+            "first_frame": {
+              "media_types": [
+                "image/png"
+              ],
+              "min_count": 1,
+              "max_count": 1,
+              "max_bytes": 2097152
+            },
+            "last_frame": {
+              "media_types": [
+                "image/png"
+              ],
+              "min_count": 1,
+              "max_count": 1,
+              "max_bytes": 2097152
+            }
+          },
+          "output": {
+            "formats": [
+              "mp4"
+            ],
+            "styles": [
+              "anime",
+              "3d_animation",
+              "clay",
+              "comic",
+              "cyberpunk"
+            ]
+          }
+        }
+      ]
     }
   ]
 }

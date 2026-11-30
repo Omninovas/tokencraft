@@ -156,13 +156,19 @@ Migration 121 binds password-reset links to the account identity at issuance. St
 
 Migration 122 indexes recent authentication link issuances. Apply it in the rollout window because index creation can pause writes to the verification and reset tables. Schema-121 gateways can overlap on schema 122. Send limits apply across the fleet once all API replicas run the upgraded build.
 
+Migrations 123 and 124 add scoped assets and image dimensions. Migration 125 adds the worker format for larger scoped media and typed inference. The updated workers read existing inline jobs and load larger inputs from encrypted, lease-bound queue attachments. Migration 126 expands retry history to allow one supplier retry per attempted offer and up to three approved offer switches. Migration 127 adds durable inference batches.
+
+Migration 128 raises encrypted result and stream event limits for inline compatibility media and structured inference. It requires the updated archive readers. Migration 129 retains metered chat reports with zero usable outputs, and migration 130 indexes direct chat offer outcomes.
+
+Migration 131 binds each approved fallback offer to the admitted provider target. Stop the old API and worker fleet before applying it. Requests already switched to an alternate can continue when the current target matches their recorded provider and binding. A new switch requires an approval recorded by schema 131. For the schema 122 to 131 upgrade, pause admissions, drain and stop the fleet, apply migrations, and reapply runtime grants before starting the matching release.
+
 ### Apply the webhook creation receipt migration
 
 Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.
 
 ### Rehearse the cutover before release
 
-The **Release cutover** workflow tests the candidate on Linux from two baselines. It keeps the pinned schema-70 release (`06276c9`) for the long upgrade and selects the first-parent revision immediately before the most recent schema change for the rolling rehearsal. Each pending migration must explicitly allow the prior schema for the rehearsal to expect API and worker overlap. Each rehearsal uses an isolated PostgreSQL 17 cluster with hostname-verified TLS and a restricted runtime role. The rehearsal verifies admission control on the primary and confirms that the API and worker reject the standby at startup. A running API withdraws readiness on read-only connections and recovers when its role can write again. The binding preflight distinguishes an undispatched request from a job already accepted by its provider. Both the upgrade and rollback replay receipts, resume the accepted job under its existing handle without resubmission, finish queued and new work, and verify artifact and signed webhook bytes. The upgraded fleet also recovers a new webhook subscription and signs an event with the recovered key. Rollback uses independent snapshots of PostgreSQL, connector state, and the filesystem artifact store.
+The **Release cutover** workflow tests the candidate on Linux from two baselines. It keeps the pinned schema-70 release (`06276c9`) for the long upgrade. For the rolling rehearsal, it first considers the first parent of the latest migration's introduction. If that parent has an incompatible ledger, the workflow can use another merge parent that contains a byte-identical prefix of the candidate ledger. Each pending migration must explicitly allow the prior schema for the rehearsal to expect API and worker overlap. Each rehearsal uses an isolated PostgreSQL 17 cluster with hostname-verified TLS and a restricted runtime role. The rehearsal verifies admission control on the primary and confirms that the API and worker reject the standby at startup. A running API withdraws readiness on read-only connections and recovers when its role can write again. The binding preflight distinguishes an undispatched request from a job already accepted by its provider. Both the upgrade and rollback replay receipts, resume the accepted job under its existing handle without resubmission, finish queued and new work, and verify artifact and signed webhook bytes. The upgraded fleet also recovers a new webhook subscription and signs an event with the recovered key. Rollback uses independent snapshots of PostgreSQL, connector state, and the filesystem artifact store.
 
 Run the same rehearsal from a source checkout with matching binaries, PostgreSQL 17, OpenSSL, and loopback port 4019 available.
 
@@ -176,7 +182,7 @@ python3 -B scripts/smoke_release_cutover.py \
   --candidate-connector ./target/debug/tokencraft
 ```
 
-Run `python3 -B scripts/select_cutover_baseline.py` from a checkout with enough first-parent history to identify the same rolling baseline. For example, to rehearse the schema 90-to-91 upgrade, use schema-90 binaries for the baseline and append `--baseline-schema 90 --expect-baseline-overlap`. Both API versions will read and write subscriptions on the migrated database. The rehearsal also verifies that the prior worker can sign and deliver an event for a subscription created with a recovery receipt.
+Run `python3 -B scripts/select_cutover_baseline.py` from a checkout with enough first-parent history to identify the same baseline. For a schema 122 to 131 rehearsal, supply matching schema-122 baseline binaries and add `--baseline-schema 122`. The rehearsal checks that the upgrade and rollback preserve historical feed and snapshot bytes, digests, and cursors. For a compatible schema 90 to 91 rehearsal, supply schema-90 baseline binaries and add `--baseline-schema 90 --expect-baseline-overlap`. Both API versions read and write subscriptions on the migrated database, and the prior worker signs an event for a subscription created with a recovery receipt.
 
 ## Connect existing compute endpoints
 
@@ -202,13 +208,11 @@ docker build --file deploy/container/Dockerfile --target gateway \
   --build-arg "SOURCE_REVISION=$(git rev-parse HEAD)" --tag tokencraft-gateway:0.1.0 .
 ```
 
-Run the image on your private ingress network. Supply the [hosted configuration](#run-behind-an-https-ingress) and mount the operator's catalog, binding files, and any private PostgreSQL CA read-only. The gateway runs as UID and GID 65532. Set `TOKENCRAFT_LISTEN_IP` to the private address or `0.0.0.0` inside its container so the ingress can reach it. A connector in another container uses a configured HTTPS origin.
+Run the image on your private ingress network. Supply the [production configuration](#run-behind-an-https-ingress) and mount the operator's catalog, binding files, and any private PostgreSQL CA read-only. The gateway runs as UID and GID 65532. Set `TOKENCRAFT_LISTEN_IP` to the private address or `0.0.0.0` inside its container so the ingress can reach it. A connector in another container uses a configured HTTPS origin.
 
-Use the same image with `--entrypoint admin-cli` and the argument `migrate` as a one-off job. Set `FOUNDATION_ENV` to the hosted environment and use the migration owner's verified database connection. Then run the API and worker roles from that image. The [Compose quickstart](setup.md#start-with-docker-compose) provides local synthetic inference with its own disposable state.
+Use the same image with `--entrypoint admin-cli` and the argument `migrate` as a one-off job. Set `FOUNDATION_ENV` to `staging` or `production` and use the migration owner's verified database connection. Then run the API and worker roles from that image. The [Compose quickstart](setup.md#start-with-docker-compose) provides local synthetic inference with its own disposable state.
 
 The **Container smoke** workflow builds both targets on pull requests, pushes to `main`, version tags, and manual runs. It verifies that the Docker context contains the native package inputs and checks the Linux image architecture, source revision, release profile, and matching package versions. A version tag must match the package version, for example `v0.1.0`. The workflow applies migrations with the gateway image and starts two API replicas and a separate worker using restricted PostgreSQL credentials. The private capacity probe verifies all three process identities and roles. The workflow checks that the replicas share the organization quota, accepted requests replay across replicas, and the worker completes the original request and records its usage once. It also exercises the demo's bundled connector and persistence across container recreation. The optional mount serves a launcher console built from the same revision. The smoke check verifies the API port, entry script, release manifest, public catalog, and OpenAPI document. Version tags and manual runs reload the archived gateway image and verify its image ID before upload. In the extracted CI artifact, run `sha256sum -c SHA256SUMS`, then load the tarball with `docker load -i tokencraft-gateway-0.1.0-linux-amd64.tar.gz` using the file's actual version.
-
-On pushes to `main` and pull requests, the Render build runs alongside the gateway and demo checks. It starts the Render image with separate restricted PostgreSQL logins over verified TLS. It verifies a synthetic request and checks that a restart preserves the gateway result, trace, and artifact bytes. It also retrieves an accepted connector job directly after restart, without submitting it again. Use the result of the entire workflow for release verification. Each pushed Git revision on `main` has its own concurrency group, so a newer push can start its checks while an earlier revision is still running. On tags and manual runs, the Render rehearsal must pass before the workflow creates and uploads the archive.
 
 ## Refresh reviewed rates
 
@@ -385,11 +389,24 @@ For an offline review, pass `--input kinovi-estimate.json`. Pair the result with
 
 To compare in USD, pass `--usd-nanos-per-credit` with an integer from your Kinovi billing terms. The report uses the estimated credits for the task and produces an exact total when the amount fits at nanodollar precision and the estimate has at most six fractional credit digits. Otherwise it flags the amount for review. Keep the original credit estimate, conversion terms, and probe as review evidence. Verify any per-second or per-generation schedule across its supported workload before applying an approved rate feed. [Kinovi billing](https://kinovi.ai/docs/credits-billing)
 
+## Enable the instance Admin dashboard
+
+Use the database operator's `admin-cli` on the instance to grant or revoke the existing staff role. Use the same database target as the gateway and set `TOKENCRAFT_OPERATOR_ID` to the desired user ID. A signed-in user can find their ID in `user.id` at `GET /v1/auth/me`.
+
+```sh
+admin-cli staff grant "$TOKENCRAFT_OPERATOR_ID"
+admin-cli staff revoke "$TOKENCRAFT_OPERATOR_ID"
+```
+
+An operator can open `/admin` from the console and drill down from accounts to projects and credentials. The report includes request counts, estimates and supplier settlements for the selected UTC dates. Key inventory also shows revocation and expiry, the recorded creator when available, and last activity. It reflects accounts in the connected gateway database. Self-hosted instances retain their own reporting.
+
+Schema 121 records the exact credential on new request admissions. Apply it with `admin-cli migrate` before deploying the updated gateway. During overlap, schema-120 replicas can continue admitting requests with principal-level attribution. Deploy the update to all admission replicas to consistently record exact credential IDs.
+
 ## Run behind an HTTPS ingress
 
-Set `FOUNDATION_ENV=production` or `FOUNDATION_ENV=staging` and set `TOKENCRAFT_CORE_CATALOG` to your operator-reviewed catalog. Both environments use the same hosted safeguards.
+Set `FOUNDATION_ENV=production` or `FOUNDATION_ENV=staging` and set `TOKENCRAFT_CORE_CATALOG` to your operator-reviewed catalog. Both environments use the same production safeguards for any operator.
 
-| Hosted configuration | Value |
+| Production setting | Value |
 | --- | --- |
 | `DATABASE_URL` | PostgreSQL TCP URL with `sslmode=verify-full`. Use the hostname on the server certificate and set `sslrootcert` in the URL when the server uses a private CA. |
 | `APP_BASE_URL` | HTTPS console origin, for example `https://console.example.com`. Use the origin without a path. |
@@ -397,9 +414,9 @@ Set `FOUNDATION_ENV=production` or `FOUNDATION_ENV=staging` and set `TOKENCRAFT_
 | `SESSION_SECRET`, `TOKENCRAFT_DEMO_PAYLOAD_KEY` | Generate a separate value for each with `openssl rand -hex 32`. Share the same values across replicas and preserve the payload key with the database backup. |
 | `TOKENCRAFT_CONTENT_ENCRYPTION_KEY`, `TOKENCRAFT_CONTENT_ENCRYPTION_READ_KEYS` | Optional settings for [rotating request content encryption](chat-history.md#rotate-the-request-content-encryption-key). Stage read keys on all API and worker replicas before promoting a new write key. |
 | `TOKENCRAFT_LISTEN_IP`, `API_GATEWAY_PORT` | Private HTTP listener. Defaults to `127.0.0.1:4000`. Set a literal IP explicitly if an ingress or probe needs to reach it from another container. |
-| `TOKENCRAFT_CORE_CATALOG`, binding registries | Configure the real services that will execute the offers. The hosted profile accepts connector-backed offers. |
+| `TOKENCRAFT_CORE_CATALOG`, binding registries | Configure the real services that will execute the offers. The production profiles accept connector-backed offers. |
 
-Apply migrations and grant runtime access before starting any hosted process. The binaries check the migration history before opening a listener. Run `api-gateway` with `TOKENCRAFT_PROCESS_ROLE=api` or `worker` for independent scaling. If the roles run on the same machine, assign distinct ports. [Database role setup](#separate-migration-and-runtime-roles)
+Apply migrations and grant runtime access before starting the API or worker. The binaries check the migration history before opening a listener. Run `api-gateway` with `TOKENCRAFT_PROCESS_ROLE=api` or `worker` for independent scaling. If the roles run on the same machine, assign distinct ports. [Database role setup](#separate-migration-and-runtime-roles)
 
 SIGTERM and SIGINT withdraw readiness and stop new worker claims. Each gateway allows up to 18 seconds for active HTTP responses and already-started background work to finish. If the window expires, the gateway exits with a failure status and the durable queues retain their lease and recovery state. Use the cell admission pause for a full deployment drain.
 
@@ -407,15 +424,15 @@ Each API replica bounds password hashing and verification to one to four concurr
 
 Avatar, file, and workflow image uploads share two decode slots per replica. The decoder accepts PNG, JPEG, WebP, and GIF up to 8,192 pixels on either axis and 33,554,432 pixels in total, within a 64 MiB decode allocation budget. Image processing capacity returns `503 image_processing_capacity` with `Retry-After: 2`. Workflow uploads verify the declared type against the image and retain the original file bytes and checksum.
 
-Terminate public TLS at your ingress and keep the gateway's HTTP listener private. Forward API requests and streaming response bodies without buffering. Replace incoming `X-Forwarded-For` with one literal client IP verified by the trusted ingress. The gateway omits invalid or repeated forwarding fields from session and audit metadata. Route worker `/ready` probes through the private network. Build the console with `VITE_API_BASE_URL` set to the public HTTPS gateway origin. Serve the console and API on the same site, such as `console.example.com` and `api.example.com`. Browsers send the session cookie to the API host. Credentialed CORS and session writes require the configured console origin. API keys work for non-browser clients.
+Terminate public TLS at the ingress and keep the gateway's HTTP listener private. Forward streaming responses without buffering. Replace incoming `X-Forwarded-For` with one literal client IP verified by the ingress and restrict worker `/ready` probes to the private network.
 
-When proxying the API on the console origin, forward `/ready` and `/v1/` to the gateway. The console can serve the release snapshot at `/openapi.json` and `/docs/openapi.json`. Run the read-only check from the release checkout after deployment. Supply the gateway origin separately so the check verifies the live contract even when the console serves a static snapshot.
+Build the console with `npm ci --ignore-scripts` and `npm run build` in `frontend/`. The build uses its own origin. Forward `/v1/` and `/ready` to the gateway, serve the release contract at `/docs/openapi.json` and `/openapi.json`, and use the page fallback for application routes. Serve release assets such as `/release.json` before applying the fallback.
 
-The Vercel configs restrict browser scripts to the console, Google Identity Services, and the hashed standalone design script. They also block framing and send explicit content-type and referrer policies. The gateway sends `Cache-Control: private, no-store` on scoped API responses and errors, including authentication, usage, artifacts, and conditional workflow reads. The static gateway OpenAPI and primitive schema documents opt in to a five-minute public TTL. Both Vercel configs disable edge caching on the API and readiness rewrites. After editing the standalone design HTML, refresh its hashes in both Vercel configs with `node scripts/console_security_headers.mjs --write`. [Vercel cache-control headers](https://vercel.com/docs/caching/cache-control-headers)
+Set `VITE_API_BASE_URL` at build time to use a separate HTTPS gateway. Place both origins on the same site, such as `console.example.com` and `api.example.com`. Set `APP_BASE_URL` to the console origin so browser CORS and session writes are scoped to it. The session cookie is bound to the API host.
 
-Pass the expected Git commit to verify source revisions as well as the contract. Release archives built with `native_package.py --source-revision` and container builds with `SOURCE_REVISION` stamp the gateway binary. Other gateway builds can set `TOKENCRAFT_SOURCE_REVISION` when compiling. The gateway sends `TokenCraft-Source-Revision` on its responses. Preserve that header through the ingress and console proxy. Set the same build variable when building the console, or enable Vercel's Git system environment variables, to emit `/release.json`. [Vercel system environment variables](https://vercel.com/docs/environment-variables/system-environment-variables#system-environment-variables)
+Run `node scripts/console_security_headers.mjs` for browser security headers, including the standalone design's content hashes. Pass `--api-origin https://api.example.com` when the console build targets a separate gateway. Apply the generated console headers to static content and the manifest headers to `/release.json`. Use the gateway's cache policy on proxied responses. Scoped API responses and errors use `Cache-Control: private, no-store`. The gateway OpenAPI and primitive schema allow a five-minute public TTL. Keep readiness responses fresh.
 
-Both checked-in Vercel build commands require a revision. When both revision variables are set, use the same SHA in each. The console serves `/release.json` as a non-storable static asset outside its page fallback. The hosted build records the SHA-256 of the compiled entry HTML and JavaScript and CSS bundles in the manifest.
+Use the same Git commit for console and gateway release builds. Set `TOKENCRAFT_SOURCE_REVISION` on the console and gateway build, or pass the revision through `native_package.py --source-revision` or the container's `SOURCE_REVISION` argument. Set `TOKENCRAFT_REQUIRE_SOURCE_REVISION=1` to require the console build stamp. Preserve the gateway's `TokenCraft-Source-Revision` header at the ingress. The console manifest records the entry HTML and JavaScript and CSS hashes.
 
 ```sh
 source_revision="$(git rev-parse HEAD)"
@@ -423,11 +440,7 @@ bash scripts/smoke_hosted_console.sh https://console.example.com https://api.exa
   "$source_revision" frontend/dist/release.json
 ```
 
-Use the manifest from the trusted console build that produced the deployed files. The check compares the deployed manifest with that build, then verifies the HTML-linked bundles and every listed asset. The Container smoke workflow runs the same checks against its running gateway and a hosted console build on loopback. It retains the tested `release.json` in a `tokencraft-hosted-release-manifest-*` artifact for each attempt on `main` and release runs. Use the artifact from the matching successful attempt when deploying those same console bytes.
-
-The revision check verifies health and the expected SHA in a single fresh, non-storable response from each origin. It checks the SHA on the live OpenAPI document and on sampled API responses at both origins. It requires fresh, private, non-storable denials from `/v1/auth/me` and `/v1/rate-limits`. It checks the media types and decoded SHA-256 digests of the console HTML and compiled JavaScript and CSS against the served manifest. When a trusted build manifest is supplied, the verifier accepts a cached copy of the static manifest with a `Cache-Control: no-store` response header and checks it against the trusted build. Without a trusted build manifest, the verifier also requires the served manifest to be fresh. Vercel automatically caches static files per deployment. [Vercel CDN cache](https://vercel.com/docs/caching/cdn-cache)
-
-The check compares both console copies and the running gateway with the release OpenAPI snapshot, compares the connector primitive registry at both origins, and verifies the console catalog bytes. Treat any mismatch as a failed release check.
+Use the manifest from the build that produced the deployed files. The read-only check compares both console copies and the running gateway with the release contract, checks source revisions and cache headers, and verifies asset digests. The Container smoke workflow runs this same check with a loopback proxy and retains the tested manifest in its `tokencraft-console-release-manifest-*` artifact for `main` and release builds.
 
 Before reopening submissions, pick an existing successful request with a gateway trace and a readable warm result. Inject a project key with `requests:read` and `usage:read` into `TOKENCRAFT_SMOKE_API_KEY`.
 
@@ -480,23 +493,6 @@ psql -X "service=tokencraft_migration" -v runtime_role=tokencraft_runtime \
 ```
 
 The [grant script](../deploy/postgres/grant-runtime.sql) grants access to the owner's application tables, views, sequences, and invoker functions. It gives the runtime role read-only access to the migration ledger and any schema compatibility declarations. Reapply it after each migration before sending traffic to the new replicas. Configure the API and worker with the runtime login in `DATABASE_URL`. Keep the migration login in the one-off deployment job.
-
-The Render launcher defaults `TOKENCRAFT_RENDER_MIGRATE_ON_START` to `false`. Apply the image's migrations and runtime grants in a separate step, then start the service with the runtime login. The gateway opens its listener after confirming schema compatibility. Use `/ready` as the Render health check.
-
-The root Dockerfile requires Render's `RENDER_GIT_COMMIT` build argument and stamps all three binaries with it. Pass `--build-arg RENDER_GIT_COMMIT="$(git rev-parse HEAD)"` when building the Render image locally. Set `TOKENCRAFT_LISTEN_IP=127.0.0.1` for a local startup rehearsal. On shutdown, the launcher gives the gateway up to 20 seconds to drain while the example connector remains available. It then stops the connector and removes any temporary state directory. An unexpected child exit or a forced stop produces a failure status. [Render default environment variables](https://render.com/docs/environment-variables) · [Render graceful shutdown](https://render.com/docs/deploys#graceful-shutdown)
-
-For a new disposable Render demo, set `TOKENCRAFT_RENDER_MIGRATE_ON_START=true`. Startup can initialize an empty `public` schema and can verify an already compatible schema. Upgrading an existing database uses `admin-cli migrate` during the [deployment cutover](#cut-over-without-schema-overlap).
-
-For a Render demo that needs to recover accepted connector jobs after restart, use the PostgreSQL receipt store. Create a dedicated, unprivileged login with its own credential. As the database owner, apply [grant-example-connector.sql](../deploy/postgres/grant-example-connector.sql), also available at `/opt/tokencraft/grant-example-connector.sql` in the Render image.
-
-```sh
-psql -X "service=tokencraft_migration" -v connector_role=tokencraft_example \
-  -f deploy/postgres/grant-example-connector.sql
-```
-
-Set `TOKENCRAFT_EXAMPLE_CONNECTOR_DATABASE_URL` to the new login's TLS URL with `sslmode=verify-full`. The launcher passes that URL and the connector service token to the connector. The table contains request digests, image shape, and output count. Back up `tokencraft_example.jobs` along with the gateway state and reapply the grant script after restoring it. The connector regenerates the same image bytes from those receipts.
-
-Keep the variable unset for disposable demos backed by temporary files. Before changing the store of a running demo, pause new admissions and let accepted connector jobs finish with their existing store.
 
 ## Shared artifact storage
 

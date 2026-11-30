@@ -2,7 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { useSearchParams } from "react-router-dom";
 import { Clock, Radio, RefreshCw } from "lucide-react";
 import { Badge, Button, Card, Input, Textarea } from "@/components/ui";
-import { demoEnabled, type ProjectScope } from "@/lib/gateway";
+import { gatewayEnabled, type ProjectScope } from "@/lib/gateway";
+import { outputSettingsSummary } from "@/lib/operation";
 import { comparisonApi, errorMessage, formatNanoUsd, providerLabel, usd, type HistoryFilters, type ModelQuote, type PromptMode, type Trace } from "./api";
 import { costStateNames, RequestHistoryFilters, statusNames } from "./RequestHistoryFilters";
 import { ProviderTrace } from "./ProviderTrace";
@@ -16,6 +17,7 @@ import { diagnosticFromUrl } from "@/surfaces/requests/historyDiagnostics";
 import { useRequestHistory } from "@/surfaces/requests/useRequestHistory";
 import { RequestHistoryError } from "@/surfaces/requests/RequestHistoryError";
 import { RequestsWorkspace } from "@/surfaces/requests/RequestsWorkspace";
+import { fundingLabel } from "@/surfaces/providers/consumerApi";
 import { WorkflowRunLink } from "@/surfaces/requests/WorkflowRunLink";
 import { QuoteExpiry, useQuoteExpired } from "./QuoteExpiry";
 import { ReceiptRecovery } from "./ReceiptRecovery";
@@ -148,7 +150,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
         key={trace.id}
         scope={scope}
         trace={trace}
-        showWorkflow={demoEnabled && isDashboard && !readOnly && Boolean(trace.app_ref)}
+        showWorkflow={gatewayEnabled && isDashboard && !readOnly && Boolean(trace.app_ref)}
         canceling={canceling || submitting}
         onCancel={readOnly ? undefined : cancel}
         canManageRequests={canManageRequests}
@@ -285,12 +287,15 @@ function TraceDetail({ trace, scope, showWorkflow, canceling, onCancel, canManag
   onContentRemoved?: (at: string) => void;
   onRefresh: () => void;
 }) {
+  const requestedOutput = outputSettingsSummary(trace.requested_output);
+  const appliedOutput = outputSettingsSummary(trace.applied_output);
   return (
     <div>
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border py-4">
         <CopyRequestId id={trace.id} />
         <div className="flex flex-wrap items-center gap-2">
           <Badge tone={trace.status === "succeeded" ? "green" : "muted"}>{statusNames[trace.status]}</Badge>
+          {trace.funding && <Badge tone="muted">{fundingLabel(trace.funding)}</Badge>}
           {trace.dispatch_paused && <Badge tone="amber">Dispatch paused by organization</Badge>}
           {trace.status === "awaiting_reconciliation" &&
             <Button type="button" size="sm" variant="outline" onClick={onRefresh}>Refresh status</Button>}
@@ -299,6 +304,13 @@ function TraceDetail({ trace, scope, showWorkflow, canceling, onCancel, canManag
             <Button type="button" size="sm" variant="outline" disabled={canceling} onClick={onCancel}>Cancel request</Button>}
         </div>
       </div>
+      {trace.funding?.mode === "provider_account" && trace.status === "failed" && (
+        <p role="status" className="mb-3 text-sm text-muted">
+          {trace.upstream?.error_code === "provider_rate_limited"
+            ? `Check your ${trace.funding.provider_name} account limits before requesting a fresh quote.`
+            : `Check your ${trace.funding.provider_name} key and account quota. The failed step shows the provider response category.`}
+        </p>
+      )}
       {showWorkflow && <WorkflowRunLink scope={scope} request={trace.id} />}
       {trace.recheck && trace.status === "awaiting_reconciliation" && (
         <ProviderRecheckControls scope={scope} requestId={trace.id} recheck={trace.recheck}
@@ -309,8 +321,13 @@ function TraceDetail({ trace, scope, showWorkflow, canceling, onCancel, canManag
         <div><dt className="text-muted">Model</dt><dd className="mt-1 font-medium">{trace.model}</dd></div>
         <div><dt className="text-muted">Client reference</dt><dd className="mt-1 break-all font-mono">{trace.client_ref ?? "—"}</dd></div>
         <div><dt className="text-muted">App reference</dt><dd className="mt-1 break-all font-mono">{trace.app_ref ?? "—"}</dd></div>
+        {trace.api_key_ref && <>
+          <div><dt className="text-muted">API key reference</dt><dd className="mt-1 break-all font-mono">{trace.api_key_ref}</dd></div>
+          <div><dt className="text-muted">Admitting credential</dt><dd className="mt-1 break-all font-mono">{trace.credential_id ?? "Unknown"}</dd></div>
+        </>}
         <div><dt className="text-muted">Provider</dt><dd className="mt-1">{providerLabel(trace.provider)}</dd></div>
-        <div><dt className="text-muted">Quoted estimate</dt><dd className="mt-1 font-mono">{usd(trace.estimated_usd_nanos)}</dd></div>
+        <div><dt className="text-muted">{trace.funding?.mode === "provider_account" ? "Provider estimate" : "Quoted estimate"}</dt>
+          <dd className="mt-1 font-mono">{usd(trace.estimated_usd_nanos)}</dd></div>
         <div><dt className="text-muted">{trace.upstream ? "Provider-reported cost" : "Mock provider reported"}</dt>
           <dd className="mt-1 font-mono">{trace.upstream ? formatNanoUsd(trace.upstream.reported_usd_nanos) : usd(trace.mock_reported_usd_nanos)}</dd>
         </div>
@@ -321,6 +338,14 @@ function TraceDetail({ trace, scope, showWorkflow, canceling, onCancel, canManag
           <dd className="mt-1 font-mono">{formatNanoUsd(trace.supplier_settlement.amount_usd_nanos)} · revision {trace.supplier_settlement.revision}</dd>
         </div>}
       </dl>
+      {(requestedOutput || appliedOutput) && (
+        <dl aria-label="Output settings" className="mt-3 grid gap-2 rounded-xl border border-border p-3 text-xs sm:grid-cols-2">
+          <div><dt className="text-muted">Requested output</dt>
+            <dd className="mt-1 break-words">{requestedOutput || "No overrides"}</dd></div>
+          <div><dt className="text-muted">Applied output</dt>
+            <dd className="mt-1 break-words">{appliedOutput || "No settings recorded"}</dd></div>
+        </dl>
+      )}
       {trace.correlation && (
         <dl aria-label="Trace correlation" className="mt-3 grid gap-2 rounded-xl border border-border p-3 text-xs sm:grid-cols-2">
           <div><dt className="text-muted">Gateway trace ID</dt>

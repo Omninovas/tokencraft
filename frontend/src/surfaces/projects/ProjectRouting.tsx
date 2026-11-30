@@ -1,19 +1,24 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { ChoicePicker } from "@/components/ChoicePicker";
-import { Button, Card, Input } from "@/components/ui";
+import { Button, Card, Input, Select } from "@/components/ui";
 import { errorMessage, gatewayRequest, isGatewayEndpointUnavailable, type ProjectScope } from "@/lib/gateway";
+import { operationLabels, type OperationKind } from "@/lib/operation";
 import {
   dollarText, maxMonthlyBudget, parseActiveRequestLimit, parseDataRequirements, parseDollarCap, parseToleratedPercent,
   policyRequestTimeoutMs, routeRankingNames,
   type ActiveRequestLimits, type ActiveRequests, type Bounds, type RoutingPolicy,
 } from "@/lib/routing-policy";
-import { comparisonApi, formatNanoUsd, providerLabel, usd, type Offer, type Provider, type Quote, type QuoteInput } from "@/surfaces/comparison/api";
+import { comparisonApi, formatNanoUsd, providerLabel, scopedModelCatalog, usd, type Offer, type Provider, type Quote, type QuoteInput } from "@/surfaces/comparison/api";
 import { OfferComparison } from "@/surfaces/comparison/OfferComparison";
 import { ProviderOrder, providerOrderValue } from "@/surfaces/comparison/ProviderOrder";
 
 import { PolicyInfo, ProjectDisclosure, routingDocsPath } from "./ProjectDisclosure";
 import { useProject } from "./ProjectScope";
+import {
+  outputFieldChoices, outputFieldLabels, outputFieldName, outputFields, outputOptionLabel, outputValues,
+  readOutputOptions, scopedOutputProfiles,
+} from "./outputDefaultChoices";
 import { providerOnboarding } from "./providers/provider-onboarding";
 import { usePolicyAutosave } from "./usePolicyAutosave";
 
@@ -22,6 +27,60 @@ const label = "block min-w-0 space-y-1 text-sm font-medium";
 const errorClass = "text-sm text-rose-600 dark:text-rose-300";
 const json = { "Content-Type": "application/json" };
 const resetDate = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
+const operationKinds = Object.keys(operationLabels) as OperationKind[];
+function OutputDefaults({ defaults, layer, accountId, projectId }: {
+  defaults: RoutingPolicy["output_defaults"]; layer: Layer; accountId: string; projectId?: string;
+}) {
+  const [catalog, setCatalog] = useState<{ profiles?: ReturnType<typeof scopedOutputProfiles> }>();
+  const [edits, setEdits] = useState<Partial<Record<OperationKind, ReturnType<typeof outputValues>>>>({});
+
+  useEffect(() => {
+    if (!projectId) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(policyRequestTimeoutMs)]);
+    scopedModelCatalog({ account_id: accountId, project_id: projectId }, signal).then((models) => {
+      if (!controller.signal.aborted) setCatalog({ profiles: scopedOutputProfiles(models) });
+    }).catch(() => {
+      if (!controller.signal.aborted) setCatalog({});
+    });
+    return () => controller.abort();
+  }, [accountId, projectId]);
+
+  const inherit = layer === "project" ? "Inherit organization" : "Use gateway default";
+  let status = "Choices reflect the current project’s accessible offers.";
+  if (!projectId) status = "Select a project to look up available output choices.";
+  else if (!catalog) status = "Loading the project catalog…";
+  else if (!catalog.profiles) status = "The project catalog is unavailable. You can keep or clear saved values.";
+  else if (catalog.profiles.size === 0) status = "The project catalog reported no output choices.";
+  return <div className="space-y-2">
+    <p className="text-xs text-muted" role="status">{status}</p>
+    {operationKinds.map((kind) => {
+      const selected = edits[kind] ?? outputValues(defaults?.[kind]);
+      const profiles = catalog?.profiles?.get(kind) ?? [];
+      const fields = outputFields.map((field) => ({ field, choices: outputFieldChoices(profiles, selected, field) }))
+        .filter(({ field, choices }) => selected[field] || choices.length);
+      if (!fields.length) return null;
+      return <details key={kind} className="rounded-md border border-border p-3">
+        <summary className="cursor-pointer text-sm font-medium">{operationLabels[kind]}</summary>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          {fields.map(({ field, choices }) => (
+            <label key={field} className={label}>{outputFieldLabels[field]}
+              <Select name={outputFieldName(kind, field)} value={selected[field]} onChange={(event) => {
+                const value = event.currentTarget.value;
+                setEdits((old) => ({ ...old, [kind]: { ...selected, [field]: value } }));
+              }}>
+                <option value="">{inherit}</option>
+                {selected[field] && !choices.includes(selected[field]) &&
+                  <option value={selected[field]}>{outputOptionLabel(field, selected[field])} (saved)</option>}
+                {choices.map((choice) => <option key={choice} value={choice}>{outputOptionLabel(field, choice)}</option>)}
+              </Select>
+            </label>
+          ))}
+        </div>
+      </details>;
+    })}
+  </div>;
+}
 type ProviderOptions = readonly (readonly [Provider, string])[];
 type RoutingOffer = Pick<Offer, "id" | "model" | "provider" | "pricing">;
 
@@ -43,7 +102,7 @@ function RoutingPolicyCard({ accountId, projectId, layer, onLayerChange }: {
   onLayerChange?: (layer: Layer) => void;
 }) {
   const scopedProject = layer === "project" ? projectId : undefined;
-  const scopeKey = JSON.stringify([accountId, layer, scopedProject]);
+  const scopeKey = JSON.stringify([accountId, layer, projectId]);
   const [inventory, setInventory] = useState<{ key: string; offers?: RoutingOffer[]; error?: string }>();
   const activeInventory = inventory?.key === scopeKey ? inventory : undefined;
 
@@ -178,6 +237,10 @@ function PolicyEditor({ accountId, projectId, layer, offers = [] }: { accountId:
     const dataRequirements = parseDataRequirements(String(values.get("allowed-regions") ?? ""), String(values.get("provider-retention") ?? ""));
     if (dataRequirements === undefined) return "Enter up to 16 unique lowercase region identifiers and a whole number of seconds.";
     if (dataRequirements) draft.data_requirements = dataRequirements;
+    for (const kind of operationKinds) {
+      const output = readOutputOptions(values, kind);
+      if (output) (draft.output_defaults ??= {})[kind] = output;
+    }
     return draft;
   }
 
@@ -261,6 +324,9 @@ function PolicyEditor({ accountId, projectId, layer, offers = [] }: { accountId:
               A value supplied by a request takes precedence. Blank project defaults inherit from the organization.
             </PolicyInfo>}>
             <BoundFields group="defaults" bounds={policy.defaults} />
+          </ProjectDisclosure>
+          <ProjectDisclosure title="Output defaults" description="Formats, quality, dimensions, and style by operation">
+            <OutputDefaults defaults={policy.output_defaults} layer={layer} accountId={accountId} projectId={projectId} />
           </ProjectDisclosure>
           <ProjectDisclosure title="Hard limits" description="Maximum ratio tolerance and estimated cost per request"
             help={<PolicyInfo title="hard limits" topic="policy-precedence">

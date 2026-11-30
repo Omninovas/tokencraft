@@ -1,0 +1,209 @@
+use chrono::{DateTime, Utc};
+use sqlx::{FromRow, PgPool};
+
+pub async fn contains_test_funding(pool: &PgPool) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM gateway_checkout_test_funding)")
+        .fetch_one(pool)
+        .await
+}
+
+#[derive(FromRow)]
+pub struct Topup {
+    pub id: String,
+    pub account_id: String,
+    pub processor: String,
+    pub merchant: String,
+    pub amount_cents: i64,
+    pub order_id: Option<String>,
+    pub checkout_url: Option<String>,
+    pub payment_id: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub credited_at: Option<DateTime<Utc>>,
+    pub refund_status: Option<String>,
+    pub refund_id: Option<String>,
+    pub refund_requested_at: Option<DateTime<Utc>>,
+}
+
+pub struct NewTopup<'a> {
+    pub id: &'a str,
+    pub account: &'a str,
+    pub intent: &'a str,
+    pub processor: &'a str,
+    pub merchant: &'a str,
+    pub cents: i64,
+}
+
+pub async fn record(pool: &PgPool, intent: NewTopup<'_>) -> sqlx::Result<Topup> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("INSERT INTO gateway_checkout_topups (id, account_id, intent_key, processor, merchant, amount_cents)
+                 VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (account_id, intent_key) DO NOTHING")
+        .bind(intent.id).bind(intent.account).bind(intent.intent).bind(intent.processor)
+        .bind(intent.merchant).bind(intent.cents).execute(&mut *tx).await?;
+    let row = sqlx::query_as(
+        "SELECT * FROM gateway_checkout_topups WHERE account_id = $1 AND intent_key = $2",
+    )
+    .bind(intent.account)
+    .bind(intent.intent)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+pub async fn store_link(pool: &PgPool, id: &str, order: &str, url: &str) -> sqlx::Result<Topup> {
+    sqlx::query_as("UPDATE gateway_checkout_topups SET order_id = $2, checkout_url = COALESCE(checkout_url, $3)
+                    WHERE id = $1 AND (order_id IS NULL OR order_id = $2) RETURNING *")
+        .bind(id).bind(order).bind(url).fetch_one(pool).await
+}
+
+pub async fn get(pool: &PgPool, account: &str, id: &str) -> sqlx::Result<Option<Topup>> {
+    sqlx::query_as("SELECT * FROM gateway_checkout_topups WHERE account_id = $1 AND id = $2")
+        .bind(account)
+        .bind(id)
+        .fetch_optional(pool)
+        .await
+}
+
+pub async fn find_intent(
+    pool: &PgPool,
+    account: &str,
+    intent: &str,
+) -> sqlx::Result<Option<Topup>> {
+    sqlx::query_as(
+        "SELECT * FROM gateway_checkout_topups WHERE account_id = $1 AND intent_key = $2",
+    )
+    .bind(account)
+    .bind(intent)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn history(pool: &PgPool, account: &str) -> sqlx::Result<Vec<Topup>> {
+    sqlx::query_as(
+        "SELECT * FROM gateway_checkout_topups WHERE account_id = $1
+                    ORDER BY created_at DESC, id DESC LIMIT 50",
+    )
+    .bind(account)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn capture(
+    pool: &PgPool,
+    row: &Topup,
+    order: &str,
+    payment: &str,
+    cents: i64,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar("SELECT gateway_checkout_capture($1,$2,$3,$4,$5,$6)")
+        .bind(&row.id)
+        .bind(&row.processor)
+        .bind(&row.merchant)
+        .bind(order)
+        .bind(payment)
+        .bind(cents)
+        .fetch_one(pool)
+        .await
+}
+
+pub async fn hold_refund(pool: &PgPool, topup: &Topup) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT gateway_checkout_hold_refund($1,$2)")
+        .bind(&topup.id)
+        .bind(&topup.account_id)
+        .fetch_one(pool)
+        .await
+}
+
+pub async fn observe_refund(
+    pool: &PgPool,
+    id: &str,
+    refund_id: &str,
+    status: &str,
+) -> sqlx::Result<()> {
+    sqlx::query("SELECT gateway_checkout_observe_refund($1,$2,$3)")
+        .bind(id)
+        .bind(refund_id)
+        .bind(status)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+#[derive(FromRow)]
+pub struct Event {
+    pub event_id: String,
+    pub order_id: String,
+    pub payment_id: Option<String>,
+}
+
+pub async fn ingest(
+    pool: &PgPool,
+    processor: &str,
+    merchant: &str,
+    event: &Event,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO gateway_checkout_events (processor,merchant,event_id,order_id,payment_id)
+                 VALUES ($1,$2,$3,$4,$5) ON CONFLICT (processor,merchant,event_id) DO NOTHING",
+    )
+    .bind(processor)
+    .bind(merchant)
+    .bind(&event.event_id)
+    .bind(&event.order_id)
+    .bind(&event.payment_id)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn due_events(
+    pool: &PgPool,
+    processor: &str,
+    merchant: &str,
+) -> sqlx::Result<Vec<Event>> {
+    sqlx::query_as("SELECT event_id,order_id,payment_id FROM gateway_checkout_events
+        WHERE processor = $1 AND merchant = $2 AND processed_at IS NULL AND retry_at <= clock_timestamp()
+        ORDER BY retry_at LIMIT 10")
+        .bind(processor).bind(merchant).fetch_all(pool).await
+}
+
+pub async fn find_order(
+    pool: &PgPool,
+    processor: &str,
+    merchant: &str,
+    order: &str,
+) -> sqlx::Result<Option<Topup>> {
+    sqlx::query_as("SELECT * FROM gateway_checkout_topups WHERE processor = $1 AND merchant = $2 AND order_id = $3")
+        .bind(processor).bind(merchant).bind(order).fetch_optional(pool).await
+}
+
+pub async fn finish_event(
+    pool: &PgPool,
+    processor: &str,
+    merchant: &str,
+    id: &str,
+    done: bool,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE gateway_checkout_events SET
+                  processed_at = CASE WHEN $4 THEN clock_timestamp() END,
+                  retry_at = clock_timestamp() + interval '15 seconds'
+                  WHERE processor = $1 AND merchant = $2 AND event_id = $3 AND processed_at IS NULL")
+        .bind(processor).bind(merchant).bind(id).bind(done).execute(pool).await?;
+    Ok(())
+}
+
+pub async fn claim_due_refunds(
+    pool: &PgPool,
+    processor: &str,
+    merchant: &str,
+) -> sqlx::Result<Vec<Topup>> {
+    sqlx::query_as("WITH due AS (
+                     SELECT id FROM gateway_checkout_topups
+                     WHERE processor = $1 AND merchant = $2 AND refund_status = 'pending'
+                       AND refund_retry_at <= clock_timestamp()
+                     ORDER BY refund_retry_at LIMIT 5 FOR UPDATE SKIP LOCKED
+                   )
+                   UPDATE gateway_checkout_topups t SET refund_retry_at = clock_timestamp() + interval '15 seconds'
+                   FROM due WHERE t.id = due.id RETURNING t.*")
+        .bind(processor).bind(merchant).fetch_all(pool).await
+}

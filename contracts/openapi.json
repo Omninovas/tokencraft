@@ -827,6 +827,414 @@
         ]
       }
     },
+    "/v1/admin/accounts": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List account usage on this instance",
+        "operationId": "listAdminAccountUsage",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive UTC date. Defaults to seven days before to.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive UTC date. Defaults to tomorrow in UTC.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The previous page's next_after, with the same account, project and dates.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPage_AccountUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/accounts/{account_id}/projects": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List project usage in an account",
+        "operationId": "listAdminProjectUsage",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Account ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive UTC date. Defaults to seven days before to.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive UTC date. Defaults to tomorrow in UTC.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The previous page's next_after, with the same account, project and dates.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPage_ProjectUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/accounts/{account_id}/projects/{project_id}/keys": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "summary": "List API credentials and their usage in a project",
+        "operationId": "listAdminCredentialUsage",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "path",
+            "description": "Account ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "path",
+            "description": "Project ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "description": "Inclusive UTC date. Defaults to seven days before to.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "description": "Exclusive UTC date. Defaults to tomorrow in UTC.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "The previous page's next_after, with the same account, project and dates.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPage_KeyUsage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/admin/cost-reconciliation": {
+      "get": {
+        "tags": [
+          "cost_reconciliation::admin"
+        ],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Cursor from the prior page",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "view",
+            "in": "query",
+            "description": "open, pending, or all",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff session required"
+          }
+        }
+      }
+    },
+    "/v1/admin/cost-reconciliation/{request}/rate-verification": {
+      "get": {
+        "tags": [
+          "cost_reconciliation::rate_verification"
+        ],
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Reconciliation case",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateVerificationView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff session required"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "cost_reconciliation::rate_verification"
+        ],
+        "operationId": "verify",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "Reconciliation case",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyRateInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RateVerificationView"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff console origin required"
+          },
+          "409": {
+            "description": "Billing evidence, catalog, or rate verification changed"
+          }
+        }
+      }
+    },
+    "/v1/admin/cost-reconciliation/{request}/reviews": {
+      "get": {
+        "tags": [
+          "cost_reconciliation::admin"
+        ],
+        "operationId": "history",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "TokenCraft request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/History"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff session required"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "cost_reconciliation::admin"
+        ],
+        "operationId": "review",
+        "parameters": [
+          {
+            "name": "request",
+            "in": "path",
+            "description": "TokenCraft request ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewEntry"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Staff console origin required"
+          },
+          "409": {
+            "description": "Evidence or review version changed"
+          }
+        }
+      }
+    },
     "/v1/api_status": {
       "get": {
         "tags": [
@@ -845,6 +1253,198 @@
             }
           }
         }
+      }
+    },
+    "/v1/assets": {
+      "post": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Upload a scoped generation input",
+        "description": "Send raw asset bytes with a declared type, length and SHA-256. Uploads are private to the project and client.",
+        "operationId": "uploadGenerationAsset",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-TokenCraft-Client-Ref",
+            "in": "header",
+            "description": "Authorized client reference.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "Content-Length",
+            "in": "header",
+            "description": "Byte length of the original asset.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "X-TokenCraft-Content-Sha256",
+            "in": "header",
+            "description": "Lowercase SHA-256 of the original asset.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Private asset reference.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadReceipt"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/assets/{asset_id}": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Read scoped generation asset metadata",
+        "description": "Return the upload receipt for an unexpired asset in the caller's exact project and client scope. Requires requests:submit.",
+        "operationId": "getGenerationAsset",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "asset_id",
+            "in": "path",
+            "description": "Asset ID from the upload receipt.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "X-TokenCraft-Client-Ref",
+            "in": "header",
+            "description": "Authorized client reference.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Private asset metadata.",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Private, no-store."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadReceipt"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Asset unavailable or expired in this scope.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ]
       }
     },
     "/v1/audio": {
@@ -1943,6 +2543,221 @@
         }
       }
     },
+    "/v1/billing/topups": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "history",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The latest checkout attempts for the account owner.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PurchaseHistory"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "create",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Stable key for one checkout intent.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Purchase"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The recorded checkout attempt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopupView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/billing/topups/{id}": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "status",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Checkout attempt ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current checkout status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopupView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/billing/topups/{id}/refund": {
+      "post": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "refund",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Checkout attempt ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Current refund status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopupView"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/catalog/models": {
       "get": {
         "tags": [
@@ -2377,6 +3192,26 @@
         ]
       }
     },
+    "/v1/commerce": {
+      "get": {
+        "tags": [
+          "billing"
+        ],
+        "operationId": "capabilities",
+        "responses": {
+          "200": {
+            "description": "Payment features offered by this deployment.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Commerce"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/connector-jobs/{id}/completion": {
       "post": {
         "tags": [
@@ -2416,6 +3251,237 @@
         "security": [
           {
             "connector_completion_token": []
+          }
+        ]
+      }
+    },
+    "/v1/consumer-credits": {
+      "get": {
+        "tags": [
+          "native"
+        ],
+        "operationId": "credits",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "request_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "include_activity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Account credit balance and optional scoped request charge.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreditSummary"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/consumer-providers": {
+      "get": {
+        "tags": [
+          "native"
+        ],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Approved options and connection metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Connection"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/consumer-providers/{provider}": {
+      "put": {
+        "tags": [
+          "native"
+        ],
+        "operationId": "connect",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Configured provider binding name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConnectInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The key is saved for the personal default project."
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "native"
+        ],
+        "operationId": "disconnect",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "description": "Configured provider binding name.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DisconnectInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Saved and retiring keys are revoked for this connection."
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
           }
         ]
       }
@@ -3020,6 +4086,175 @@
         ]
       }
     },
+    "/v1/inference": {
+      "post": {
+        "tags": [
+          "native"
+        ],
+        "summary": "Enqueue a speech, transcription, embeddings, or reranking operation.",
+        "operationId": "createConnectorInference",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Stable key for the request intent.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InferenceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The original admitted job.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedRequest"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "The inference job was admitted.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          },
+          {
+            "project_api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/inference/batches": {
+      "post": {
+        "tags": [
+          "native"
+        ],
+        "summary": "Admit a collection of connector operations using the shared request scheduler.",
+        "operationId": "createConnectorInferenceBatch",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Replay this key with the same request list to recover admission.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BatchRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The original batch.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchView"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Batch admission started.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          },
+          {
+            "project_api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/inference/batches/{id}": {
+      "get": {
+        "tags": [
+          "native"
+        ],
+        "summary": "Read batch admission and child status within the request's project and client scope.",
+        "operationId": "getConnectorInferenceBatch",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Batch ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Batch and child request status.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchView"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "api_key": []
+          },
+          {
+            "project_api_key": []
+          }
+        ]
+      }
+    },
     "/v1/invitations/{code_or_token}": {
       "get": {
         "tags": [
@@ -3114,6 +4349,181 @@
         "security": [
           {
             "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/messages": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "summary": "Run an Anthropic Messages request through TokenCraft's scoped inference gateway.",
+        "operationId": "createAnthropicMessage",
+        "parameters": [
+          {
+            "name": "x-api-key",
+            "in": "header",
+            "description": "Alternative to the TokenCraft bearer key.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Stable key for the request intent.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "X-TokenCraft-Client-Ref",
+            "in": "header",
+            "description": "Authorized client reference.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "X-TokenCraft-Max-Cost-Nanos",
+            "in": "header",
+            "description": "Estimated price cap in nano-USD.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMessage"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Buffered message or Anthropic server-sent events.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Native request status URL."
+              },
+              "TokenCraft-Request-Id": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Canonical request identifier."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnthropicMessage"
+                }
+              },
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Message request error.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "summary": "List project models for compatible API clients",
+        "description": "Uses the same project restrictions as the native model catalog. The native catalog includes detailed capability information.",
+        "operationId": "listCompatibleModels",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Project-visible model identifiers in the compatible list format.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompatibleModels"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
           }
         ]
       }
@@ -4577,6 +5987,141 @@
         ]
       }
     },
+    "/v1/provider-runs": {
+      "post": {
+        "tags": [
+          "native"
+        ],
+        "operationId": "submit",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "Stable key for the quoted intent.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubmitInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Existing request receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedRequest"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Accepted provider request.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
+    "/v1/provider-runs/quote": {
+      "post": {
+        "tags": [
+          "native"
+        ],
+        "operationId": "preview",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Signed quote with one explicit funding option.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ModelQuote"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "session_cookie": []
+          }
+        ]
+      }
+    },
     "/v1/quotes": {
       "post": {
         "tags": [
@@ -4843,6 +6388,33 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "api_key_ref",
+            "in": "query",
+            "description": "Stable project service principal or account API key.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "credential_id",
+            "in": "query",
+            "description": "Exact credential that originally admitted the request.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "api_key_unattributed",
+            "in": "query",
+            "description": "Only requests without API key attribution.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {
@@ -5128,6 +6700,89 @@
         ]
       }
     },
+    "/v1/requests/receipt": {
+      "get": {
+        "tags": [
+          "native"
+        ],
+        "summary": "Recover a receipt after an interrupted submission",
+        "description": "Read-only lookup within the original project's authenticated actor and client scope. When a lookup completes without a receipt, the gateway reports when it checked under the admission lock. Retry the original intent and idempotency key if admission is uncertain.",
+        "operationId": "recoverGatewayRequestReceipt",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "description": "The original submission key.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The original request receipt.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AcceptedRequest"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No receipt found for this key and scope.",
+            "headers": {
+              "TokenCraft-Receipt-Checked-At": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Gateway lookup time in RFC 3339 after any matching in-flight admission finished."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
     "/v1/requests/{id}": {
       "get": {
         "tags": [
@@ -5359,6 +7014,93 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/RequestErrorResponse"
+          }
+        },
+        "security": [
+          {
+            "project_api_key": []
+          },
+          {
+            "session_cookie": []
+          },
+          {
+            "api_key": []
+          }
+        ]
+      }
+    },
+    "/v1/requests/{id}/artifacts/{slot}/metadata": {
+      "get": {
+        "tags": [
+          "media"
+        ],
+        "summary": "Read metadata for a reusable result artifact",
+        "description": "Reads metadata for a warm or retained artifact in the exact project and client scope.",
+        "operationId": "getGenerationArtifactMetadata",
+        "parameters": [
+          {
+            "name": "account_id",
+            "in": "query",
+            "description": "Account ID for session callers. A bearer key already carries its account.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "project_id",
+            "in": "query",
+            "description": "Project ID. Sessions without this value use their account's default project.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Source request ID.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "slot",
+            "in": "path",
+            "description": "Artifact slot.",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "X-TokenCraft-Client-Ref",
+            "in": "header",
+            "description": "Authorized client reference.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Reusable artifact metadata.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactInputMetadata"
                 }
               }
             }
@@ -6500,6 +8242,24 @@
             }
           },
           {
+            "name": "api_key_ref",
+            "in": "query",
+            "description": "Stable project service principal or account API key.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "credential_id",
+            "in": "query",
+            "description": "Exact credential that originally admitted the request.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "provider",
             "in": "query",
             "required": false,
@@ -6518,7 +8278,7 @@
           {
             "name": "group_by",
             "in": "query",
-            "description": "Group results by provider, model, client, app, or UTC day. Defaults to provider.",
+            "description": "Group results by provider, model, client, app, API key, or UTC day. Defaults to provider.",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/GroupBy"
@@ -6858,6 +8618,40 @@
           }
         }
       },
+      "AccountUsage": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "status",
+          "requests",
+          "estimated_usd_nanos"
+        ],
+        "properties": {
+          "estimated_usd_nanos": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          },
+          "supplier_settled_usd_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "AccountUserInfo": {
         "type": "object",
         "required": [
@@ -6921,6 +8715,177 @@
           "connector_queue"
         ]
       },
+      "AdminPage_AccountUsage": {
+        "type": "object",
+        "required": [
+          "rows"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "status",
+                "requests",
+                "estimated_usd_nanos"
+              ],
+              "properties": {
+                "estimated_usd_nanos": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "supplier_settled_usd_nanos": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "AdminPage_KeyUsage": {
+        "type": "object",
+        "required": [
+          "rows"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "api_key_ref",
+                "label",
+                "status",
+                "requests",
+                "estimated_usd_nanos"
+              ],
+              "properties": {
+                "api_key_ref": {
+                  "type": "string"
+                },
+                "created_by_user_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "estimated_usd_nanos": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "last_used_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "supplier_settled_usd_nanos": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "AdminPage_ProjectUsage": {
+        "type": "object",
+        "required": [
+          "rows"
+        ],
+        "properties": {
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "requests",
+                "estimated_usd_nanos",
+                "historical_project_key_requests"
+              ],
+              "properties": {
+                "estimated_usd_nanos": {
+                  "type": "string"
+                },
+                "historical_project_key_requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "requests": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "supplier_settled_usd_nanos": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
       "AdvisorDecision": {
         "type": "object",
         "required": [
@@ -6941,6 +8906,598 @@
           },
           "used_advisor": {
             "type": "boolean"
+          }
+        }
+      },
+      "AnthropicClientMetadata": {
+        "type": "object",
+        "description": "Client attribution accepted at the wire boundary and omitted from routed inference.",
+        "properties": {
+          "user_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 512
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnthropicClientTool": {
+        "type": "object",
+        "required": [
+          "name",
+          "input_schema"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "input_schema": {
+            "type": "object"
+          },
+          "name": {
+            "type": "string"
+          },
+          "strict": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnthropicClientToolChoice": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "disable_parallel_tool_use": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "auto"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "disable_parallel_tool_use": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "any"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "disable_parallel_tool_use": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "none"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AnthropicDocumentSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "media_type",
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "media_type": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "base64"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "file_id",
+              "type"
+            ],
+            "properties": {
+              "file_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AnthropicImageSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "media_type",
+              "data",
+              "type"
+            ],
+            "properties": {
+              "data": {
+                "type": "string"
+              },
+              "media_type": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "base64"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "url",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "url"
+                ]
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "file_id",
+              "type"
+            ],
+            "properties": {
+              "file_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AnthropicInputContent": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicInputPart"
+            }
+          }
+        ]
+      },
+      "AnthropicInputMessage": {
+        "type": "object",
+        "required": [
+          "role",
+          "content"
+        ],
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/AnthropicInputContent"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AnthropicInputRole"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnthropicInputPart": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "source",
+              "type"
+            ],
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/AnthropicImageSource"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "source",
+              "type"
+            ],
+            "properties": {
+              "source": {
+                "$ref": "#/components/schemas/AnthropicDocumentSource"
+              },
+              "title": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "document"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "asset",
+              "type"
+            ],
+            "properties": {
+              "asset": {
+                "$ref": "#/components/schemas/AssetReference"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "asset"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "input",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "input": {
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_use"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "tool_use_id",
+              "type"
+            ],
+            "properties": {
+              "content": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/AnthropicSystem"
+                  }
+                ]
+              },
+              "is_error": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "tool_use_id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_result"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AnthropicInputRole": {
+        "type": "string",
+        "enum": [
+          "user",
+          "assistant"
+        ]
+      },
+      "AnthropicMessage": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "role",
+          "model",
+          "content",
+          "usage"
+        ],
+        "properties": {
+          "content": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicOutputBlock"
+            }
+          },
+          "id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "stop_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stop_sequence": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "type": {
+            "type": "string"
+          },
+          "usage": {
+            "$ref": "#/components/schemas/AnthropicUsage"
+          }
+        }
+      },
+      "AnthropicOutputBlock": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "input",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "input": {
+                "type": "object"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "tool_use"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AnthropicOutputConfig": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnthropicOutputFormat"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "AnthropicOutputFormat": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "schema",
+              "type"
+            ],
+            "properties": {
+              "schema": {
+                "type": "object"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "json_schema"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AnthropicSystem": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicSystemText"
+            }
+          }
+        ]
+      },
+      "AnthropicSystemText": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AnthropicUsage": {
+        "type": "object",
+        "required": [
+          "input_tokens",
+          "output_tokens"
+        ],
+        "properties": {
+          "input_tokens": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "output_tokens": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -7079,6 +9636,40 @@
         "type": "string",
         "format": "binary"
       },
+      "ArtifactInputMetadata": {
+        "type": "object",
+        "required": [
+          "content_type",
+          "byte_length",
+          "sha256"
+        ],
+        "properties": {
+          "byte_length": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "image_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "image_width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        }
+      },
       "ArtifactOutput": {
         "type": "object",
         "required": [
@@ -7124,6 +9715,67 @@
             "format": "int32"
           }
         }
+      },
+      "AssetReference": {
+        "type": "object",
+        "required": [
+          "kind",
+          "source"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/InputKind"
+          },
+          "source": {
+            "$ref": "#/components/schemas/AssetSource"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AssetSource": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "id",
+              "type"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "upload"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "request_id",
+              "slot",
+              "type"
+            ],
+            "properties": {
+              "request_id": {
+                "type": "string"
+              },
+              "slot": {
+                "type": "integer",
+                "format": "int32"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "artifact"
+                ]
+              }
+            }
+          }
+        ]
       },
       "AttemptState": {
         "type": "string",
@@ -7398,6 +10050,67 @@
           }
         }
       },
+      "BatchRequest": {
+        "type": "object",
+        "required": [
+          "requests"
+        ],
+        "properties": {
+          "requests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InferenceRequest"
+            },
+            "maxItems": 32,
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false
+      },
+      "BatchStatus": {
+        "type": "string",
+        "enum": [
+          "submitting",
+          "in_progress",
+          "completed"
+        ]
+      },
+      "BatchView": {
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "item_count",
+          "status",
+          "status_url",
+          "items"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_count": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ItemView"
+            }
+          },
+          "status": {
+            "$ref": "#/components/schemas/BatchStatus"
+          },
+          "status_url": {
+            "type": "string"
+          }
+        }
+      },
       "BudgetPage": {
         "type": "object",
         "required": [
@@ -7512,6 +10225,90 @@
         "type": "object",
         "additionalProperties": false
       },
+      "Case": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "provider",
+          "model",
+          "offer_id",
+          "estimated_usd_nanos",
+          "state",
+          "revision",
+          "review_version",
+          "review_status",
+          "created_at"
+        ],
+        "properties": {
+          "amount_usd_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "applied_aspect_ratio": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "catalog_revision": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "estimated_usd_nanos": {
+            "type": "string"
+          },
+          "evidence": {},
+          "model": {
+            "type": "string"
+          },
+          "offer_id": {
+            "type": "string"
+          },
+          "output_size": {},
+          "provider": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "review_status": {
+            "type": "string"
+          },
+          "review_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "state": {
+            "type": "string"
+          },
+          "upstream_model": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workload": {}
+        }
+      },
       "Catalog": {
         "type": "object",
         "required": [
@@ -7556,6 +10353,13 @@
               }
             }
           }
+        ]
+      },
+      "CatalogRateStatus": {
+        "type": "string",
+        "enum": [
+          "unverified",
+          "verified"
         ]
       },
       "ChangeEmailBody": {
@@ -7620,15 +10424,113 @@
       "ChatAssistantMessage": {
         "type": "object",
         "required": [
-          "role",
-          "content"
+          "role"
         ],
         "properties": {
+          "audio": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatAudioOutput"
+              }
+            ]
+          },
           "content": {
-            "type": "string"
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatImageOutput"
+            }
           },
           "role": {
             "type": "string"
+          },
+          "tool_calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatToolCall"
+            }
+          }
+        }
+      },
+      "ChatAudioFormat": {
+        "type": "string",
+        "enum": [
+          "wav",
+          "mp3",
+          "ogg",
+          "flac",
+          "opus",
+          "pcm16"
+        ]
+      },
+      "ChatAudioInput": {
+        "type": "object",
+        "required": [
+          "data",
+          "format"
+        ],
+        "properties": {
+          "data": {
+            "type": "string"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ChatAudioFormat"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatAudioOptions": {
+        "type": "object",
+        "required": [
+          "voice",
+          "format"
+        ],
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/ChatAudioFormat"
+          },
+          "voice": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatAudioOutput": {
+        "type": "object",
+        "properties": {
+          "data": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "expires_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "transcript": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -7694,6 +10596,118 @@
           }
         }
       },
+      "ChatContentPart": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "image_url",
+              "type"
+            ],
+            "properties": {
+              "image_url": {
+                "$ref": "#/components/schemas/ChatImageUrl"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image_url"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "input_audio",
+              "type"
+            ],
+            "properties": {
+              "input_audio": {
+                "$ref": "#/components/schemas/ChatAudioInput"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "input_audio"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "video_url",
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "video_url"
+                ]
+              },
+              "video_url": {
+                "$ref": "#/components/schemas/ChatVideoUrl"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "file",
+              "type"
+            ],
+            "properties": {
+              "file": {
+                "$ref": "#/components/schemas/ChatFileInput"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "file"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "asset",
+              "type"
+            ],
+            "properties": {
+              "asset": {
+                "$ref": "#/components/schemas/AssetReference"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "asset"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "ChatErrorDetail": {
         "type": "object",
         "required": [
@@ -7730,28 +10744,208 @@
           }
         }
       },
-      "ChatMessage": {
+      "ChatFileInput": {
         "type": "object",
         "required": [
-          "role",
-          "content"
+          "file_data"
         ],
         "properties": {
-          "content": {
+          "file_data": {
             "type": "string"
           },
-          "role": {
-            "$ref": "#/components/schemas/ChatMessageRole"
+          "filename": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false
       },
+      "ChatFunctionCall": {
+        "type": "object",
+        "required": [
+          "name",
+          "arguments"
+        ],
+        "properties": {
+          "arguments": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatFunctionDefinition": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "parameters": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "strict": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatFunctionName": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatImageDetail": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "low",
+          "high"
+        ]
+      },
+      "ChatImageOutput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "image_url",
+              "type"
+            ],
+            "properties": {
+              "image_url": {
+                "$ref": "#/components/schemas/ChatImageOutputUrl"
+              },
+              "index": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "image_url"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ChatImageOutputUrl": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "ChatImageUrl": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "detail": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatImageDetail"
+              }
+            ]
+          },
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatMessage": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "content": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatMessageContent"
+              }
+            ]
+          },
+          "role": {
+            "$ref": "#/components/schemas/ChatMessageRole"
+          },
+          "tool_call_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tool_calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatToolCall"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatMessageContent": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatContentPart"
+            }
+          }
+        ]
+      },
       "ChatMessageRole": {
         "type": "string",
         "enum": [
+          "developer",
           "system",
           "user",
-          "assistant"
+          "assistant",
+          "tool"
         ]
       },
       "ChatOptions": {
@@ -7774,6 +10968,102 @@
         },
         "additionalProperties": false
       },
+      "ChatOutputModality": {
+        "type": "string",
+        "enum": [
+          "text",
+          "image",
+          "audio"
+        ]
+      },
+      "ChatOutputSchema": {
+        "type": "object",
+        "required": [
+          "name",
+          "schema"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "schema": {
+            "type": "object"
+          },
+          "strict": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatParameters": {
+        "type": "object",
+        "properties": {
+          "audio": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatAudioOptions"
+              }
+            ],
+            "default": null
+          },
+          "modalities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatOutputModality"
+            },
+            "default": []
+          },
+          "parallel_tool_calls": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "response_format": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatResponseFormat"
+              }
+            ],
+            "default": null
+          },
+          "tool_choice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatToolChoice"
+              }
+            ],
+            "default": null
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatTool"
+            },
+            "default": []
+          }
+        },
+        "additionalProperties": false
+      },
       "ChatRequest": {
         "type": "object",
         "required": [
@@ -7781,6 +11071,16 @@
           "messages"
         ],
         "properties": {
+          "audio": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatAudioOptions"
+              }
+            ]
+          },
           "max_completion_tokens": {
             "type": [
               "integer",
@@ -7806,9 +11106,15 @@
             "items": {
               "$ref": "#/components/schemas/ChatMessage"
             },
-            "description": "Plain-text messages, including at least one user message.",
+            "description": "Messages with typed content and tools, including at least one user message.",
             "maxItems": 16,
             "minItems": 1
+          },
+          "modalities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatOutputModality"
+            }
           },
           "model": {
             "type": "string",
@@ -7823,6 +11129,22 @@
             "description": "This endpoint accepts one completion per request.",
             "maximum": 1,
             "minimum": 1
+          },
+          "parallel_tool_calls": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "response_format": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatResponseFormat"
+              }
+            ]
           },
           "stream": {
             "type": [
@@ -7850,6 +11172,22 @@
             "maximum": 2,
             "minimum": 0
           },
+          "tool_choice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatToolChoice"
+              }
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatTool"
+            }
+          },
           "top_p": {
             "type": [
               "number",
@@ -7861,20 +11199,92 @@
           }
         }
       },
+      "ChatResponseFormat": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "json_object"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "json_schema",
+              "type"
+            ],
+            "properties": {
+              "json_schema": {
+                "$ref": "#/components/schemas/ChatOutputSchema"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "json_schema"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "ChatResult": {
         "type": "object",
         "required": [
           "text"
         ],
         "properties": {
+          "audio": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ChatAudioOutput"
+              }
+            ]
+          },
           "finish_reason": {
             "type": [
               "string",
               "null"
             ]
           },
+          "images": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatImageOutput"
+            }
+          },
           "text": {
             "type": "string"
+          },
+          "tool_calls": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChatToolCall"
+            }
           }
         }
       },
@@ -7907,6 +11317,150 @@
           "total_tokens": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "ChatTool": {
+        "type": "object",
+        "required": [
+          "type",
+          "function"
+        ],
+        "properties": {
+          "function": {
+            "$ref": "#/components/schemas/ChatFunctionDefinition"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ChatToolType"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatToolCall": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "function"
+        ],
+        "properties": {
+          "function": {
+            "$ref": "#/components/schemas/ChatFunctionCall"
+          },
+          "id": {
+            "type": "string"
+          },
+          "type": {
+            "$ref": "#/components/schemas/ChatToolType"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChatToolChoice": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ChatToolChoiceMode"
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "function"
+            ],
+            "properties": {
+              "function": {
+                "$ref": "#/components/schemas/ChatFunctionName"
+              },
+              "type": {
+                "$ref": "#/components/schemas/ChatToolType"
+              }
+            }
+          }
+        ]
+      },
+      "ChatToolChoiceMode": {
+        "type": "string",
+        "enum": [
+          "auto",
+          "none",
+          "required"
+        ]
+      },
+      "ChatToolType": {
+        "type": "string",
+        "enum": [
+          "function"
+        ]
+      },
+      "ChatVideoUrl": {
+        "type": "object",
+        "required": [
+          "url"
+        ],
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Commerce": {
+        "type": "object",
+        "required": [
+          "managed_credits",
+          "checkout"
+        ],
+        "properties": {
+          "checkout": {
+            "type": "boolean"
+          },
+          "managed_credits": {
+            "type": "boolean"
+          }
+        }
+      },
+      "CompatibleModel": {
+        "type": "object",
+        "required": [
+          "id",
+          "object",
+          "created",
+          "owned_by"
+        ],
+        "properties": {
+          "created": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Zero when the operator has no model publication timestamp.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "object": {
+            "type": "string"
+          },
+          "owned_by": {
+            "type": "string",
+            "description": "Unknown when the catalog does not declare a model owner."
+          }
+        }
+      },
+      "CompatibleModels": {
+        "type": "object",
+        "required": [
+          "object",
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CompatibleModel"
+            }
+          },
+          "object": {
+            "type": "string"
           }
         }
       },
@@ -7975,6 +11529,74 @@
           },
           "step_id": {
             "type": "string"
+          }
+        }
+      },
+      "ConnectInput": {
+        "type": "object",
+        "required": [
+          "expected_version",
+          "key"
+        ],
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "key": {
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "additionalProperties": false
+      },
+      "Connection": {
+        "type": "object",
+        "required": [
+          "provider",
+          "binding",
+          "name",
+          "key_help_url",
+          "models",
+          "managed_models",
+          "version",
+          "status",
+          "can_connect"
+        ],
+        "properties": {
+          "binding": {
+            "type": "string"
+          },
+          "can_connect": {
+            "type": "boolean"
+          },
+          "key_help_url": {
+            "type": "string"
+          },
+          "managed_models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
+          },
+          "status": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
           }
         }
       },
@@ -8163,6 +11785,96 @@
           }
         }
       },
+      "CreateMessage": {
+        "type": "object",
+        "required": [
+          "model",
+          "max_tokens",
+          "messages"
+        ],
+        "properties": {
+          "max_tokens": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicInputMessage"
+            }
+          },
+          "metadata": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnthropicClientMetadata"
+              }
+            ]
+          },
+          "model": {
+            "type": "string"
+          },
+          "output_config": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnthropicOutputConfig"
+              }
+            ]
+          },
+          "stream": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "system": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnthropicSystem"
+              }
+            ]
+          },
+          "temperature": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "tool_choice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AnthropicClientToolChoice"
+              }
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AnthropicClientTool"
+            }
+          },
+          "top_p": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
       "CreateResponse": {
         "type": "object",
         "required": [
@@ -8191,6 +11903,12 @@
             "type": "string",
             "description": "Configured TokenCraft chat model alias."
           },
+          "parallel_tool_calls": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
           "store": {
             "type": [
               "boolean",
@@ -8210,6 +11928,32 @@
               "null"
             ],
             "format": "double"
+          },
+          "text": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ResponsesTextOptions"
+              }
+            ]
+          },
+          "tool_choice": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ResponsesToolChoice"
+              }
+            ]
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResponsesTool"
+            }
           },
           "top_p": {
             "type": [
@@ -8301,6 +12045,96 @@
           }
         }
       },
+      "CreditActivity": {
+        "type": "object",
+        "required": [
+          "request_id",
+          "project_id",
+          "amount_usd_nanos",
+          "posted_at"
+        ],
+        "properties": {
+          "amount_usd_nanos": {
+            "type": "string"
+          },
+          "posted_at": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          }
+        }
+      },
+      "CreditCharge": {
+        "type": "object",
+        "required": [
+          "amount_usd_nanos",
+          "status"
+        ],
+        "properties": {
+          "amount_usd_nanos": {
+            "type": "string"
+          },
+          "charged_usd_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
+      "CreditSummary": {
+        "type": "object",
+        "required": [
+          "currency",
+          "posted_usd_nanos",
+          "reserved_usd_nanos",
+          "available_usd_nanos",
+          "admissions_paused"
+        ],
+        "properties": {
+          "admissions_paused": {
+            "type": "boolean"
+          },
+          "available_usd_nanos": {
+            "type": "string"
+          },
+          "currency": {
+            "type": "string"
+          },
+          "posted_usd_nanos": {
+            "type": "string"
+          },
+          "recent_charges": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/CreditActivity"
+            }
+          },
+          "request": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CreditCharge"
+              }
+            ]
+          },
+          "reserved_usd_nanos": {
+            "type": "string"
+          }
+        }
+      },
       "DataHandling": {
         "type": "object",
         "description": "Operator declaration for the full upstream path, including a downstream aggregator.",
@@ -8351,6 +12185,15 @@
         },
         "additionalProperties": false
       },
+      "Decision": {
+        "type": "string",
+        "enum": [
+          "open",
+          "acknowledged",
+          "price_review",
+          "closed"
+        ]
+      },
       "DeliveryInput": {
         "type": "object",
         "required": [
@@ -8359,6 +12202,39 @@
         "properties": {
           "webhook_subscription_id": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Dimensions": {
+        "type": "object",
+        "required": [
+          "width",
+          "height"
+        ],
+        "properties": {
+          "height": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "width": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "DisconnectInput": {
+        "type": "object",
+        "required": [
+          "expected_version"
+        ],
+        "properties": {
+          "expected_version": {
+            "type": "integer",
+            "format": "int32"
           }
         },
         "additionalProperties": false
@@ -8462,6 +12338,34 @@
           "provider_reconciled"
         ]
       },
+      "EvidenceEntry": {
+        "type": "object",
+        "required": [
+          "revision",
+          "state",
+          "recorded_at"
+        ],
+        "properties": {
+          "amount_usd_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {},
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      },
       "ExportSnapshot": {
         "type": "object",
         "required": [
@@ -8536,6 +12440,97 @@
             ]
           }
         }
+      },
+      "Feature": {
+        "type": "string",
+        "enum": [
+          "tool_calls",
+          "structured_output",
+          "text_output",
+          "image_output",
+          "audio_output"
+        ]
+      },
+      "Funding": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "provider",
+              "provider_name",
+              "mode"
+            ],
+            "properties": {
+              "binding": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "managed_wallet_estimate_usd_nanos": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int64",
+                "description": "The amount eligible for a hosted wallet reservation."
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "managed_credits"
+                ]
+              },
+              "provider": {
+                "$ref": "#/components/schemas/Provider"
+              },
+              "provider_name": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "provider",
+              "provider_name",
+              "tokencraft_credits_spent",
+              "mode"
+            ],
+            "properties": {
+              "binding": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "provider_account"
+                ]
+              },
+              "provider": {
+                "$ref": "#/components/schemas/Provider"
+              },
+              "provider_name": {
+                "type": "string"
+              },
+              "tokencraft_credits_spent": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            }
+          }
+        ]
+      },
+      "FundingMode": {
+        "type": "string",
+        "enum": [
+          "managed_credits",
+          "provider_account"
+        ]
       },
       "GatewayError": {
         "type": "object",
@@ -8626,6 +12621,24 @@
             "format": "date-time",
             "description": "Last instant before which this scoped quote can admit a new request."
           },
+          "fallback_max_estimated_usd_nanos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Monthly budget reservation for the selected offer and approved alternatives."
+          },
+          "funding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Funding"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -8635,6 +12648,24 @@
           },
           "input": {
             "$ref": "#/components/schemas/GatewayQuoteInput"
+          },
+          "model_rating": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelCommunityRating",
+                "description": "Public community rating for the quoted model."
+              }
+            ]
+          },
+          "other_supported_offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/QuoteCandidate"
+            },
+            "description": "Other eligible offers for the same model and applied output shape, in quote order."
           },
           "performance_window": {
             "oneOf": [
@@ -8699,6 +12730,13 @@
               }
             ]
           },
+          "fallback_offer_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ordered same-model alternatives approved for this scoped native quote."
+          },
           "max_total_usd_nanos": {
             "type": [
               "integer",
@@ -8729,6 +12767,27 @@
           "model": {
             "type": "string",
             "description": "A catalog model ID, or \"auto\" on the scoped gateway."
+          },
+          "offer_thresholds": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OfferThresholds",
+                "description": "Required recent delivery measurements for comparable accepted jobs."
+              }
+            ]
+          },
+          "operation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OperationInput"
+              }
+            ]
           },
           "preferred_providers": {
             "type": [
@@ -8762,6 +12821,7 @@
           "model",
           "client",
           "app",
+          "api_key",
           "day"
         ]
       },
@@ -8779,6 +12839,27 @@
           "status": {
             "type": "string",
             "example": "ok"
+          }
+        }
+      },
+      "History": {
+        "type": "object",
+        "required": [
+          "evidence",
+          "reviews"
+        ],
+        "properties": {
+          "evidence": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EvidenceEntry"
+            }
+          },
+          "reviews": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewEntry"
+            }
           }
         }
       },
@@ -8853,6 +12934,114 @@
           }
         }
       },
+      "InferenceRequest": {
+        "type": "object",
+        "required": [
+          "model",
+          "input"
+        ],
+        "properties": {
+          "data_requirements": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DataRequirements"
+              }
+            ]
+          },
+          "input": {
+            "$ref": "#/components/schemas/PluginInput"
+          },
+          "max_total_usd_nanos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "model": {
+            "type": "string"
+          },
+          "pinned_offer_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "preferred_providers": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Provider"
+            }
+          },
+          "quote_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "InputConstraint": {
+        "type": "object",
+        "required": [
+          "media_types",
+          "min_count",
+          "max_count",
+          "max_bytes"
+        ],
+        "properties": {
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dimensions"
+            }
+          },
+          "max_bytes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "max_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "media_types": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "uniqueItems": true
+          },
+          "min_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "InputKind": {
+        "type": "string",
+        "enum": [
+          "text",
+          "source_image",
+          "mask",
+          "first_frame",
+          "last_frame",
+          "reference_image",
+          "reference_audio",
+          "reference_video",
+          "document"
+        ]
+      },
       "IssuedWebhookSubscription": {
         "allOf": [
           {
@@ -8870,6 +13059,93 @@
               }
             }
           }
+        ]
+      },
+      "ItemView": {
+        "type": "object",
+        "required": [
+          "ordinal"
+        ],
+        "properties": {
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ordinal": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "request_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "KeyUsage": {
+        "type": "object",
+        "required": [
+          "id",
+          "api_key_ref",
+          "label",
+          "status",
+          "requests",
+          "estimated_usd_nanos"
+        ],
+        "properties": {
+          "api_key_ref": {
+            "type": "string"
+          },
+          "created_by_user_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "estimated_usd_nanos": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "status": {
+            "type": "string"
+          },
+          "supplier_settled_usd_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "LatencyBasis": {
+        "type": "string",
+        "enum": [
+          "provider_send_to_completion"
         ]
       },
       "LimitIncrease": {
@@ -9067,6 +13343,17 @@
                 "$ref": "#/components/schemas/MeshOutput"
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "inference"
+            ],
+            "properties": {
+              "inference": {
+                "$ref": "#/components/schemas/StructuredResult"
+              }
+            }
           }
         ]
       },
@@ -9170,6 +13457,15 @@
             "type": "boolean"
           }
         }
+      },
+      "MeteringUnit": {
+        "type": "string",
+        "enum": [
+          "characters",
+          "audio_bytes",
+          "text_bytes",
+          "documents"
+        ]
       },
       "MockRequestResult": {
         "oneOf": [
@@ -9300,12 +13596,35 @@
               "null"
             ]
           },
+          "applied_output": {
+            "$ref": "#/components/schemas/OutputOptions"
+          },
           "available_after": {
             "type": [
               "string",
               "null"
             ],
             "format": "date-time"
+          },
+          "capability": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OperationCapability"
+              }
+            ]
+          },
+          "catalog_rate_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CatalogRateStatus"
+              }
+            ]
           },
           "data_handling": {
             "oneOf": [
@@ -9402,6 +13721,27 @@
           }
         }
       },
+      "ModelCommunityRating": {
+        "type": "object",
+        "required": [
+          "model",
+          "average_rating",
+          "rating_count"
+        ],
+        "properties": {
+          "average_rating": {
+            "type": "number",
+            "format": "double"
+          },
+          "model": {
+            "type": "string"
+          },
+          "rating_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ModelQuote": {
         "type": "object",
         "required": [
@@ -9441,6 +13781,16 @@
             ],
             "format": "date-time"
           },
+          "funding": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Funding"
+              }
+            ]
+          },
           "id": {
             "type": "string"
           },
@@ -9453,6 +13803,24 @@
               "null"
             ],
             "format": "int64"
+          },
+          "model_rating": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ModelCommunityRating",
+                "description": "Public community rating for the quoted model."
+              }
+            ]
+          },
+          "other_supported_offers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ModelCandidate"
+            },
+            "description": "Comparable eligible offers with supplier identity withheld from the model-only view."
           },
           "performance_window": {
             "oneOf": [
@@ -9531,6 +13899,20 @@
           "events"
         ],
         "properties": {
+          "active_estimated_usd_nanos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Current route estimate when an approved fallback was scheduled."
+          },
+          "api_key_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "app_ref": {
             "type": [
               "string",
@@ -9580,6 +13962,12 @@
               "mock_reported",
               "provider_reported",
               "supplier_settled"
+            ]
+          },
+          "credential_id": {
+            "type": [
+              "string",
+              "null"
             ]
           },
           "dispatch_paused": {
@@ -9734,6 +14122,12 @@
               }
             ]
           },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationCapability"
+            }
+          },
           "data_handling": {
             "oneOf": [
               {
@@ -9800,6 +14194,17 @@
               }
             ]
           },
+          "latency_basis": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/LatencyBasis",
+                "description": "The direct chat clock. Queued media uses downstream acceptance to completion."
+              }
+            ]
+          },
           "median_ms": {
             "type": [
               "integer",
@@ -9821,6 +14226,31 @@
           }
         }
       },
+      "OfferThresholds": {
+        "type": "object",
+        "properties": {
+          "max_median_latency_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Maximum observed median time to successful completion using the offer's latency basis.",
+            "minimum": 1
+          },
+          "min_success_rate_bps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Minimum fraction of successful comparable submissions, in basis points.",
+            "maximum": 10000,
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
       "OkResponse": {
         "type": "object",
         "description": "The bare acknowledgement.",
@@ -9830,6 +14260,294 @@
         "properties": {
           "ok": {
             "type": "boolean"
+          }
+        }
+      },
+      "OperationCapability": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feature"
+            },
+            "uniqueItems": true
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/InputConstraint"
+            },
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "text",
+                "source_image",
+                "mask",
+                "first_frame",
+                "last_frame",
+                "reference_image",
+                "reference_audio",
+                "reference_video",
+                "document"
+              ]
+            }
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OperationKind"
+          },
+          "max_output_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Maximum image output count for one request. Omitted when no offer limit is declared.",
+            "maximum": 8,
+            "minimum": 1
+          },
+          "output": {
+            "$ref": "#/components/schemas/OutputConstraint"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OperationInput": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AssetReference"
+            }
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Feature"
+            },
+            "uniqueItems": true
+          },
+          "kind": {
+            "$ref": "#/components/schemas/OperationKind"
+          },
+          "output": {
+            "$ref": "#/components/schemas/OutputOptions"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OperationKind": {
+        "type": "string",
+        "enum": [
+          "text_to_image",
+          "image_edit",
+          "text_to_video",
+          "image_to_video",
+          "text_to_audio",
+          "text_to_mesh",
+          "chat",
+          "speech_synthesis",
+          "transcription",
+          "embeddings",
+          "rerank"
+        ]
+      },
+      "OperationProfile": {
+        "type": "object",
+        "required": [
+          "capability",
+          "workload"
+        ],
+        "properties": {
+          "capability": {
+            "$ref": "#/components/schemas/OperationCapability"
+          },
+          "workload": {
+            "$ref": "#/components/schemas/OperationWorkload"
+          }
+        }
+      },
+      "OperationWorkload": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "aspect_ratios",
+              "kind"
+            ],
+            "properties": {
+              "aspect_ratios": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "image"
+                ]
+              }
+            }
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/VideoCapability"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "kind"
+                ],
+                "properties": {
+                  "kind": {
+                    "type": "string",
+                    "enum": [
+                      "video"
+                    ]
+                  }
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "OutputConstraint": {
+        "type": "object",
+        "properties": {
+          "dimensions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Dimensions"
+            },
+            "default": []
+          },
+          "formats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutputFormat"
+            },
+            "default": []
+          },
+          "qualities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OutputQuality"
+            },
+            "default": []
+          },
+          "styles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": []
+          }
+        },
+        "additionalProperties": false
+      },
+      "OutputFormat": {
+        "type": "string",
+        "enum": [
+          "json",
+          "png",
+          "jpeg",
+          "webp",
+          "mp4",
+          "webm",
+          "wav",
+          "mp3",
+          "glb"
+        ]
+      },
+      "OutputOptions": {
+        "type": "object",
+        "properties": {
+          "dimensions": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Dimensions"
+              }
+            ],
+            "default": null
+          },
+          "format": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OutputFormat"
+              }
+            ],
+            "default": null
+          },
+          "quality": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OutputQuality"
+              }
+            ],
+            "default": null
+          },
+          "style": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        },
+        "additionalProperties": false
+      },
+      "OutputQuality": {
+        "type": "string",
+        "enum": [
+          "low",
+          "standard",
+          "high"
+        ]
+      },
+      "Page": {
+        "type": "object",
+        "required": [
+          "cases",
+          "worker",
+          "as_of"
+        ],
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cases": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Case"
+            }
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "worker": {
+            "$ref": "#/components/schemas/WorkerHealth"
           }
         }
       },
@@ -10145,6 +14863,146 @@
           }
         }
       },
+      "PluginInput": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "voice",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "speech_synthesis"
+                ]
+              },
+              "voice": {
+                "type": "string"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "audio",
+              "byte_length",
+              "type"
+            ],
+            "properties": {
+              "audio": {
+                "$ref": "#/components/schemas/AssetSource"
+              },
+              "byte_length": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "language": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "transcription"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "input",
+              "type"
+            ],
+            "properties": {
+              "dimensions": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "input": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "embeddings"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "query",
+              "documents",
+              "type"
+            ],
+            "properties": {
+              "documents": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "query": {
+                "type": "string"
+              },
+              "top_n": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "rerank"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "PreviewInput": {
+        "type": "object",
+        "required": [
+          "input",
+          "funding"
+        ],
+        "properties": {
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "funding": {
+            "$ref": "#/components/schemas/Selection"
+          },
+          "input": {
+            "$ref": "#/components/schemas/GatewayQuoteInput"
+          }
+        },
+        "additionalProperties": false
+      },
       "Pricing": {
         "oneOf": [
           {
@@ -10290,8 +15148,98 @@
                 "format": "int64"
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation",
+              "unit",
+              "usd_nanos_per_unit",
+              "max_units",
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "inference"
+                ]
+              },
+              "max_units": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              },
+              "operation": {
+                "$ref": "#/components/schemas/OperationKind"
+              },
+              "unit": {
+                "$ref": "#/components/schemas/MeteringUnit"
+              },
+              "usd_nanos_per_unit": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
           }
         ]
+      },
+      "ProcessorOption": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "methods"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "methods": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ProjectUsage": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "requests",
+          "estimated_usd_nanos",
+          "historical_project_key_requests"
+        ],
+        "properties": {
+          "estimated_usd_nanos": {
+            "type": "string"
+          },
+          "historical_project_key_requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "requests": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "supplier_settled_usd_nanos": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
       },
       "Provider": {
         "type": "string"
@@ -10516,7 +15464,8 @@
           "id",
           "image",
           "text",
-          "aspect_ratios"
+          "aspect_ratios",
+          "capabilities"
         ],
         "properties": {
           "aspect_ratios": {
@@ -10529,6 +15478,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AudioCapability"
+            }
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OperationCapability"
             }
           },
           "id": {
@@ -10547,6 +15502,58 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "operation_profiles": {
+            "type": "object",
+            "description": "Input constraints, output settings, and workload presets that one offer supports together.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/OperationProfile"
+              }
+            },
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "text_to_image",
+                "image_edit",
+                "text_to_video",
+                "image_to_video",
+                "text_to_audio",
+                "text_to_mesh",
+                "chat",
+                "speech_synthesis",
+                "transcription",
+                "embeddings",
+                "rerank"
+              ]
+            }
+          },
+          "operation_workloads": {
+            "type": "object",
+            "description": "Workload presets contributed only by offers for the named operation.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/OperationWorkload"
+              }
+            },
+            "propertyNames": {
+              "type": "string",
+              "enum": [
+                "text_to_image",
+                "image_edit",
+                "text_to_video",
+                "image_to_video",
+                "text_to_audio",
+                "text_to_mesh",
+                "chat",
+                "speech_synthesis",
+                "transcription",
+                "embeddings",
+                "rerank"
+              ]
             }
           },
           "text": {
@@ -10581,6 +15588,55 @@
           }
         }
       },
+      "Purchase": {
+        "type": "object",
+        "required": [
+          "amount_cents"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "processor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Omit to use the deployment's default processor for a new intent."
+          }
+        },
+        "additionalProperties": false
+      },
+      "PurchaseHistory": {
+        "type": "object",
+        "required": [
+          "amounts_cents",
+          "processors",
+          "topups"
+        ],
+        "properties": {
+          "amounts_cents": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "processors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProcessorOption"
+            }
+          },
+          "topups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TopupView"
+            }
+          }
+        }
+      },
       "QuoteCandidate": {
         "type": "object",
         "required": [
@@ -10594,6 +15650,9 @@
               "string",
               "null"
             ]
+          },
+          "applied_output": {
+            "$ref": "#/components/schemas/OutputOptions"
           },
           "artcraft_reference": {
             "oneOf": [
@@ -10612,6 +15671,26 @@
             ],
             "format": "date-time",
             "description": "Earliest retry time for an offer cooling down in this project."
+          },
+          "capability": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OperationCapability"
+              }
+            ]
+          },
+          "catalog_rate_status": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CatalogRateStatus"
+              }
+            ]
           },
           "data_handling": {
             "oneOf": [
@@ -10711,6 +15790,7 @@
           "provider_region_unmet",
           "provider_retention_unmet",
           "workload_unsupported",
+          "operation_unsupported",
           "aspect_ratio_unsupported",
           "above_cost_cap",
           "price_stale",
@@ -10718,7 +15798,10 @@
           "provider_credential_unavailable",
           "insufficient_model_ratings",
           "below_model_quality",
-          "below_model_usage"
+          "below_model_usage",
+          "insufficient_offer_evidence",
+          "below_offer_success_rate",
+          "above_offer_median_latency"
         ]
       },
       "QuoteProfile": {
@@ -10868,6 +15951,46 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "required": [
+              "operation",
+              "units",
+              "kind"
+            ],
+            "properties": {
+              "dimensions": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "inference"
+                ]
+              },
+              "operation": {
+                "$ref": "#/components/schemas/OperationKind"
+              },
+              "results": {
+                "type": [
+                  "integer",
+                  "null"
+                ],
+                "format": "int32",
+                "minimum": 0
+              },
+              "units": {
+                "type": "integer",
+                "format": "int32",
+                "minimum": 0
+              }
+            }
           }
         ]
       },
@@ -10900,6 +16023,9 @@
           "chat_options": {
             "$ref": "#/components/schemas/ChatOptions"
           },
+          "chat_parameters": {
+            "$ref": "#/components/schemas/ChatParameters"
+          },
           "client_ref": {
             "type": [
               "string",
@@ -10920,6 +16046,16 @@
             "type": [
               "string",
               "null"
+            ]
+          },
+          "inference": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PluginInput"
+              }
             ]
           },
           "input": {
@@ -10964,6 +16100,51 @@
           }
         },
         "additionalProperties": false
+      },
+      "Ranking": {
+        "type": "object",
+        "required": [
+          "index",
+          "score"
+        ],
+        "properties": {
+          "index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "score": {
+            "type": "number",
+            "format": "double"
+          }
+        },
+        "additionalProperties": false
+      },
+      "RateVerificationView": {
+        "type": "object",
+        "required": [
+          "can_verify",
+          "evidence_revision"
+        ],
+        "properties": {
+          "can_verify": {
+            "type": "boolean"
+          },
+          "evidence_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "verification": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Verification"
+              }
+            ]
+          }
+        }
       },
       "ReadyResponse": {
         "type": "object",
@@ -11751,6 +16932,117 @@
           }
         }
       },
+      "ResponsesFunctionItem": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "call_id",
+              "name",
+              "arguments",
+              "type"
+            ],
+            "properties": {
+              "arguments": {
+                "type": "string"
+              },
+              "call_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "status": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "function_call"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "call_id",
+              "output",
+              "type"
+            ],
+            "properties": {
+              "call_id": {
+                "type": "string"
+              },
+              "id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "output": {
+                "$ref": "#/components/schemas/ResponsesFunctionOutput"
+              },
+              "status": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "function_call_output"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ResponsesFunctionOutput": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResponsesFunctionOutputText"
+            }
+          }
+        ]
+      },
+      "ResponsesFunctionOutputText": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "input_text"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "ResponsesIncompleteDetails": {
         "type": "object",
         "required": [
@@ -11770,8 +17062,158 @@
           {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ResponsesInputMessage"
+              "$ref": "#/components/schemas/ResponsesInputItem"
             }
+          }
+        ]
+      },
+      "ResponsesInputContentPart": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "input_text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "annotations": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {}
+              },
+              "logprobs": {
+                "type": [
+                  "array",
+                  "null"
+                ],
+                "items": {}
+              },
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "output_text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "detail": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ChatImageDetail"
+                  }
+                ]
+              },
+              "file_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "image_url": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "input_image"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "file_data": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "file_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "filename": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "input_file"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "asset",
+              "type"
+            ],
+            "properties": {
+              "asset": {
+                "$ref": "#/components/schemas/AssetReference"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "asset"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ResponsesInputItem": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ResponsesInputMessage"
+          },
+          {
+            "$ref": "#/components/schemas/ResponsesFunctionItem"
           }
         ]
       },
@@ -11785,8 +17227,20 @@
           "content": {
             "$ref": "#/components/schemas/ResponsesMessageContent"
           },
+          "id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "role": {
             "$ref": "#/components/schemas/ResponsesInputRole"
+          },
+          "status": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "type": {
             "oneOf": [
@@ -11810,28 +17264,6 @@
           "assistant"
         ]
       },
-      "ResponsesInputText": {
-        "oneOf": [
-          {
-            "type": "object",
-            "required": [
-              "text",
-              "type"
-            ],
-            "properties": {
-              "text": {
-                "type": "string"
-              },
-              "type": {
-                "type": "string",
-                "enum": [
-                  "input_text"
-                ]
-              }
-            }
-          }
-        ]
-      },
       "ResponsesInputTokenDetails": {
         "type": "object",
         "required": [
@@ -11853,7 +17285,7 @@
           {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ResponsesInputText"
+              "$ref": "#/components/schemas/ResponsesInputContentPart"
             }
           }
         ]
@@ -11862,6 +17294,47 @@
         "type": "string",
         "enum": [
           "message"
+        ]
+      },
+      "ResponsesOutputFunctionCall": {
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "status",
+          "call_id",
+          "name",
+          "arguments"
+        ],
+        "properties": {
+          "arguments": {
+            "type": "string"
+          },
+          "call_id": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "ResponsesOutputItem": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ResponsesOutputMessage"
+          },
+          {
+            "$ref": "#/components/schemas/ResponsesOutputFunctionCall"
+          }
         ]
       },
       "ResponsesOutputMessage": {
@@ -11931,6 +17404,150 @@
             "minimum": 0
           }
         }
+      },
+      "ResponsesTextFormat": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "text"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "json_object"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "schema",
+              "type"
+            ],
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "schema": {
+                "type": "object"
+              },
+              "strict": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "json_schema"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ResponsesTextOptions": {
+        "type": "object",
+        "properties": {
+          "format": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ResponsesTextFormat"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
+      },
+      "ResponsesTool": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "name",
+              "type"
+            ],
+            "properties": {
+              "description": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "name": {
+                "type": "string"
+              },
+              "parameters": {
+                "type": [
+                  "object",
+                  "null"
+                ]
+              },
+              "strict": {
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "function"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ResponsesToolChoice": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/ChatToolChoiceMode"
+          },
+          {
+            "type": "object",
+            "required": [
+              "type",
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "$ref": "#/components/schemas/ChatToolType"
+              }
+            }
+          }
+        ]
       },
       "ResponsesUsage": {
         "type": "object",
@@ -12004,6 +17621,66 @@
           "ready",
           "failed"
         ]
+      },
+      "ReviewEntry": {
+        "type": "object",
+        "required": [
+          "review_version",
+          "evidence_revision",
+          "actor_id",
+          "decision",
+          "note",
+          "recorded_at"
+        ],
+        "properties": {
+          "actor_id": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string"
+          },
+          "evidence_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "note": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "review_version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "ReviewInput": {
+        "type": "object",
+        "required": [
+          "evidence_revision",
+          "review_version",
+          "decision",
+          "note"
+        ],
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "evidence_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "note": {
+            "type": "string"
+          },
+          "review_version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        },
+        "additionalProperties": false
       },
       "Reviews": {
         "type": "object",
@@ -12217,6 +17894,16 @@
             ],
             "description": "A model ID, \"auto\", or \"advise\". Omission uses the account or project setting."
           },
+          "operation": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/OperationInput"
+              }
+            ]
+          },
           "output_format": {
             "type": [
               "string",
@@ -12251,6 +17938,28 @@
           },
           "task": {
             "$ref": "#/components/schemas/Task"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Selection": {
+        "type": "object",
+        "required": [
+          "provider",
+          "mode"
+        ],
+        "properties": {
+          "binding": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/components/schemas/FundingMode"
+          },
+          "provider": {
+            "$ref": "#/components/schemas/Provider"
           }
         },
         "additionalProperties": false
@@ -12412,6 +18121,74 @@
           }
         }
       },
+      "StructuredResult": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "text",
+              "type"
+            ],
+            "properties": {
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "transcription"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "embeddings",
+              "type"
+            ],
+            "properties": {
+              "embeddings": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "number",
+                    "format": "float"
+                  }
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "embeddings"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "ranking",
+              "type"
+            ],
+            "properties": {
+              "ranking": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Ranking"
+                }
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "rerank"
+                ]
+              }
+            }
+          }
+        ]
+      },
       "SubmissionLimit": {
         "type": "object",
         "required": [
@@ -12447,6 +18224,42 @@
           }
         }
       },
+      "SubmitInput": {
+        "type": "object",
+        "required": [
+          "input",
+          "quote_id",
+          "funding",
+          "prompt"
+        ],
+        "properties": {
+          "app_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "funding": {
+            "$ref": "#/components/schemas/Selection"
+          },
+          "input": {
+            "$ref": "#/components/schemas/GatewayQuoteInput"
+          },
+          "prompt": {
+            "type": "string"
+          },
+          "quote_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "SupplierSettlement": {
         "type": "object",
         "required": [
@@ -12472,7 +18285,9 @@
         "type": "string",
         "enum": [
           "text_to_image",
+          "image_edit",
           "text_to_video",
+          "image_to_video",
           "text_to_music",
           "text_to_sound_effect",
           "text_to_3d"
@@ -12555,7 +18370,7 @@
           "output": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/ResponsesOutputMessage"
+              "$ref": "#/components/schemas/ResponsesOutputItem"
             }
           },
           "parallel_tool_calls": {
@@ -12580,13 +18395,17 @@
             ],
             "format": "double"
           },
-          "text": {},
+          "text": {
+            "$ref": "#/components/schemas/ResponsesTextOptions"
+          },
           "tool_choice": {
-            "type": "string"
+            "$ref": "#/components/schemas/ResponsesToolChoice"
           },
           "tools": {
             "type": "array",
-            "items": {}
+            "items": {
+              "$ref": "#/components/schemas/ResponsesTool"
+            }
           },
           "top_p": {
             "type": [
@@ -12629,6 +18448,48 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "TopupView": {
+        "type": "object",
+        "required": [
+          "id",
+          "processor",
+          "amount_cents",
+          "status",
+          "created_at",
+          "refundable",
+          "refund_pending"
+        ],
+        "properties": {
+          "amount_cents": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "checkout_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "processor": {
+            "type": "string"
+          },
+          "refund_pending": {
+            "type": "boolean"
+          },
+          "refundable": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -12768,6 +18629,51 @@
             "type": "integer",
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "UploadReceipt": {
+        "type": "object",
+        "required": [
+          "id",
+          "content_type",
+          "byte_length",
+          "sha256",
+          "expires_at"
+        ],
+        "properties": {
+          "byte_length": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "image_height": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Verified pixel height, when available."
+          },
+          "image_width": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Verified pixel width, when available."
+          },
+          "sha256": {
+            "type": "string"
           }
         }
       },
@@ -12960,6 +18866,12 @@
                   "string",
                   "null"
                 ]
+              },
+              "key_label": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             }
           }
@@ -13086,6 +18998,12 @@
           "groups"
         ],
         "properties": {
+          "api_key_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "app_ref": {
             "type": [
               "string",
@@ -13097,6 +19015,12 @@
             "format": "date-time"
           },
           "client_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "credential_id": {
             "type": [
               "string",
               "null"
@@ -13279,6 +19203,44 @@
           }
         }
       },
+      "Verification": {
+        "type": "object",
+        "required": [
+          "revision",
+          "reviewer_id",
+          "evidence_ref",
+          "note",
+          "verified_at",
+          "valid_until",
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "evidence_ref": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "reviewer_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "valid_until": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "verified_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "VerifiedRate": {
         "type": "object",
         "required": [
@@ -13299,6 +19261,38 @@
             "format": "date-time"
           }
         }
+      },
+      "VerifyRateInput": {
+        "type": "object",
+        "required": [
+          "evidence_revision",
+          "expected_verification_revision",
+          "evidence_ref",
+          "note",
+          "valid_days"
+        ],
+        "properties": {
+          "evidence_ref": {
+            "type": "string"
+          },
+          "evidence_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "expected_verification_revision": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "note": {
+            "type": "string"
+          },
+          "valid_days": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
       },
       "VideoCapability": {
         "type": "object",
@@ -13550,6 +19544,37 @@
             ]
           }
         }
+      },
+      "WorkerHealth": {
+        "type": "object",
+        "required": [
+          "backfill_complete"
+        ],
+        "properties": {
+          "backfill_complete": {
+            "type": "boolean"
+          },
+          "fal_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fal_healthy": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "worker_seen_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
       }
     },
     "responses": {
@@ -13653,6 +19678,10 @@
     {
       "name": "webhooks",
       "description": "Manage project webhooks with an organization administrator session. Available when the operator has configured webhook destinations."
+    },
+    {
+      "name": "billing",
+      "description": "Discover commerce settings and manage prepaid funding where enabled."
     }
   ]
 }

@@ -9,6 +9,7 @@ pub struct NewArtifact {
     pub content_type: &'static str,
     pub byte_length: i32,
     pub sha256: String,
+    pub image_dimensions: Option<(i32, i32)>,
     pub data: ArtifactData,
 }
 
@@ -22,6 +23,8 @@ pub struct Artifact {
     pub content_type: String,
     pub byte_length: i32,
     pub sha256: String,
+    pub image_width: Option<i32>,
+    pub image_height: Option<i32>,
     pub payload: Option<Vec<u8>>,
     pub object_key: Option<String>,
     pub bucket_key: Option<String>,
@@ -45,8 +48,8 @@ pub(super) async fn insert(
         };
         sqlx::query!(
             "INSERT INTO gateway_artifacts
-                (request_id, slot, content_type, byte_length, sha256, payload, object_key, bucket_key, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+                (request_id, slot, content_type, byte_length, sha256, payload, object_key, bucket_key, expires_at, image_width, image_height)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
             request,
             artifact.slot,
             artifact.content_type,
@@ -56,6 +59,8 @@ pub(super) async fn insert(
             object_key,
             bucket_key,
             expires_at,
+            artifact.image_dimensions.map(|value| value.0),
+            artifact.image_dimensions.map(|value| value.1),
         )
         .execute(&mut *conn)
         .await?;
@@ -70,15 +75,58 @@ pub async fn read(
     slot: i16,
     include_payload: bool,
 ) -> sqlx::Result<Option<Artifact>> {
+    read_scoped(pool, scope, request, slot, include_payload, false).await
+}
+
+pub async fn read_for_input(
+    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16, include_payload: bool,
+) -> sqlx::Result<Option<Artifact>> {
+    read_scoped(pool, scope, request, slot, include_payload, true).await
+}
+
+pub struct InputArtifactMetadata {
+    pub content_type: String,
+    pub byte_length: i32,
+    pub sha256: String,
+    pub image_width: Option<i32>,
+    pub image_height: Option<i32>,
+}
+
+pub async fn input_metadata<'e>(
+    exec: impl sqlx::PgExecutor<'e>, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16,
+) -> sqlx::Result<Option<InputArtifactMetadata>> {
+    sqlx::query_as!(
+        InputArtifactMetadata,
+        "SELECT a.content_type, a.byte_length, a.sha256, a.image_width, a.image_height
+           FROM gateway_artifacts a JOIN gateway_requests r ON r.id = a.request_id
+           JOIN gateway_provider_runs p ON p.request_id = r.id
+           LEFT JOIN gateway_content_history c ON c.request_id = r.id
+          WHERE r.account_id = $1 AND r.project_id = $2 AND r.client_ref IS NOT DISTINCT FROM $3::text
+            AND r.id = $4 AND a.slot = $5 AND r.succeeded_at IS NOT NULL
+            AND r.content_removed_at IS NULL AND a.expires_at > statement_timestamp()
+            AND (
+              (a.archive_sha256 IS NULL AND p.result_expires_at > statement_timestamp())
+              OR (a.archive_sha256 IS NOT NULL AND c.digest IS NOT NULL
+                  AND c.archive_at <= statement_timestamp() AND c.expires_at > statement_timestamp())
+            )",
+        scope.account.as_str(), scope.project.as_str(), scope.client_ref, request.as_str(), slot,
+    ).fetch_optional(exec).await
+}
+
+async fn read_scoped(
+    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId,
+    slot: i16, include_payload: bool, exact_client: bool,
+) -> sqlx::Result<Option<Artifact>> {
     sqlx::query_as!(
         Artifact,
-        r#"SELECT a.content_type, a.byte_length, a.sha256,
+        r#"SELECT a.content_type, a.byte_length, a.sha256, a.image_width, a.image_height,
                 CASE WHEN $6 THEN a.payload END AS "payload?", a.object_key, a.bucket_key,
                 objects.target AS "bucket_target?"
          FROM gateway_artifacts a JOIN gateway_requests r ON r.id = a.request_id
          JOIN gateway_provider_runs p ON p.request_id = r.id
          LEFT JOIN gateway_artifact_objects objects ON objects.object_key = a.bucket_key
-         WHERE r.account_id = $1 AND r.project_id = $2 AND ($3::text IS NULL OR r.client_ref = $3)
+         WHERE r.account_id = $1 AND r.project_id = $2
+           AND (r.client_ref IS NOT DISTINCT FROM $3::text OR (NOT $7 AND $3::text IS NULL))
            AND r.id = $4 AND a.slot = $5 AND r.succeeded_at IS NOT NULL
            AND r.content_removed_at IS NULL AND p.result_expires_at > statement_timestamp()
            AND a.archive_sha256 IS NULL AND a.expires_at > statement_timestamp()"#,
@@ -88,6 +136,7 @@ pub async fn read(
         request.as_str(),
         slot,
         include_payload,
+        exact_client,
     )
     .fetch_optional(pool)
     .await
@@ -112,7 +161,7 @@ pub async fn archive_source(
 ) -> sqlx::Result<Artifact> {
     sqlx::query_as!(
         Artifact,
-        r#"SELECT a.content_type, a.byte_length, a.sha256, a.payload, a.object_key,
+        r#"SELECT a.content_type, a.byte_length, a.sha256, a.image_width, a.image_height, a.payload, a.object_key,
                 a.bucket_key, objects.target AS "bucket_target?"
          FROM gateway_artifacts a
          LEFT JOIN gateway_artifact_objects objects ON objects.object_key = a.bucket_key
@@ -156,17 +205,30 @@ pub async fn read_archived(
     request: &GatewayRequestId,
     slot: i16,
 ) -> sqlx::Result<Option<ArchivedArtifact>> {
+    read_archived_scoped(pool, scope, request, slot, false).await
+}
+
+pub async fn read_archived_for_input(
+    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16,
+) -> sqlx::Result<Option<ArchivedArtifact>> {
+    read_archived_scoped(pool, scope, request, slot, true).await
+}
+
+async fn read_archived_scoped(
+    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16, exact_client: bool,
+) -> sqlx::Result<Option<ArchivedArtifact>> {
     sqlx::query_as!(
         ArchivedArtifact,
         r#"SELECT a.content_type, a.byte_length, a.sha256, a.archive_sha256 AS "archive_sha256!", c.target
            FROM gateway_artifacts a JOIN gateway_requests r ON r.id = a.request_id
            JOIN gateway_content_history c ON c.request_id = r.id
-           WHERE r.account_id = $1 AND r.project_id = $2 AND ($3::text IS NULL OR r.client_ref = $3)
+           WHERE r.account_id = $1 AND r.project_id = $2
+             AND (r.client_ref IS NOT DISTINCT FROM $3::text OR (NOT $6 AND $3::text IS NULL))
              AND r.id = $4 AND a.slot = $5 AND r.succeeded_at IS NOT NULL AND r.content_removed_at IS NULL
              AND a.archive_sha256 IS NOT NULL AND c.digest IS NOT NULL
              AND c.archive_at <= statement_timestamp() AND c.expires_at > statement_timestamp()
              AND a.expires_at > statement_timestamp()"#,
-        scope.account.as_str(), scope.project.as_str(), scope.client_ref, request.as_str(), slot,
+        scope.account.as_str(), scope.project.as_str(), scope.client_ref, request.as_str(), slot, exact_client,
     ).fetch_optional(pool).await
 }
 

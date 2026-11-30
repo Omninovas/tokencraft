@@ -13,6 +13,7 @@ members = [
   "crates/clients/client-core",
   "crates/clients/email_client",
   "crates/clients/bucket_client",
+  "plugins/providers/payment",
   "sdk/rust",
   # ── storage pathing (pure) ──
   "crates/core/bucket-paths",

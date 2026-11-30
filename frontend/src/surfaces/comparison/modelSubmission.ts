@@ -30,9 +30,20 @@ export function quoteExpired(expiresAt?: string, now = Date.now()) {
 }
 
 export function prepareModelSubmission(
-  scope: ProjectScope, quote: Pick<Quote, "id" | "input">, options: ModelSubmissionOptions,
+  scope: ProjectScope, quote: Pick<Quote, "id" | "input" | "funding">, options: ModelSubmissionOptions,
 ): ModelSubmission {
   const { clientRef, appRef, subscription, promptMode, prompt, imageSource } = options;
+  if (quote.funding) {
+    const { provider, binding, mode } = quote.funding;
+    return {
+      key: crypto.randomUUID(),
+      path: `/v1/provider-runs?${new URLSearchParams(scope)}`,
+      body: JSON.stringify({
+        input: quote.input, quote_id: quote.id, funding: { provider, binding, mode }, prompt,
+        client_ref: clientRef || null, app_ref: appRef || undefined,
+      }),
+    };
+  }
   if (imageSource) {
     return {
       key: crypto.randomUUID(),

@@ -24,7 +24,8 @@ def seed_history(directory, settings, donor):
             FROM generate_series(1, 40) n
             UNION ALL
             SELECT * FROM (VALUES (41, 'rerouted'), (42, 'wrong_shape'),
-                (43, 'wrong_binding'), (44, 'other_client'), (45, 'today'), (46, 'missing_shape')) AS variants(n, kind)
+                (43, 'wrong_binding'), (44, 'other_client'), (45, 'today'), (46, 'missing_shape'),
+                (47, 'other_operation'), (48, 'other_output')) AS variants(n, kind)
             UNION ALL SELECT n, 'noise' FROM generate_series(1000, 2999) n
         ), source AS (
             SELECT r.*, p.binding_digest, p.upstream_model
@@ -42,6 +43,8 @@ def seed_history(directory, settings, donor):
                        WHEN 'noise' THEN jsonb_set(r.quote, '{input,workload,count}', '2')
                        WHEN 'wrong_shape' THEN jsonb_set(r.quote, '{candidates,1,applied_aspect_ratio}', '"4:3"')
                        WHEN 'missing_shape' THEN jsonb_set(r.quote, '{candidates}', 'null')
+                       WHEN 'other_operation' THEN jsonb_set(r.quote, '{input,operation}', '{"kind":"image_edit"}')
+                       WHEN 'other_output' THEN jsonb_set(r.quote, '{candidates,1,applied_output}', '{"format":"jpeg"}')
                        ELSE jsonb_set(r.quote, '{candidates,0,applied_aspect_ratio}', '"4:3"')
                    END AS quote,
                    CASE WHEN kind = 'today' THEN date_trunc('day', statement_timestamp(), 'UTC')
@@ -96,7 +99,7 @@ def seed_history(directory, settings, donor):
 
 
 @contextmanager
-def ranking_api(gateway, directory, settings, *, steady_model="example_image"):
+def ranking_api(gateway, directory, settings, *, steady_model="example_image", private_scope=None):
     port = int(settings["API_GATEWAY_PORT"])
     with ExitStack() as stack:
         connector = stack.enter_context(serve(Connector()))
@@ -107,13 +110,20 @@ def ranking_api(gateway, directory, settings, *, steady_model="example_image"):
         }]}))
         offer = json.loads((ROOT / "examples/connector/catalog.json").read_bytes())["offers"][0]
         catalog = directory / "rank-catalog.json"
-        catalog.write_text(json.dumps({"version": 1, "offers": [
+        catalog_data = {"version": 1, "offers": [
             {**offer, "id": name, "provider": provider, "model": model,
              "pricing": {**offer["pricing"], "usd_nanos_per_image": price}}
             for name, provider, model, price in [
                 ("cheap", "self_hosted", "example_image", 100), ("steady", "fixture_alt", steady_model, 200),
             ]
-        ]}))
+        ]}
+        if private_scope is not None:
+            catalog_data["offers"].append({
+                **offer, "id": "private", "provider": "fixture_private", "model": "private_image",
+                "pricing": {**offer["pricing"], "usd_nanos_per_image": 100},
+            })
+            catalog_data["connection_access"] = {"fixture_private/connector_queue/example": private_scope}
+        catalog.write_text(json.dumps(catalog_data))
         settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(catalog), TOKENCRAFT_CONNECTORS=str(bindings),
                         TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=connector.token)
         settings.pop("TOKENCRAFT_LOCAL_CHAT_BINDINGS", None)
@@ -122,7 +132,8 @@ def ranking_api(gateway, directory, settings, *, steady_model="example_image"):
 
 
 def verify(gateway, directory, settings, session, account, project):
-    with ranking_api(gateway, directory, settings) as (port, connector):
+    private_scope = {"account": account, "projects": [project]}
+    with ranking_api(gateway, directory, settings, private_scope=private_scope) as (port, connector):
         def key(client, *, read=True):
             path = f"/v1/projects/{project}/service-principals?account_id={account}"
             scopes = ["requests:submit", "requests:read"] if read else ["requests:submit"]
@@ -130,13 +141,13 @@ def verify(gateway, directory, settings, session, account, project):
                           body={"name": client, "client_ref": client, "scopes": scopes})
             return {"Authorization": "Bearer " + row["token"]}
 
-        def quote(headers, **hints):
-            return call(port, "/v1/quotes/scoped", 200, method="POST", headers=headers, body={
+        def quote(headers, status=200, **hints):
+            return call(port, "/v1/quotes/scoped", status, method="POST", headers=headers, body={
                 "model": "example_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "1:1"}, **hints,
             })[0]
 
-        def submit(headers, quoted):
-            return call(port, "/v1/requests", 202, method="POST",
+        def submit(headers, quoted, status=202):
+            return call(port, "/v1/requests", status, method="POST",
                         headers={**headers, "Idempotency-Key": token_hex(16)}, body={
                             "quote_id": quoted["id"], "input": quoted["input"], "image_prompt": "Routing smoke fixture",
                         })[0]
@@ -148,7 +159,59 @@ def verify(gateway, directory, settings, session, account, project):
         auth = key("client-a")
         initial = quote(auth)
         assert initial["selected_offer_id"] == "cheap"
+        assert "model_rating" not in initial
+        public, _ = call(port, "/v1/quotes", 200, method="POST", body=initial["input"])
+        assert "model_rating" not in public
+        call(port, "/v1/models/example_image/reviews/me", 200, method="PUT", headers=session,
+             body={"rating": 8, "review_text": "This text belongs in the model reviews."})
+        expected_rating = {"model": "example_image", "rating_count": 1, "average_rating": 8}
+        for path, quote_auth in (("/v1/quotes", None), ("/v1/catalog/quotes", None),
+                                 ("/v1/quotes/scoped", auth), ("/v1/catalog/quotes/scoped", auth)):
+            rated, _ = call(port, path, 200, method="POST", headers=quote_auth, body=initial["input"])
+            assert rated["model_rating"] == expected_rating
+            assert all("model_rating" not in candidate for candidate in rated["candidates"])
+            assert "This text belongs in the model reviews." not in json.dumps(rated)
+            if path == "/v1/quotes":
+                assert rated["id"] == public["id"]
+        blocked = quote(auth, max_total_usd_nanos=0)
+        assert blocked["selected_offer_id"] is None and blocked["model_rating"] == expected_rating
+        blocked_auto = quote(auth, model="auto", max_total_usd_nanos=0)
+        assert blocked_auto["selected_offer_id"] is None and "model_rating" not in blocked_auto
+
+        # Preserve review privacy even if a now-private model once had published ratings.
+        database = urlsplit(settings["DATABASE_URL"])
+        pg_env = dict(PATH=settings["PATH"], PGHOST=database.hostname, PGPORT=str(database.port),
+                      PGUSER=database.username, PGPASSWORD=database.password, PGDATABASE=database.path.lstrip("/"))
+        assert command(postgres_bin() / "psql", "-XAtw", "-v", "ON_ERROR_STOP=1", "-c", """
+            INSERT INTO model_reviews (model, user_id, rating)
+            SELECT 'private_image', user_id, rating FROM model_reviews WHERE model = 'example_image'
+        """, cwd=directory, env=pg_env) == "INSERT 0 1"
+        call(port, "/v1/models/private_image/reviews", 404)
+        private = quote(auth, model="private_image")
+        assert private["selected_offer_id"] == "private" and "model_rating" not in private
+        # An updated public review does not invalidate the original signed dispatch terms.
         seed_history(directory, settings, submit(auth, initial)["id"])
+        floor = {"min_success_rate_bps": 9_000}
+        reliable_only = quote(auth, offer_thresholds=floor, preferred_providers=["self_hosted"])
+        assert reliable_only["selected_offer_id"] == "steady"
+        assert reliable_only["candidates"][1]["reason"] == "below_offer_success_rate"
+        assert reliable_only["input"]["offer_thresholds"] == floor
+        accepted = submit(auth, reliable_only)
+        saved, _ = call(port, accepted["status_url"], 200, headers=auth)
+        assert saved["quote"]["selected_offer_id"] == "steady"
+        fast_only = quote(auth, offer_thresholds={"max_median_latency_ms": 500})
+        assert fast_only["selected_offer_id"] == "cheap"
+        assert fast_only["candidates"][1]["reason"] == "above_offer_median_latency"
+        incompatible = quote(auth, offer_thresholds={**floor, "max_median_latency_ms": 500})
+        assert incompatible["selected_offer_id"] is None
+        unobserved = quote(key("without-history"), offer_thresholds=floor)
+        assert unobserved["selected_offer_id"] is None
+        assert all(row["reason"] == "insufficient_offer_evidence" for row in unobserved["candidates"])
+        no_read = key("client-a", read=False)
+        quote(no_read, 403, offer_thresholds=floor)
+        submit(no_read, reliable_only, 403)
+        quote(auth, 400, offer_thresholds={"min_success_rate_bps": 10_001})
+
         policy("recent_reliability", 0)
         reliable = quote(auth)
         assert reliable["selected_offer_id"] == "steady", reliable["performance_window"]
@@ -174,8 +237,23 @@ def verify(gateway, directory, settings, session, account, project):
         assert hidden["selected_offer_id"] == "steady" and "performance_window" not in hidden
         assert all("performance" not in candidate for candidate in hidden["candidates"])
         assert quote(auth, preferred_providers=[])["selected_offer_id"] == "cheap"
+        declining = quote(auth, preferred_providers=[], offer_thresholds={"min_success_rate_bps": 9_500})
+        assert declining["selected_offer_id"] == "steady"
+        fail = directory / "record-failure.sql"
+        fail.write_text("""
+            BEGIN;
+            UPDATE gateway_requests SET failed_at = succeeded_at, succeeded_at = NULL
+            WHERE id = 'req_00000000000000000000000021';
+            UPDATE gateway_provider_runs SET error_code = 'connector_job_failed'
+            WHERE request_id = 'req_00000000000000000000000021';
+            COMMIT;
+        """, encoding="utf-8")
+        command(postgres_bin() / "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1", "-f", fail,
+                cwd=directory, env=pg_env)
+        submit(auth, declining, 409)
         assert connector.jobs == {}
-    print("PASS pricing, reliability and settled-cost routing through 2000 newer incompatible requests")
+        print("PASS scoped offer thresholds filter and seal eligible choices against changing evidence")
+    print("PASS pricing, reliability and settled-cost routing through newer requests with different workload, operation or output")
 
 
 def main():

@@ -464,6 +464,7 @@ fn add_models(
         artcraft_reference: None,
         image_edit: false,
         pricing: model.pricing,
+        capabilities: Vec::new(),
     }));
     Ok(changed)
 }
@@ -494,6 +495,7 @@ fn set_price(pricing: &mut Pricing, primary: i64, output: Option<i64>) -> anyhow
         Pricing::Mesh {
             usd_nanos_per_mesh, ..
         } => usd_nanos_per_mesh,
+        Pricing::Inference { usd_nanos_per_unit, .. } => usd_nanos_per_unit,
     };
     anyhow::ensure!(
         output.is_none(),

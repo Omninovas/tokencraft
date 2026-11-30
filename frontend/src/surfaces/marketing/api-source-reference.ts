@@ -503,19 +503,5 @@ const mcpOperations = [
   }),
 ];
 
-const capacityProbe = route("get", "/internal/capacity", gateway("capacity"), "Inspect one replica’s capacity signals", {
-  auth: "Dedicated capacity bearer token. Connect directly to the private replica listener.",
-  description: "Optional internal probe for the autoscaling collector. The cell’s public HAProxy configuration blocks this path. Readiness, SSE readers, worker utilization, and binding digests describe only the responding replica.",
-  responses: {
-    200: reply("Current replica signals. Counters for inactive roles are null.", object({
-      role: choice("combined", "api", "worker"), ready: boolean,
-      sse_readers: nullable(integer), sse_capacity: nullable(integer),
-      provider_tasks: nullable(integer), provider_capacity: nullable(integer),
-      local_bindings: array(string), connector_bindings: array(string),
-    })),
-    401: reply("A valid capacity token is required."),
-  },
-});
-
-export const sourceOperations = [...projectOperations, ...dataOperations, ...policyOperations, ...mcpOperations, capacityProbe];
+export const sourceOperations = [...projectOperations, ...dataOperations, ...policyOperations, ...mcpOperations];
 export { modelRequest };

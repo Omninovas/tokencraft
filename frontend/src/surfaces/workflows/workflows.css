@@ -117,6 +117,8 @@
 .wf-board-spatial .wf-canvas-card { position: absolute; width: 188px; }
 .wf-connections { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .wf-connections path { fill: none; stroke: light-dark(#867660, #a8977f); stroke-width: 1.4; }
+.wf-connections path[data-outcome="true"] { stroke: light-dark(#378363, #7ccf9d); }
+.wf-connections path[data-outcome="false"] { stroke: light-dark(#963f72, #e797c8); }
 .wf-connections .wf-path-selected { stroke: var(--wf-brand); stroke-width: 2; }
 .wf-canvas-card {
   position: relative; min-width: 0; border: 1px solid var(--wf-line); background: var(--wf-paper);
@@ -133,6 +135,7 @@
 .wf-node-heading small { font-size: .66rem; }
 .wf-node-icon { background: var(--wf-accent); color: var(--wf-brand); width: 1.75rem; height: 1.75rem; border-radius: .4rem; display: grid; place-items: center; flex: none; }
 .wf-node-text { color: light-dark(#65488d, #d6c3ef); background: light-dark(#eee7f6, #3d334e); }
+.wf-node-condition, .wf-node-select { color: light-dark(#694d88, #d8c1f0); background: light-dark(#f0e8f7, #403050); }
 .wf-node-tool { color: light-dark(#4b6156, #b7d1c1); background: light-dark(#e9f0ec, #2e4238); }
 .wf-node-video { color: light-dark(#325a79, #a6d0ea); background: light-dark(#e6edf5, #2b3b49); }
 .wf-node-output { color: var(--wf-success); background: light-dark(#e6eee8, #293a31); }
@@ -152,7 +155,7 @@
   width: .48rem; height: .48rem; flex: 0 0 .48rem; border: 1px solid currentColor; border-radius: 50%;
   color: var(--wf-muted); background: var(--wf-paper);
 }
-.wf-port[data-kind="text"] i { color: light-dark(#6a5390, #d6c3ef); }
+.wf-port:is([data-kind="text"], [data-kind="boolean"]) i { color: light-dark(#6a5390, #d6c3ef); }
 .wf-port[data-kind="image"] i { color: var(--wf-brand); }
 .wf-port:is([data-kind="audio"], [data-kind="media"], [data-kind="metadata"], [data-kind="mesh"], [data-kind="document"], [data-kind="archive"]) i { color: light-dark(#4b6156, #b7d1c1); }
 .wf-port[data-kind="video"] i { color: light-dark(#325a79, #a6d0ea); }
@@ -260,3 +263,7 @@
   .wf-board-viewport { max-height: min(47vh, 23rem); }
   .wf-port, .wf-node-add { min-height: 1.95rem; }
 }
+
+.wf-branch-ports { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.wf-port[data-outcome="true"] i { color: light-dark(#378363, #7ccf9d); }
+.wf-port[data-outcome="false"] i { color: light-dark(#963f72, #e797c8); }

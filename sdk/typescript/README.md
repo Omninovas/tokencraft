@@ -1,5 +1,7 @@
 # TokenCraft TypeScript SDK
 
+Start with the [synthetic image quickstart](../../docs/quickstart.md#try-the-sdks) to exercise the packed SDK against an isolated gateway.
+
 Use Node.js 22 and the SDK lockfile to build the package. The runtime client uses Node's built-in fetch.
 
 ```sh
@@ -34,6 +36,42 @@ The SDK gives an HTTP error body up to one second and 64 KiB within the operatio
 For a shared project key, pass the same `clientRef` to `quote(input, { clientRef })` and `submit(quote, { idempotencyKey, clientRef, ...options })`.
 
 To link the active span of your application, pass its trace header to `submit(quote, { idempotencyKey, traceparent })`. Call `trace(receipt.id)` to read the stored correlation, or use `list({ traceId: callerTraceId })` to find the request by the caller's trace ID. [Trace correlation](../../docs/request-diagnostics.md#link-a-caller-trace)
+
+## Discover asset workload presets
+
+Use `model.operation_workloads` to populate image edit and image-to-video
+settings. Each video entry groups the aspect ratios, durations, and resolution
+available together on an offer. Older gateways may omit the field. Confirm
+the selected workload with a scoped quote. [Model workload presets](../../docs/api-schema.md#quote-with-a-private-input-asset)
+
+```ts
+const { models } = await client.models();
+const model = models.find(({ id }) => id === "studio_video");
+const videoPresets = model?.operation_workloads?.image_to_video
+  ?.filter(preset => preset.kind === "video") ?? [];
+```
+
+## Reference scoped media in chat
+
+Pass the same upload or prior artifact reference to the scoped quote and to
+the user message. When using multiple assets, preserve their order.
+
+```ts
+import type { AssetReference } from "@tokencraft/sdk";
+
+const asset: AssetReference = {
+  kind: "reference_audio", source: { type: "artifact", request_id: audioRequestId, slot: 0 },
+};
+const quote = await client.quote({
+  model: "studio-chat",
+  workload: { kind: "text", max_input_tokens: 5000, max_output_tokens: 200 },
+  operation: { kind: "chat", assets: [asset], features: ["text_output"] },
+});
+const receipt = await client.submit(quote, {
+  idempotencyKey: "studio-audio-context-01",
+  messages: [{ role: "user", content: [{ type: "asset", asset }, { type: "text", text: "Describe this audio." }] }],
+});
+```
 
 ## Compare priced offers
 
@@ -96,6 +134,8 @@ if (run.status === "succeeded") {
   await writeFile("master.mp4", output.bytes);
 }
 ```
+
+Supply `{ type: "workflow_output", run_id: priorRunId, output: "master" }` for a media input to reuse a compatible named output from a successful run of the same workflow, application, and client. The output must still be retained, and the application key needs both `runs:read` and `outputs:read` in addition to `runs:submit`.
 
 Save the invocation inputs and job key to replay admission after an interruption. Once you have the run ID, use `get` or `wait` to reopen it. Pass `reuseRunId` for a new invocation that can reuse eligible steps from a prior run. A timeout or `AbortSignal` stops the local wait. Call `cancel` with a key that has `runs:cancel` to stop further admission. The download method builds a scoped gateway route from the run ID and output name and verifies the SHA-256 returned with the bytes. [Workflow permissions and lifecycle](../../docs/workflows.md#build-and-invoke)
 

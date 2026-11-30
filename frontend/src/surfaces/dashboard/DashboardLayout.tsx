@@ -10,20 +10,21 @@ import {
   LogOut,
   Plug,
   ScrollText,
+  Shield,
   Settings as SettingsIcon,
+  ShieldCheck,
   Sparkles,
-  Wallet,
   Workflow,
 } from "lucide-react";
 import { ApiStatusBanner } from "@/components/ApiStatusBanner";
 import { Badge, Logo, ThemeToggle } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { accountDisplayName } from "@/lib/api";
-import { BALANCE } from "@/lib/mock-api";
+import { CommerceProvider, useCommerce } from "@/lib/commerce";
 import { useAuth } from "@/lib/auth";
 import { OrgProvider, useOrg } from "@/lib/org";
 import { cn } from "@/lib/cn";
-import { demoEnabled, withProject } from "@/lib/gateway";
+import { gatewayEnabled, withProject } from "@/lib/gateway";
 import { ProjectPicker, ProjectProvider, useProject } from "@/surfaces/projects/ProjectScope";
 
 const projectPages = new Set(["/usage", "/requests", "/projects", "/workflows", "/billing"]);
@@ -32,15 +33,14 @@ const projectPages = new Set(["/usage", "/requests", "/projects", "/workflows", 
  * `/dashboard/{account_id}/…` prefix as they navigate. User Settings is user-scoped and
  * rendered separately with a fixed URL. */
 const NAV = [
-  demoEnabled ? { rest: "/usage", label: "Usage", icon: BarChart3 } : { rest: "", label: "Overview", icon: LayoutDashboard, end: true },
+  gatewayEnabled ? { rest: "/usage", label: "Usage", icon: BarChart3 } : { rest: "", label: "Overview", icon: LayoutDashboard, end: true },
   { rest: "/requests", label: "Requests", icon: ListTree },
-  ...(demoEnabled ? [
+  ...(gatewayEnabled ? [
     { rest: "/projects", label: "Projects", icon: Folder },
     { rest: "/workflows", label: "Workflows", icon: Workflow },
     { rest: "/providers", label: "Providers", icon: Plug },
   ] : []),
   { rest: "/keys", label: "API keys", icon: KeyRound },
-  ...(demoEnabled ? [] : [{ rest: "/billing", label: "Billing", icon: CreditCard }]),
   { rest: "/organization", label: "Organization", icon: Building2 },
   { rest: "/audit", label: "Audit log", icon: ScrollText },
 ];
@@ -71,16 +71,18 @@ function OrgSwitcher() {
 
 export default function DashboardLayout({ accountInQuery = false }: { accountInQuery?: boolean }) {
   return (
-    <OrgProvider explicitScope={demoEnabled} accountInQuery={accountInQuery}>
-      <DashboardProjectScope accountInQuery={accountInQuery} />
-    </OrgProvider>
+    <CommerceProvider>
+      <OrgProvider explicitScope={gatewayEnabled} accountInQuery={accountInQuery}>
+        <DashboardProjectScope accountInQuery={accountInQuery} />
+      </OrgProvider>
+    </CommerceProvider>
   );
 }
 
 function DashboardProjectScope({ accountInQuery }: { accountInQuery: boolean }) {
   const { current } = useOrg();
   return (
-    <ProjectProvider accountId={demoEnabled ? current?.account_id : undefined} includeAccountInUrl={accountInQuery}>
+    <ProjectProvider accountId={gatewayEnabled ? current?.account_id : undefined} includeAccountInUrl={accountInQuery}>
       <DashboardShell accountInQuery={accountInQuery} />
     </ProjectProvider>
   );
@@ -100,7 +102,7 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
   const navigate = useNavigate();
   const playground = useMatch("/playground") ? pathname + search + hash : withProject("/playground", project?.id, current?.account_id);
   const page = "/" + pathname.replace(/^\/dashboard(?:\/acct_[A-Za-z0-9]+)?\/?/i, "").split("/")[0].toLowerCase();
-  const showProjectPicker = demoEnabled && projectPages.has(page);
+  const showProjectPicker = gatewayEnabled && projectPages.has(page);
   const showWorkspaceStatus = !accountInQuery && page !== "/user" && !current && (loading || Boolean(error));
   const showWorkspaceError = error && page !== "/user" && (showWorkspaceStatus || current);
 
@@ -128,7 +130,7 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
               User Settings
             </NavLink>
             <NavLink
-              to={demoEnabled ? playground : "/models"}
+              to={gatewayEnabled ? playground : "/models"}
               end
               className={(state) => cn("mt-2", navLinkClass(state))}
             >
@@ -137,16 +139,6 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
             </NavLink>
           </nav>
 
-          {/* Balance card */}
-          {!demoEnabled && <div className="m-3 rounded-xl border border-border bg-surface p-4">
-            <div className="flex items-center gap-2 text-xs text-muted">
-              <Wallet className="h-3.5 w-3.5" /> Credits
-            </div>
-            <div className="mt-1 font-display text-xl font-bold">${BALANCE.credits.toFixed(2)}</div>
-            <Link to={withScope("/billing")} className="mt-2 block text-xs font-medium text-brand hover:underline">
-              Add credits →
-            </Link>
-          </div>}
         </aside>
 
         {/* ── Main ── */}
@@ -165,6 +157,10 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
               )}
             </div>
             <div className="flex shrink-0 items-center gap-3">
+              {user.is_staff && <Link to="/admin" aria-label="Operator admin" title="Operator admin"
+                className="rounded-lg p-2 text-muted hover:bg-surface2 hover:text-fg focus-visible:outline-brand">
+                <Shield className="h-4 w-4" aria-hidden />
+              </Link>}
               <ThemeToggle />
               <Link to="/dashboard/user/settings" className="flex items-center gap-2">
                 <span className="hidden text-right sm:block">
@@ -185,7 +181,7 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
           <div className="flex items-center border-b border-border lg:hidden">
             <nav aria-label="Workspace navigation" className="flex min-w-0 flex-1 gap-2 overflow-x-auto px-3 py-2 [&>a]:shrink-0">
               <WorkspaceLinks />
-              <NavLink to={demoEnabled ? playground : "/models"} end className={navLinkClass}>
+              <NavLink to={gatewayEnabled ? playground : "/models"} end className={navLinkClass}>
                 <Sparkles className="h-4 w-4" aria-hidden />
                 Playground
               </NavLink>
@@ -210,7 +206,11 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
 function WorkspaceLinks() {
   const { withScope } = useOrg();
   const { project } = useProject();
-  return NAV.map(({ rest, label, icon: Icon, end }) => (
+  const commerce = useCommerce();
+  const links = commerce?.managed_credits
+    ? [...NAV, { rest: "/billing", label: "Billing", icon: CreditCard }]
+    : NAV;
+  return links.map(({ rest, label, icon: Icon, end }) => (
     <NavLink key={rest} to={withProject(withScope(rest), projectPages.has(rest) ? project?.id : undefined)} end={end} className={navLinkClass}>
       <Icon className="h-4 w-4" aria-hidden />
       {label}

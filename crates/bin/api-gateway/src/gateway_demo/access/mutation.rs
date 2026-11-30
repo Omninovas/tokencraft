@@ -31,6 +31,8 @@ impl Access {
                     return Err(ApiError::Unauthorized("invalid MCP credential".into()));
                 }
             }
+            // An admitted workflow uses its parent run's authority.
+            Authority::Workflow => return Ok(()),
             _ => {}
         }
         lock_account(tx, &self.account).await
@@ -41,6 +43,13 @@ impl Access {
         tx: &mut Transaction<'_, Postgres>,
     ) -> ApiResult<()> {
         self.lock_authority(tx, Permission::SubmitRequests).await
+    }
+
+    pub(in crate::gateway_demo) async fn lock_receipt_authority(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> ApiResult<()> {
+        self.lock_authority(tx, Permission::ReadRequests).await
     }
 
     pub(in crate::gateway_demo) async fn lock_cancellation_authority(

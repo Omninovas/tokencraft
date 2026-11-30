@@ -25,7 +25,27 @@ test("image edit ratios come from the scoped capability and stay out of ordinary
     { id: "legacy", image: true, aspect_ratios: ["16:9"] },
   ] };
   assert.deepEqual(modelChoices(catalog).map(([key]) => key), ["both/image", "legacy/image"]);
-  assert.deepEqual(modelChoices(catalog, true).map(([key, choice]) => [key, choice.aspectRatios]), [
+  assert.deepEqual(modelChoices(catalog, "legacy").map(([key, choice]) => [key, choice.aspectRatios]), [
     ["both/image", ["1:1"]], ["both/image-edit", ["4:3"]], ["edit-only/image-edit", ["3:2"]], ["legacy/image", ["16:9"]],
+  ]);
+});
+
+test("Playground keeps its single-PNG edit choices and scoped Compare keeps typed image offers", () => {
+  const png = { media_types: ["image/png"], min_count: 1, max_count: 1, max_bytes: 2097152 };
+  const model = (id, inputs) => ({
+    id, image: false, aspect_ratios: [], image_edit_aspect_ratios: ["1:1"],
+    capabilities: [{ kind: "image_edit", inputs, output: { formats: ["png"] } }],
+  });
+  const catalog = { models: [
+    model("plain", { source_image: png }),
+    model("mask", { source_image: png, mask: png }),
+    model("fixed", { source_image: { ...png, dimensions: [{ width: 1024, height: 1024 }] } }),
+    model("jpeg", { source_image: { ...png, media_types: ["image/jpeg"] } }),
+  ] };
+  assert.deepEqual(modelChoices(catalog, "legacy").map(([key, choice]) => [key, choice.imageEdit]), [
+    ["plain/image-edit", true],
+  ]);
+  assert.deepEqual(modelChoices(catalog, "scoped").map(([key]) => key), [
+    "plain/image", "mask/image", "fixed/image", "jpeg/image",
   ]);
 });

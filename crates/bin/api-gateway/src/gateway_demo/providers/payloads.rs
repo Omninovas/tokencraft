@@ -1,5 +1,10 @@
 use anyhow::{ensure, Result};
+use db_queries::gateway_requests::{workflow_frames, ClaimedProviderRun};
 use ring::hmac;
+use serde::{Deserialize, Serialize};
+
+use super::super::capabilities::InputMetadata;
+use crate::error::{ApiError, ApiResult};
 
 use super::super::sealed::{decode_key, optional_key_setting, read_keys, SealedKeyRing};
 
@@ -40,6 +45,59 @@ impl ContentEncryption {
     }
 }
 
+// Versioned marker for dispatch bodies in the existing lease-bound attachment storage.
+const STAGED_INPUT_PREFIX: &[u8] = b"\0staged-provider-input-v1:";
+const INLINE_REQUEST_BYTES: usize = 48 * 1024;
+const SEAL_OVERHEAD: usize = 28;
+// Chat and connector JSON each accept 4 MiB on the wire. Leave room for
+// normalized float spellings, the result wrapper, and authenticated encryption.
+pub(in crate::gateway_demo) const MAX_ENCRYPTED_RESULT_BYTES: usize = 5 * 1024 * 1024;
+
+#[derive(Debug)]
+pub(super) enum ResultEncodingError {
+    TooLarge,
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(in crate::gateway_demo) enum DispatchInputKind {
+    Chat,
+    ConnectorInference,
+}
+
+impl DispatchInputKind {
+    fn field(self) -> &'static str {
+        match self {
+            Self::Chat => "chat-dispatch",
+            Self::ConnectorInference => "inference-dispatch",
+        }
+    }
+
+    fn max_encrypted_bytes(self) -> usize {
+        match self {
+            // The initial chat body may be 1 MiB. Resolved scoped media adds
+            // up to another 1 MiB of base64, with room for JSON serialization.
+            Self::Chat => 3 * 1024 * 1024,
+            Self::ConnectorInference =>
+                super::super::plugin_inference::MAX_AUDIO_INPUT.div_ceil(3) * 4 + 4096,
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct StagedDispatch {
+    kind: DispatchInputKind,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    verified_inputs: Vec<InputMetadata>,
+}
+
+pub(in crate::gateway_demo) struct DispatchPayload {
+    pub inline: Vec<u8>,
+    pub staged: Option<Vec<u8>>,
+}
+
 pub struct Payloads {
     encryption_key: SealedKeyRing,
     intent_key: hmac::Key,
@@ -59,6 +117,78 @@ impl Payloads {
                 &content.write, &content.read, b"tokencraft/artifact-body/aes256/v1",
             ),
         }
+    }
+
+    pub(in crate::gateway_demo) fn seal_dispatch(
+        &self,
+        id: &str,
+        kind: DispatchInputKind,
+        body: Vec<u8>,
+        verified_inputs: Vec<InputMetadata>,
+    ) -> ApiResult<DispatchPayload> {
+        let size = body.len().saturating_add(SEAL_OVERHEAD);
+        let encryption_error = || ApiError::Internal("could not seal provider payload".into());
+        if size <= INLINE_REQUEST_BYTES && verified_inputs.is_empty() {
+            return Ok(DispatchPayload {
+                inline: self.seal(id, "input", body).ok_or_else(encryption_error)?,
+                staged: None,
+            });
+        }
+        if size > kind.max_encrypted_bytes() {
+            return Err(ApiError::BadRequest("input exceeds the provider dispatch payload limit".into()));
+        }
+        let mut marker = STAGED_INPUT_PREFIX.to_vec();
+        serde_json::to_writer(&mut marker, &StagedDispatch { kind, verified_inputs })
+            .map_err(|_| ApiError::Internal("could not encode staged dispatch metadata".into()))?;
+        Ok(DispatchPayload {
+            inline: self.seal(id, "input", marker).ok_or_else(encryption_error)?,
+            staged: Some(self.seal(id, kind.field(), body).ok_or_else(encryption_error)?),
+        })
+    }
+
+    pub(super) fn staged_input_metadata(bytes: &[u8]) -> Option<Vec<InputMetadata>> {
+        let bytes = bytes.strip_prefix(STAGED_INPUT_PREFIX)?;
+        let marker: StagedDispatch = serde_json::from_slice(bytes).ok()?;
+        Some(marker.verified_inputs)
+    }
+
+    pub(super) async fn open_dispatch(
+        &self,
+        pool: &db::PgPool,
+        run: &ClaimedProviderRun,
+        kind: DispatchInputKind,
+    ) -> sqlx::Result<Option<Vec<u8>>> {
+        let id = &run.request_id;
+        let Some(inline) = self.open(id, "input", &run.request_payload) else {
+            return Ok(None);
+        };
+        let Some(marker) = inline.strip_prefix(STAGED_INPUT_PREFIX) else {
+            return Ok(Some(inline));
+        };
+        if !serde_json::from_slice::<StagedDispatch>(marker).is_ok_and(|marker| marker.kind == kind) {
+            return Ok(None);
+        }
+        let staged = workflow_frames::read_for_submit(pool, id, run.lease, kind.max_encrypted_bytes() as i32).await?;
+        Ok(staged.and_then(|ciphertext| self.open(id, kind.field(), &ciphertext)))
+    }
+
+    pub(super) fn seal_result(
+        &self,
+        id: &str,
+        result: &impl Serialize,
+    ) -> Result<Vec<u8>, ResultEncodingError> {
+        let bytes = serde_json::to_vec(result).map_err(|_| ResultEncodingError::Unavailable)?;
+        if bytes.len() > MAX_ENCRYPTED_RESULT_BYTES - SEAL_OVERHEAD {
+            return Err(ResultEncodingError::TooLarge);
+        }
+        self.seal(id, "result", bytes).ok_or(ResultEncodingError::Unavailable)
+    }
+
+    pub(in crate::gateway_demo) fn open_result(&self, id: &str, payload: &[u8]) -> Option<Vec<u8>> {
+        if payload.len() > MAX_ENCRYPTED_RESULT_BYTES {
+            return None;
+        }
+        self.open(id, "result", payload)
     }
 
     pub fn fingerprint(&self, bytes: &[u8]) -> String {
@@ -99,6 +229,21 @@ mod tests {
         assert!(configured(&[43; 32], None, None)
             .open("req_a", "input", &encrypted)
             .is_none());
+    }
+
+    #[test]
+    fn result_envelope_accepts_its_exact_limit_and_rejects_an_extra_byte() {
+        let payloads = configured(&[42; 32], None, None);
+        let mut text = "a".repeat(MAX_ENCRYPTED_RESULT_BYTES - SEAL_OVERHEAD - 2);
+        let sealed = payloads.seal_result("req_a", &text).unwrap();
+        assert_eq!(sealed.len(), MAX_ENCRYPTED_RESULT_BYTES);
+        assert_eq!(payloads.open_result("req_a", &sealed).unwrap().len(), text.len() + 2);
+
+        text.push('a');
+        assert!(matches!(
+            payloads.seal_result("req_a", &text),
+            Err(ResultEncodingError::TooLarge)
+        ));
     }
 
     #[test]

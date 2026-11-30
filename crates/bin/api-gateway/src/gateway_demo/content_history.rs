@@ -25,7 +25,7 @@ use super::{
     artifacts::{self, MediaResult},
     catalog::digest,
     handlers::parse_request_id,
-    providers::ProviderRuntime,
+    providers::{ProviderRuntime, MAX_ENCRYPTED_RESULT_BYTES},
     readiness::Readiness,
     RequestErrorResponse,
 };
@@ -35,8 +35,8 @@ use crate::{
 };
 
 const MAGIC: &[u8; 4] = b"TCH1";
-const MAX_INPUT: usize = 48 * 1024;
-const MAX_OUTPUT: usize = 262_144;
+pub(super) const MAX_INPUT: usize = 48 * 1024;
+const MAX_OUTPUT: usize = MAX_ENCRYPTED_RESULT_BYTES;
 const MAX_BUNDLE: usize = 8 + MAX_INPUT + MAX_OUTPUT;
 const ARTIFACT_SLOTS: std::ops::Range<i16> = 0..8;
 const READ_SLOTS: usize = 4;
@@ -419,10 +419,10 @@ async fn read(
     let decode = |field, payload: Option<&[u8]>| -> ApiResult<Option<Value>> {
         payload
             .map(|bytes| {
-                let json = runtime
-                    .payloads
-                    .open(id.as_str(), field, bytes)
-                    .ok_or_else(invalid)?;
+                let json = match field {
+                    "result" => runtime.payloads.open_result(id.as_str(), bytes),
+                    _ => runtime.payloads.open(id.as_str(), field, bytes),
+                }.ok_or_else(invalid)?;
                 serde_json::from_slice(&json).map_err(|_| invalid())
             })
             .transpose()
