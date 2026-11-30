@@ -10,6 +10,8 @@ The staff dashboard at `/admin` shows paid-provider outcomes and their billing e
 
 Automatic posting is scoped to the configured binding revision, a managed fal queue receipt, and the exact downstream endpoint and request ID. The bundled fal connector supplies its durable fal ID on a billing-specific authenticated receipt lookup. Older connectors without that field produce a missing-receipt alert. The worker validates all pages for a request before posting the initial matched amount to the existing supplier settlement history. Repeated records are idempotent. Differing amounts, endpoint mismatches, multiple distinct rows, and malformed records create exceptions. The worker requests no billing evidence for tenant-owned provider credentials. Other connectors can contribute their existing native-unit observations. Operators can attach authoritative dollar evidence with the established project supplier settlement action.
 
+Within each claimed batch, non-fal cases are recorded as their evidence becomes available. Fal pagination has one ten-second deadline across all pages. An incomplete lookup is retried through the existing cost queue and contributes no partial settlement.
+
 ## Triage an alert
 
 | Alert | What to check |

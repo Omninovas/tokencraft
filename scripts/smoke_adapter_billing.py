@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
+from threading import Event
 from urllib.parse import urlsplit
 
 from smoke_cell_faults import Connector, ConnectorHandler, eventually, serve
@@ -51,6 +52,10 @@ class BillingConnector(ConnectorHandler):
             if len(parts) == 4 and parts[3] == "billing":
                 with self.server.lock:
                     evidence = self.server.lookup_reports.get(handle)
+                    held = handle == self.server.held_billing_handle
+                if held:
+                    self.server.held_billing_started.set()
+                    self.server.release_billing.wait(8)
                 if evidence is None:
                     return self.reply(404, {})
                 if evidence == "malformed":
@@ -115,6 +120,8 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
     supplier = Connector()
     supplier.RequestHandlerClass = BillingConnector
     supplier.lookup_reports, supplier.inline_reports = {}, {}
+    supplier.held_billing_handle = None
+    supplier.held_billing_started, supplier.release_billing = Event(), Event()
     supplier.rectangular = set()
     port = int(settings["API_GATEWAY_PORT"])
 
@@ -322,6 +329,23 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
         assert supplier.jobs[request] == 1
         print("PASS generic inline and delayed costs, provisional zero, conflicts, invalid evidence, meters and aggregate scope")
         print("PASS scoped staff approval changes only catalog advisory, preserves alarms and limits, and reopens on conflict")
+
+        workers.close()
+        db("UPDATE gateway_cost_reconciliation SET next_check_at = clock_timestamp() + interval '1 hour'")
+        with supplier.lock:
+            supplier.held_billing_handle = metered["id"]
+            supplier.lookup_reports[unknown["id"]] = receipt(unknown["id"], "ready-final", charge(80_000_000))
+        recheck(metered["id"])
+        recheck(unknown["id"])
+        try:
+            worker()
+            assert supplier.held_billing_started.wait(12), "No slow adapter billing lookup started"
+            eventually(lambda: count_postings(unknown["id"]) == "1",
+                       "the healthy adapter charge to post during the held lookup", timeout=3)
+            assert case(unknown["id"], "matched")["amount_usd_nanos"] == "80000000"
+        finally:
+            supplier.release_billing.set()
+        print("PASS a ready adapter charge posted while another lookup in the batch was held")
 
 
 def main():

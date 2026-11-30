@@ -8,6 +8,8 @@ import json
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
+from threading import Event
+from time import sleep
 from urllib.parse import parse_qs, urlsplit
 
 from smoke_cell_faults import Connector, ConnectorHandler, eventually, serve
@@ -43,6 +45,18 @@ class Supplier(ConnectorHandler):
             self.server.billing_reads.append(ids)
             rows = [row for request in ids for row in self.server.billing_rows.get(request, [])]
             cycle = any(request in self.server.cursor_cycles for request in ids)
+            slow = self.server.slow_billing_id in ids
+        if slow:
+            page = int(query.get("cursor", ["0"])[0])
+            self.server.slow_billing_started.set()
+            sleep(4)
+            try:
+                return self.reply(200, {
+                    "billing_events": rows, "has_more": page < 3,
+                    "next_cursor": str(page + 1) if page < 3 else None,
+                })
+            except (BrokenPipeError, ConnectionResetError):
+                return
         more = cycle or (bool(rows) and "cursor" not in query)
         return self.reply(200, {
             "billing_events": rows,
@@ -150,6 +164,8 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
     supplier.billing_reads = []
     supplier.billing_rows = {}
     supplier.cursor_cycles = set()
+    supplier.slow_billing_id = None
+    supplier.slow_billing_started = Event()
     supplier.bad_artifacts = set()
     supplier.old_receipts = set()
     with ExitStack() as services, ExitStack() as workers:
@@ -178,8 +194,8 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
         def worker():
             worker_port = loopback_port()
             worker_env = dict(config, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
-            workers.enter_context(service(f"cost-worker-{worker_port}", [gateway], directory,
-                                          worker_env, lambda: ready(worker_port)))
+            return workers.enter_context(service(f"cost-worker-{worker_port}", [gateway], directory,
+                                                 worker_env, lambda: ready(worker_port)))
 
         call(port, ADMIN, 401)
         call(port, ADMIN, 403, headers=session)
@@ -245,6 +261,7 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
         exact = submit("matches the estimate")
         malformed = submit("missing billed quantity")
         old_connector = submit("legacy connector without billing ID")
+        slow = submit("slow billing pages")
         supplier.old_receipts.add(old_connector["id"])
         set_bills(old_connector["id"], [88_000_000])
         set_bills(zero["id"], [0])
@@ -260,7 +277,7 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
         worker()
         worker()
         wait_for_status(port, failed, auth, "failed", 20)
-        for receipt in (late, zero, native, invalid, extra, different_rate, masked_rate, exact, malformed, old_connector):
+        for receipt in (late, zero, native, invalid, extra, different_rate, masked_rate, exact, malformed, old_connector, slow):
             wait_for_status(port, receipt, auth, "succeeded", 20)
 
         assert case(zero["id"], "variance")["amount_usd_nanos"] == "0"
@@ -348,6 +365,29 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
         workers.close()
         verify_review_authority(port, db, hold, conflict)
         verify_settlement_authority(port, db, hold, session, account, project, late["id"])
+
+        # Put both cases into the same batch on a single worker.
+        db("UPDATE gateway_cost_reconciliation SET next_check_at = clock_timestamp() + interval '1 hour'")
+        previous = db("SELECT checked_at FROM gateway_cost_reconciliation WHERE request_id = :'request'",
+                      request=native["id"])
+        set_bills(slow["id"], [105_000_000])
+        with supplier.lock:
+            supplier.slow_billing_id = supplier_id(slow["id"])
+        recheck(slow["id"])
+        recheck(native["id"])
+        draining = worker()
+        assert supplier.slow_billing_started.wait(12), "No fal billing page was requested"
+        eventually(lambda: db("""SELECT checked_at > :'previous'::timestamptz
+                               FROM gateway_cost_reconciliation WHERE request_id = :'request'""",
+                              previous=previous, request=native["id"]) == "t",
+                   "native evidence to settle while the first fal page is held", timeout=3)
+        draining.terminate()
+        assert draining.wait(timeout=13) == 0
+        assert case(slow["id"], "source_error")["amount_usd_nanos"] is None
+        assert db("SELECT count(*) FROM gateway_supplier_settlements WHERE request_id = :'request'",
+                  request=slow["id"]) == "0"
+        assert db("SELECT fal_healthy FROM gateway_cost_reconciliation_backfill") == "f"
+        print("PASS native evidence progressed during fal paging; the batch deadline drained without posting partial charges")
 
 
 def main():

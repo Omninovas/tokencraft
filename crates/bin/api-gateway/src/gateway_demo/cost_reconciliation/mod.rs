@@ -20,6 +20,7 @@ pub(super) mod rate_verification;
 pub(super) use fal::FalBilling;
 
 const BATCH_LIMIT: i64 = 24;
+const FAL_PAGINATION_TIMEOUT: Duration = Duration::from_secs(10);
 const MISSING_AFTER: TimeDelta = TimeDelta::minutes(15);
 const BILLING_WINDOW: TimeDelta = TimeDelta::days(88);
 
@@ -82,72 +83,20 @@ async fn tick(
     backfill(pool).await?;
     let checks = claim(pool).await?;
     let now = Utc::now();
-    let mut incoming = Ok(HashMap::new());
-    let mut source_health = None;
-    let mut receipts = HashMap::new();
-    let mut duplicates = HashSet::new();
-    if let Some(source) = source {
-        receipts = resolve_receipts(source, &checks, now).await;
-        let mut ids = HashSet::new();
-        for receipt in receipts.values() {
-            if !ids.insert(receipt.as_str()) {
-                duplicates.insert(receipt.clone());
+    let (fal_checks, adapter_checks) = checks.into_iter().partition(|check| {
+        source.is_some_and(|source| check.fal_connector_handle(source, now).is_some())
+    });
+    let (fal_result, adapter_result) = tokio::join!(
+        async {
+            match source {
+                Some(source) => reconcile_fal(pool, source, fal_checks, now).await,
+                None => Ok(None),
             }
-        }
-        let ids = ids
-            .into_iter()
-            .filter(|id| !duplicates.contains(*id))
-            .collect::<Vec<_>>();
-        if !ids.is_empty() {
-            let oldest = checks
-                .iter()
-                .filter(|check| receipts.contains_key(&check.request_id))
-                .map(|check| check.created_at)
-                .min()
-                .unwrap_or(now);
-            incoming = source.lookup(&ids, oldest, now).await;
-            source_health = Some(incoming.is_ok());
-            if incoming.is_err() {
-                tracing::warn!("fal billing lookup failed; reconciliation will retry");
-            }
-        }
-    }
-    let mut adapter_lookups = lookup_adapters(providers, &checks).await;
-    let mut first_error = None;
-    for check in checks {
-        let receipt = receipts.get(&check.request_id).map(String::as_str);
-        let provider_result = receipt.map(|receipt| {
-            if duplicates.contains(receipt) {
-                return Err(BillingIssue::DuplicateReceipt);
-            }
-            match incoming.as_ref() {
-                Ok(rows) => match rows.get(receipt) {
-                    Some(fal::BillingRows::Complete(charges)) => Ok(charges.as_slice()),
-                    Some(fal::BillingRows::Malformed) => Err(BillingIssue::Malformed),
-                    None => Ok(&[][..]),
-                },
-                Err(_) => Err(BillingIssue::LookupFailed),
-            }
-        });
-        let expects_receipt =
-            source.is_some_and(|source| check.fal_connector_handle(source, now).is_some());
-        if let Err(error) = record(
-            pool,
-            &check,
-            receipt,
-            provider_result,
-            expects_receipt,
-            adapter_lookups.remove(&check.request_id),
-            now,
-        )
-        .await
-        {
-            first_error.get_or_insert(error);
-        }
-    }
-    if let Some(error) = first_error {
-        return Err(error);
-    }
+        },
+        reconcile_adapters(pool, providers, adapter_checks, now),
+    );
+    let source_health = fal_result?;
+    adapter_result?;
     sqlx::query(
         "UPDATE gateway_cost_reconciliation_backfill SET worker_seen_at = clock_timestamp(),
          fal_checked_at = CASE WHEN $1::boolean IS NULL THEN fal_checked_at ELSE $2 END,
@@ -161,43 +110,107 @@ async fn tick(
     Ok(())
 }
 
+async fn reconcile_fal(
+    pool: &PgPool,
+    source: &FalBilling,
+    checks: Vec<Check>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<Option<bool>> {
+    let receipts = resolve_receipts(source, &checks, now).await;
+    let mut ids = HashSet::new();
+    let mut duplicates = HashSet::new();
+    for receipt in receipts.values() {
+        if !ids.insert(receipt.as_str()) {
+            duplicates.insert(receipt.as_str());
+        }
+    }
+    let ids = ids
+        .into_iter()
+        .filter(|id| !duplicates.contains(id))
+        .collect::<Vec<_>>();
+    let (incoming, source_health) = if ids.is_empty() {
+        (None, None)
+    } else {
+        let oldest = checks
+            .iter()
+            .filter(|check| receipts.contains_key(&check.request_id))
+            .map(|check| check.created_at)
+            .min()
+            .unwrap_or(now);
+        let rows = tokio::time::timeout(FAL_PAGINATION_TIMEOUT, source.lookup(&ids, oldest, now))
+            .await
+            .ok()
+            .and_then(Result::ok);
+        let healthy = rows.is_some();
+        (rows, Some(healthy))
+    };
+    if source_health == Some(false) {
+        tracing::warn!("fal billing lookup failed; reconciliation will retry");
+    }
+    let mut first_error = None;
+    for check in checks {
+        let receipt = receipts.get(&check.request_id).map(String::as_str);
+        let provider_result = receipt.map(|receipt| {
+            if duplicates.contains(receipt) {
+                return Err(BillingIssue::DuplicateReceipt);
+            }
+            match incoming.as_ref() {
+                Some(rows) => match rows.get(receipt) {
+                    Some(fal::BillingRows::Complete(charges)) => Ok(charges.as_slice()),
+                    Some(fal::BillingRows::Malformed) => Err(BillingIssue::Malformed),
+                    None => Ok(&[][..]),
+                },
+                None => Err(BillingIssue::LookupFailed),
+            }
+        });
+        if let Err(error) = record(pool, &check, receipt, provider_result, true, None, now).await
+        {
+            first_error.get_or_insert(error);
+        }
+    }
+    if let Some(error) = first_error {
+        return Err(error);
+    }
+    Ok(source_health)
+}
+
 type AdapterLookup = Result<Option<adapter::Observation>, ()>;
 
-async fn lookup_adapters(
+async fn reconcile_adapters(
+    pool: &PgPool,
     providers: Option<&ProviderRuntime>,
-    checks: &[Check],
-) -> HashMap<String, AdapterLookup> {
+    checks: Vec<Check>,
+    now: DateTime<Utc>,
+) -> sqlx::Result<()> {
     let mut lookups = tokio::task::JoinSet::new();
     for check in checks {
-        if check.tenant_credential || !check.accepted || check.terminal_at.is_none() {
-            continue;
-        }
-        let Some(connector) = check
-            .binding_digest
-            .as_deref()
-            .and_then(|digest| providers.and_then(|runtime| runtime.billing_connector(digest)))
-            .filter(|connector| connector.billing_evidence.lookup)
-        else {
-            continue;
-        };
-        let (Some(handle), Some(endpoint)) = (&check.upstream_handle, &check.upstream_model) else {
-            continue;
-        };
-        let (connector, id, handle, endpoint) = (
-            connector.clone(),
-            check.request_id.clone(),
-            handle.clone(),
-            endpoint.clone(),
-        );
-        lookups.spawn(async move { (id, connector.lookup_billing(&handle, &endpoint).await) });
+        let connector = (!check.tenant_credential && check.accepted && check.terminal_at.is_some())
+            .then(|| {
+                providers?
+                    .billing_connector(check.binding_digest.as_deref()?)
+                    .filter(|connector| connector.billing_evidence.lookup)
+                    .cloned()
+            })
+            .flatten();
+        lookups.spawn(async move {
+            let evidence = match (&connector, &check.upstream_handle, &check.upstream_model) {
+                (Some(connector), Some(handle), Some(endpoint)) => {
+                    Some(connector.lookup_billing(handle, endpoint).await)
+                }
+                _ => None,
+            };
+            (check, evidence)
+        });
     }
-    let mut observations = HashMap::new();
+    let mut first_error = None;
     while let Some(result) = lookups.join_next().await {
-        if let Ok((id, evidence)) = result {
-            observations.insert(id, evidence);
+        if let Ok((check, evidence)) = result {
+            if let Err(error) = record(pool, &check, None, None, false, evidence, now).await {
+                first_error.get_or_insert(error);
+            }
         }
     }
-    observations
+    first_error.map_or(Ok(()), Err)
 }
 
 async fn resolve_receipts(
@@ -258,7 +271,7 @@ async fn claim(pool: &PgPool) -> sqlx::Result<Vec<Check>> {
     sqlx::query_as(
         "WITH due AS (
             SELECT request_id FROM gateway_cost_reconciliation
-            WHERE next_check_at <= clock_timestamp()
+            WHERE next_check_at <= statement_timestamp()
             ORDER BY next_check_at, request_sid LIMIT $1 FOR UPDATE SKIP LOCKED
          ), claimed AS (
             UPDATE gateway_cost_reconciliation c
