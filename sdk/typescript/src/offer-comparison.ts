@@ -74,6 +74,9 @@ export async function planOfferComparison(
   signal?: AbortSignal,
 ): Promise<OfferComparisonPlan> {
   const { input, ...settings } = options;
+  if (input.workload.kind === "inference") {
+    throw new TypeError("Use a typed inference request for connector inference workloads.");
+  }
   const plan = { ...settings, offerIds: [...settings.offerIds], prompts: [...settings.prompts] };
   validateSettings(plan);
   const quotes = await Promise.all(plan.offerIds.map(offerId =>
@@ -229,6 +232,7 @@ function validateQuotes(plan: Omit<OfferComparisonOptions, "input">, quotes: rea
 function promptOptions(kind: QuoteInput["workload"]["kind"], prompt: string | null): Partial<SubmitOptions> {
   if (prompt === null) return {};
   switch (kind) {
+    case "inference": throw new TypeError("Use a typed inference request for connector inference workloads.");
     case "image": return { imagePrompt: prompt };
     case "video": return { videoPrompt: prompt };
     case "audio": return { audioPrompt: prompt };
@@ -333,6 +337,7 @@ async function outputShape(client: TokenCraft, trace: RequestTrace, signal?: Abo
     const { result: { mesh } } = await client.meshResult(trace.id, { signal });
     return { kind, meshCount: mesh.mesh_count, primitiveCount: mesh.primitive_count };
   }
+  if (kind === "inference") throw new TypeError("Use the inference result reader for connector inference workloads.");
   return { kind, inputTokens: trace.upstream?.input_tokens ?? null, outputTokens: trace.upstream?.output_tokens ?? null };
 }
 

@@ -15,18 +15,18 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
 
 use super::super::{
-    artifacts, catalog_refresh::CatalogStore, handlers, providers::ProviderRuntime, requests,
+    access as native_access, artifacts, catalog_refresh::CatalogStore, handlers, providers::ProviderRuntime, requests,
     routing_policy::Policies,
 };
-use super::graph::{Graph, InputValues, Output, ValueType};
+use super::graph::{Graph, InputValues, MediaReference, Output, Value, ValueType};
 use super::management::{self, ConsoleQuery, Project};
 use super::{
-    budget, execution, planner, reuse, runner, uploads, Security, MAX_ACTIVE_RUNS_PER_APP,
+    budget, execution, input_assets, planner, reuse, runner, uploads, Security, MAX_ACTIVE_RUNS_PER_APP,
     MAX_ACTIVE_RUNS_PER_WORKFLOW,
 };
 use crate::{
     error::{ApiError, ApiResult},
-    middleware::AuthContext,
+    middleware::{AuthContext, Caller},
     state::AppState,
 };
 
@@ -207,6 +207,7 @@ pub(super) struct Trial {
     revision: i64,
     inputs: InputValues,
     reuse_run_id: Option<WorkflowRunId>,
+    client_ref: Option<String>,
 }
 
 enum Origin<'a> {
@@ -323,7 +324,20 @@ async fn admit(
             .await?
             .filter(|key| key.app_id == app.principal)
             .ok_or_else(|| ApiError::Unauthorized("invalid workflow credential".into()))?;
-        if reuse_run_id.is_some() && [Permission::Read, Permission::Outputs].iter().any(|permission| {
+        if !credential.scopes.iter().any(|scope| scope == Permission::Submit.value()) {
+            return Err(ApiError::Forbidden("requires runs:submit".into()));
+        }
+        let mut uses_named_output = false;
+        for input in inputs.values() {
+            match input {
+                Value::MediaReference(MediaReference::Artifact { .. }) => {
+                    return Err(ApiError::Forbidden("workflow applications must use a named workflow output".into()));
+                }
+                Value::MediaReference(MediaReference::WorkflowOutput { .. }) => uses_named_output = true,
+                _ => {}
+            }
+        }
+        if (reuse_run_id.is_some() || uses_named_output) && [Permission::Read, Permission::Outputs].iter().any(|permission| {
             !credential.scopes.iter().any(|scope| scope == permission.value())
         }) {
             return Err(ApiError::Forbidden("reuse requires runs:read and outputs:read".into()));
@@ -403,6 +417,11 @@ async fn admit(
         None
     };
     uploads::validate(&mut tx, args.scope, actor, &graph, &progress.inputs, required_uploads.as_ref()).await?;
+    input_assets::validate(
+        &mut tx, args.security,
+        input_assets::Authority { scope: args.scope, actor, client_ref, published: application.is_some() },
+        &graph, &progress.inputs, required_uploads.as_ref(),
+    ).await?;
     let application_ref = application.map(WorkflowAppId::as_str);
     let request_scope = RequestScope {
         account: args.scope.account,
@@ -410,8 +429,8 @@ async fn admit(
         client_ref: client_ref.or(application_ref),
     };
     let policies = Policies::load(&mut *tx, request_scope).await?;
-    let models = planner::models(&args.catalog.current(), args.providers, Some((&policies, request_scope)));
-    planner::validate_models(&graph, &models).map_err(ApiError::BadRequest)?;
+    planner::validate_models(&graph, &args.catalog.current(), args.providers, request_scope, &policies)
+        .map_err(ApiError::BadRequest)?;
     let active = db::count_active_runs(&mut *tx, args.scope, application, MAX_ACTIVE_RUNS_PER_WORKFLOW)
         .await?;
     if active.workflow >= MAX_ACTIVE_RUNS_PER_WORKFLOW || active.application >= MAX_ACTIVE_RUNS_PER_APP {
@@ -556,6 +575,24 @@ pub(super) async fn test(
         project: &path.project,
     };
     project.authorize(false).await?;
+    let uses_artifact = input.inputs.values().any(|value| matches!(value,
+        Value::MediaReference(MediaReference::Artifact { .. })
+    ));
+    let native = if uses_artifact || input.client_ref.is_some() {
+        Some(native_access::resolve(
+            &state, native_access::GatewayCaller::Account(Caller::Session(auth.clone())),
+            native_access::ScopeQuery {
+                account_id: Some(query.account_id.as_str().to_owned()),
+                project_id: Some(path.project.as_str().to_owned()),
+            },
+            native_access::Permission::ReadRequests,
+        ).await?)
+    } else {
+        None
+    };
+    let client_ref = native.as_ref()
+        .map(|access| access.for_client(input.client_ref.as_deref()))
+        .transpose()?.and_then(|scope| scope.client_ref);
     admit(
         Admit {
             scope: project.scope(&path.workflow),
@@ -570,7 +607,7 @@ pub(super) async fn test(
             idempotency_key: handlers::idempotency_key(&headers)?,
         },
         input.inputs,
-        None,
+        client_ref,
         input.reuse_run_id,
     )
     .await
@@ -600,6 +637,7 @@ enum PublicOutput {
     Text {
         text: String,
     },
+    Boolean { value: bool },
     Media {
         kind: ValueType,
         download_url: String,
@@ -619,6 +657,8 @@ struct RunView {
     #[serde(skip_serializing_if = "Option::is_none")]
     client_ref: Option<String>,
     steps: Vec<runner::Step>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    skipped_steps: BTreeSet<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     tools: BTreeMap<String, super::tool_execution::StepStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -648,12 +688,17 @@ fn published_results(
             let url = || format!("{location}/outputs/{name}");
             let output = match progress.outputs.get(source)? {
                 Output::Text { text } => PublicOutput::Text { text: text.clone() },
+                Output::Boolean { value } => PublicOutput::Boolean { value: *value },
                 Output::Image { .. } => PublicOutput::Media {
                     kind: ValueType::Image,
                     download_url: url(),
                 },
                 Output::Video { .. } => PublicOutput::Media {
                     kind: ValueType::Video,
+                    download_url: url(),
+                },
+                Output::Audio { .. } => PublicOutput::Media {
+                    kind: ValueType::Audio,
                     download_url: url(),
                 },
                 Output::Fixture { kind } => PublicOutput::Fixture { kind: *kind },
@@ -736,6 +781,7 @@ pub(super) async fn status(
         created_at: row.created_at,
         client_ref: row.client_ref,
         steps: Vec::new(),
+        skipped_steps: BTreeSet::new(),
         tools: BTreeMap::new(),
         reuse: None,
         error: None,
@@ -744,6 +790,7 @@ pub(super) async fn status(
     };
     if let Some(progress) = progress {
         view.steps = progress.steps;
+        view.skipped_steps = progress.skipped;
         view.tools = progress.tools.into_iter().map(|(node, step)| {
             let status = step.into_status(&view.id, &node);
             (node, status)
@@ -849,8 +896,8 @@ pub(super) async fn asset(
         .get(&path.name)
         .and_then(|source| progress.outputs.get(source))
     {
-        Some(Output::Image { request_id } | Output::Video { request_id }) => {
-            artifacts::download_for_scope(
+        Some(Output::Image { request_id } | Output::Video { request_id } | Output::Audio { request_id }) => {
+            artifacts::download_workflow_output(
                 artifacts::ScopedDownload {
                     pool: &state.pool,
                     scope: runner::scope(&row),
@@ -859,7 +906,6 @@ pub(super) async fn asset(
                     slot: 0,
                 },
                 &downloads,
-                None,
             )
             .await
         }

@@ -47,6 +47,37 @@ class History:
                 );
                 CREATE INDEX IF NOT EXISTS incidents_history ON incidents (opened_at DESC);
             """)
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+                    self.upgrade_investigations(db)
+
+    @staticmethod
+    def upgrade_investigations(db):
+        legacy = db.execute("""
+            SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'request_investigations'
+        """).fetchone()
+        if legacy:
+            db.execute("ALTER TABLE request_investigations RENAME TO request_investigations_legacy")
+        db.execute("""
+            CREATE TABLE request_investigations (
+                sequence INTEGER PRIMARY KEY,
+                observed_at INTEGER NOT NULL,
+                cell TEXT NOT NULL,
+                scope TEXT NOT NULL,
+                request_id TEXT NOT NULL,
+                outcome INTEGER NOT NULL CHECK (outcome IN (200, 404, 409, 503))
+            )
+        """)
+        if legacy:
+            db.execute("""
+                INSERT INTO request_investigations (sequence, observed_at, cell, scope, request_id, outcome)
+                SELECT sequence, observed_at, cell, scope, request_id, outcome FROM request_investigations_legacy
+            """)
+            db.execute("DROP TABLE request_investigations_legacy")
+        db.execute("CREATE INDEX request_investigations_scope ON request_investigations (cell, scope, sequence DESC)")
+        db.execute("CREATE INDEX request_investigations_expiry ON request_investigations (observed_at)")
+        db.execute("PRAGMA user_version = 1")
 
     def connect(self):
         if self.retention_seconds is None:
@@ -89,6 +120,22 @@ class History:
             cutoff = at - self.retention_seconds
             db.execute("DELETE FROM samples WHERE observed_at < ?", (cutoff,))
             db.execute("DELETE FROM incidents WHERE resolved_at < ?", (cutoff,))
+            db.execute("DELETE FROM request_investigations WHERE observed_at < ?", (cutoff,))
+
+    def record_request_investigation(self, observed_at, cell, scope, request_id, outcome):
+        with closing(self.connect()) as db, db:
+            db.execute("""
+                INSERT INTO request_investigations (observed_at, cell, scope, request_id, outcome)
+                VALUES (?, ?, ?, ?, ?)
+            """, (observed_at, cell, scope, request_id, outcome))
+
+    def request_investigations(self, now, cell, scope):
+        with closing(self.connect()) as db:
+            return [dict(row) for row in db.execute("""
+                SELECT observed_at, request_id, outcome FROM request_investigations
+                WHERE cell = ? AND scope = ? AND observed_at >= ?
+                ORDER BY sequence DESC LIMIT 200
+            """, (cell, scope, now - self.retention_seconds))]
 
     def overview(self):
         with closing(self.connect()) as db, db:

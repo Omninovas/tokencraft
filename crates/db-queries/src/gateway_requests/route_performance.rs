@@ -16,6 +16,7 @@ pub async fn recent_outcomes<'e>(
     exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     workload: &serde_json::Value,
+    operation: Option<&serde_json::Value>,
     offers: &serde_json::Value,
     window_days: i32,
     sample_limit: i64,
@@ -32,7 +33,7 @@ pub async fn recent_outcomes<'e>(
                   stats.settled_samples AS "settled_samples!", stats.settled_usd_nanos
            FROM jsonb_to_recordset($5::jsonb) AS offer (
                id text, binding_digest text, upstream_model text,
-               applied_aspect_ratio text, output_size jsonb, estimated_usd_nanos bigint
+               applied_aspect_ratio text, output_size jsonb, applied_output jsonb, estimated_usd_nanos bigint
            ) CROSS JOIN bounds w
            CROSS JOIN LATERAL (
              SELECT count(*) AS samples, count(sample.succeeded_at) AS succeeded,
@@ -66,6 +67,10 @@ pub async fn recent_outcomes<'e>(
                  ))
                  AND jsonb_hash_extended(r.quote #> '{input,workload}', 0) = jsonb_hash_extended($4::jsonb, 0)
                  AND r.quote #> '{input,workload}' = $4::jsonb
+                 AND (CASE WHEN r.quote #>> '{input,operation,kind}' IS NOT NULL THEN jsonb_build_object(
+                     'kind', r.quote #>> '{input,operation,kind}',
+                     'features', coalesce(r.quote #> '{input,operation,features}', '[]'::jsonb)
+                 ) END) IS NOT DISTINCT FROM $9::jsonb
                  AND p.accepted_at IS NOT NULL
                  AND coalesce(p.route_retries->-1->'decision'->>'next_offer_id', r.offer_id) = offer.id
                  AND p.binding_digest = offer.binding_digest AND p.upstream_model = offer.upstream_model
@@ -74,6 +79,8 @@ pub async fn recent_outcomes<'e>(
                  AND saved.candidate->>'applied_aspect_ratio' IS NOT DISTINCT FROM offer.applied_aspect_ratio
                  AND nullif(saved.candidate->'output_size', 'null'::jsonb)
                      IS NOT DISTINCT FROM offer.output_size
+                 AND nullif(saved.candidate->'applied_output', 'null'::jsonb)
+                     IS NOT DISTINCT FROM offer.applied_output
                ORDER BY r.created_at DESC, r.sid DESC LIMIT $7
              ) sample
              LEFT JOIN LATERAL (
@@ -90,6 +97,32 @@ pub async fn recent_outcomes<'e>(
         window_days,
         sample_limit,
         include_cost,
+        operation,
+    )
+    .fetch_all(exec)
+    .await
+}
+
+pub async fn recent_chat_outcomes<'e>(
+    exec: impl PgExecutor<'e>,
+    scope: RequestScope<'_>,
+    workload: &serde_json::Value,
+    operation: Option<&serde_json::Value>,
+    offers: &serde_json::Value,
+    window_days: i32,
+    sample_limit: i64,
+) -> sqlx::Result<Vec<RouteOutcome>> {
+    sqlx::query_file_as!(
+        RouteOutcome,
+        "src/gateway_requests/chat_route_performance.sql",
+        scope.account.as_str(),
+        scope.project.as_str(),
+        scope.client_ref,
+        workload,
+        offers,
+        window_days,
+        sample_limit,
+        operation,
     )
     .fetch_all(exec)
     .await

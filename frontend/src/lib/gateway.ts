@@ -1,7 +1,8 @@
 import { API_BASE_URL, ApiError } from "./api";
 import { parseRetryAfter } from "./retryAfter";
 
-export const demoEnabled = import.meta.env.VITE_TOKENCRAFT_DEMO === "true";
+export const gatewayEnabled = import.meta.env.VITE_TOKENCRAFT_FIXTURES !== "true"
+  && import.meta.env.VITE_TOKENCRAFT_DEMO !== "false";
 
 export type ProjectScope = { account_id: string; project_id: string };
 export type Provider = string;

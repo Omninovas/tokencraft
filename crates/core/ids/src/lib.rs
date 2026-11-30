@@ -43,6 +43,8 @@ define_id!(pub struct WorkflowUploadId => "wfu");
 // ── Jobs, files, assets, queue ──
 define_id!(pub struct JobId => "job");
 define_id!(pub struct GatewayRequestId => "req");
+define_id!(pub struct GatewayAssetId => "asset");
+define_id!(pub struct GatewayBatchId => "batch");
 define_id!(pub struct JobEventId => "jevt");
 define_id!(pub struct JobSliceId => "slice");
 define_id!(pub struct FileId => "file");

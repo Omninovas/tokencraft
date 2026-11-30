@@ -1,0 +1,202 @@
+"""Verify API key attribution and both reporting scopes with disposable PostgreSQL."""
+
+import argparse
+from pathlib import Path
+from secrets import token_hex
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode, urlsplit
+
+from postgres_tools import postgres_bin
+
+from smoke_workflow_contract import (
+    assert_private_response, backpressure_api, call, command, provision, rehearse,
+)
+
+
+SCOPES = ["requests:submit", "requests:read", "usage:read"]
+
+
+def bearer(issued):
+    return {"Authorization": f"Bearer {issued['token']}"}
+
+
+def rows_by_id(page):
+    return {row["id"]: row for row in page["rows"]}
+
+
+def verify(gateway, admin, directory, settings, owner, account, project):
+    # Use the queued image fixture to accept prompts without contacting a provider.
+    with backpressure_api(gateway, directory, settings) as port:
+        def get(path, auth, expected=200, **filters):
+            suffix = f"?{urlencode(filters)}" if filters else ""
+            return call(port, path + suffix, expected, headers=auth)[0]
+
+        def post(path, auth, body, expected=201):
+            return call(port, path, expected, method="POST", headers=auth, body=body)[0]
+
+        def issue(session, account_id, project_id, label, *, bound_client=None):
+            body = {"name": label, "scopes": SCOPES}
+            if bound_client:
+                body["client_ref"] = bound_client
+            return post(f"/v1/projects/{project_id}/service-principals?account_id={account_id}", session, body)
+
+        def quoted(key, client, sequence):
+            quote = post(f"/v1/quotes/scoped?{urlencode({'client_ref': client})}", bearer(key), {
+                "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+            }, 200)
+            return {"quote_id": quote["id"], "input": quote["input"],
+                    "client_ref": client, "image_prompt": f"Synthetic report fixture {sequence}"}
+
+        def submit(key, body, replay, status=202):
+            return post("/v1/requests", {**bearer(key), "Idempotency-Key": replay}, body, status)
+
+        def history(auth, **filters):
+            return {row["id"]: row for row in get("/v1/requests", auth, **filters)["requests"]}
+
+        scope = {"account_id": account, "project_id": project}
+        other_owner, other_account, other_project = provision(port)
+        sibling = post(f"/v1/projects?account_id={account}", owner, {"name": "Sibling project"})["id"]
+        worker = issue(owner, account, project, "Rendering service")
+        sibling_key = issue(owner, account, sibling, "Sibling service")
+        separate = issue(owner, account, project, "Downstream service", bound_client="client-a")
+        unused = issue(owner, account, project, "Unused service")
+        cross_account = issue(other_owner, other_account, other_project, "Another account")
+
+        original_body = quoted(worker, "client-a", 1)
+        retry = token_hex(16)
+        first = submit(worker, original_body, retry)
+        rotated = post(
+            f"/v1/projects/{project}/service-principals/{worker['principal_id']}/keys?account_id={account}", owner, {},
+        )
+        assert rotated["id"] != worker["id"] and rotated["principal_id"] == worker["principal_id"]
+        assert submit(rotated, original_body, retry, 200) == first
+        second = submit(rotated, quoted(rotated, "client-b", 2), token_hex(16))
+        third = submit(separate, quoted(separate, "client-a", 3), token_hex(16))
+        submit(cross_account, quoted(cross_account, "client-a", 4), token_hex(16))
+        post("/v1/image", {**bearer(sibling_key), "X-TokenCraft-Client-Ref": "client-a",
+                           "Idempotency-Key": token_hex(16)}, {
+            "model": "runtime_image", "task": "text_to_image", "prompt": "Synthetic flat request",
+            "aspect_ratio": "4:3", "count": 1,
+        }, 202)
+        sibling_scope = {"account_id": account, "project_id": sibling}
+        scoped_query = urlencode(sibling_scope)
+        session_quote = post(f"/v1/quotes/scoped?{scoped_query}", owner, {
+            "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+        }, 200)
+        session_request = post("/v1/requests",
+            {**owner, "Idempotency-Key": token_hex(16)}, {
+                **sibling_scope, "quote_id": session_quote["id"], "input": session_quote["input"],
+                "image_prompt": "Synthetic session request",
+            }, 202)
+        session_groups = get("/v1/usage", owner, **sibling_scope, group_by="api_key")["groups"]
+        assert next(row for row in session_groups if row["key"] is None)["requests"] == 1
+        assert set(history(owner, **sibling_scope, api_key_unattributed="true")) == {session_request["id"]}
+        call(port, f"/v1/projects/{project}/keys/{worker['id']}?account_id={account}", 204,
+             method="DELETE", headers=owner)
+
+        report = get("/v1/usage", owner, **scope, group_by="api_key")
+        groups = {row["key"]: row for row in report["groups"]}
+        assert report["totals"]["requests"] == 3
+        assert groups[worker["principal_id"]]["requests"] == 2
+        assert groups[worker["principal_id"]]["key_label"] == "Rendering service"
+        assert groups[separate["principal_id"]]["requests"] == 1
+        assert sibling_key["principal_id"] not in groups and cross_account["principal_id"] not in groups
+        single = get("/v1/usage", owner, **scope, group_by="client",
+                     api_key_ref=worker["principal_id"], client_ref="client-a")
+        assert single["totals"]["requests"] == 1 and single["groups"][0]["key"] == "client-a"
+        scoped = get("/v1/usage", bearer(separate), client_ref="client-a", group_by="api_key")
+        assert scoped["totals"]["requests"] == 2
+        get("/v1/usage", bearer(separate), 404, client_ref="client-b", group_by="api_key")
+        get("/v1/usage", other_owner, 404, **scope)
+        assert get("/v1/usage", owner, **scope, credential_id=cross_account["id"])["totals"]["requests"] == 0
+
+        records = history(owner, **scope)
+        assert set(records) == {first["id"], second["id"], third["id"]}
+        assert records[first["id"]]["credential_id"] == worker["id"]
+        assert records[second["id"]]["credential_id"] == rotated["id"]
+        assert records[first["id"]]["api_key_ref"] == records[second["id"]]["api_key_ref"] == worker["principal_id"]
+        assert set(history(owner, **scope, client_ref="client-a", api_key_ref=worker["principal_id"])) == {first["id"]}
+        assert set(history(owner, **scope, credential_id=rotated["id"])) == {second["id"]}
+        assert get("/v1/usage", owner, **scope, credential_id=worker["id"])["totals"]["requests"] == 1
+
+        # Legacy account credentials authenticate directly against the default project.
+        legacy = post(f"/v1/accounts/{account}/api_keys", owner, {"title": "Legacy account service"}, 200)
+        legacy_key = {"token": legacy["secret"]}
+        legacy_request = submit(legacy_key, quoted(legacy_key, "client-a", 6), token_hex(16))
+        default_project = next(row["id"] for row in get("/v1/projects", owner, account_id=account)
+                               if row["is_default"])
+        legacy_id = legacy["api_key"]["id"]
+        legacy_rows = history(owner, account_id=account, project_id=default_project, api_key_ref=legacy_id)
+        assert legacy_rows[legacy_request["id"]]["credential_id"] == legacy_id
+
+        admin_path = "/v1/admin/accounts"
+        get(admin_path, None, 401)
+        get(admin_path, other_owner, 403)
+        get(admin_path, bearer(rotated), 401)
+        user_id = get("/v1/auth/me", owner)["user"]["id"]
+        command(admin, "staff", "grant", user_id, cwd=directory, env=settings)
+        instance, headers = call(port, admin_path, 200, headers=owner)
+        assert_private_response(headers)
+        accounts = rows_by_id(instance)
+        assert accounts[account]["requests"] == 6 and accounts[other_account]["requests"] == 1
+        assert int(accounts[account]["estimated_usd_nanos"]) == 7_500_000
+        project_path = f"{admin_path}/{account}/projects"
+        projects = rows_by_id(get(project_path, owner))
+        assert projects[project]["requests"] == 3 and projects[sibling]["requests"] == 2
+        assert projects[default_project]["requests"] == 1
+        keys = rows_by_id(get(f"{project_path}/{project}/keys", owner))
+        assert keys[worker["id"]]["requests"] == 1 and keys[worker["id"]]["status"] == "revoked"
+        assert keys[rotated["id"]]["requests"] == 1 and keys[rotated["id"]]["last_used_at"]
+        assert keys[rotated["id"]]["created_by_user_id"] == user_id
+        assert keys[unused["id"]]["requests"] == 0 and keys[unused["id"]]["last_used_at"] is None
+        assert keys[separate["id"]]["requests"] == 1 and cross_account["id"] not in keys
+        assert keys[worker["id"]]["supplier_settled_usd_nanos"] is None
+        assert set(keys[worker["id"]]) == {
+            "id", "api_key_ref", "label", "created_by_user_id", "status", "last_used_at",
+            "requests", "estimated_usd_nanos", "supplier_settled_usd_nanos",
+        }
+        assert not get(f"{project_path}/{other_project}/keys", owner)["rows"]
+        assert rows_by_id(get(f"{project_path}/{default_project}/keys", owner))[legacy_id]["requests"] == 1
+        # Seed terminal evidence in the disposable DB and emulate a pre-migration row.
+        db = urlsplit(settings["DATABASE_URL"])
+        database = dict(settings, PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
+                        PGPASSWORD=db.password, PGDATABASE=db.path.removeprefix("/"))
+        sql = (
+            "UPDATE gateway_requests SET succeeded_at = clock_timestamp(), dispatched_at = clock_timestamp() "
+            f"WHERE id = '{first['id']}'; "
+            f"UPDATE gateway_requests SET admitting_key_id = NULL WHERE id = '{third['id']}';"
+        )
+        command(postgres_bin() / "psql", "-Xqw", "-v", "ON_ERROR_STOP=1", "-c", sql,
+                cwd=directory, env=database)
+        settle = f"/v1/projects/{project}/requests/{first['id']}/settlements?account_id={account}"
+        for revision, amount in enumerate(("1900000", "1750000")):
+            post(settle, {**owner, "Idempotency-Key": token_hex(16)}, {
+                "expected_revision": revision, "amount_usd_nanos": amount, "evidence_ref": "fixture",
+            })
+        corrected = get("/v1/usage", owner, **scope, credential_id=worker["id"])
+        assert corrected["totals"]["supplier_settled_usd_nanos"] == "1750000"
+        assert corrected["totals"]["requests"] == 1
+        assert rows_by_id(get(admin_path, owner))[account]["supplier_settled_usd_nanos"] == "1750000"
+        assert rows_by_id(get(f"{project_path}/{project}/keys", owner))[worker["id"]]["supplier_settled_usd_nanos"] == "1750000"
+        assert rows_by_id(get(project_path, owner))[project]["historical_project_key_requests"] == 1
+        historical = history(owner, **scope, api_key_ref=separate["principal_id"])[third["id"]]
+        assert "credential_id" not in historical and historical["api_key_ref"] == separate["principal_id"]
+
+        command(admin, "staff", "revoke", user_id, cwd=directory, env=settings)
+        get(admin_path, owner, 403)
+        print("PASS account/client isolation, project and account keys, rotation, replay, historical attribution, cost corrections and staff access")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("gateway", type=Path)
+    parser.add_argument("admin", type=Path)
+    args = parser.parse_args()
+    gateway, admin = args.gateway.resolve(), args.admin.resolve()
+    with TemporaryDirectory(prefix="tokencraft-account-usage-") as temporary:
+        rehearse(gateway, admin, Path(temporary),
+                 verification=lambda g, d, s, owner, account, project: verify(g, admin, d, s, owner, account, project))
+
+
+if __name__ == "__main__":
+    main()

@@ -3,6 +3,8 @@
 import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from decimal import Decimal
+from hashlib import sha256
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
@@ -12,6 +14,7 @@ from pathlib import Path
 import shutil
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -20,7 +23,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from history import HISTORY_FIELDS, History
 import plugin_traffic
-from sources import BINDING_KINDS, DRAIN_COUNTS, ID, load_config, observe_target, sample_database, token_from
+from sources import (BINDING_KINDS, DRAIN_COUNTS, ID, QUEUE_SAMPLE_LIMIT, REQUEST_ID, inspect_request, load_config,
+                     observe_target, sample_database, token_from)
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -117,6 +121,12 @@ class Collector:
                             self.config["alerts"]["consecutive_samples"], self.config["interval_seconds"])
 
 
+def observed_alert(breached, complete):
+    if breached:
+        return True
+    return False if complete else None
+
+
 def evaluate(snapshot, policy):
     result = {}
     for name, probe in snapshot["targets"].items():
@@ -140,23 +150,39 @@ def evaluate(snapshot, policy):
         result["database/" + name] = (f"{name} database metrics are unavailable", sample is None)
         result["connections/" + name] = (f"{name} database has no spare connections",
                                           sample["database_connections_available"] == 0 if sample else None)
-        eligible = sample.get("oldest_eligible_seconds") if sample else None
-        covered = sample is not None and cell["queue_coverage"] in {"fresh", "cached"}
+        eligible = sample.get("eligible") if sample else None
+        eligible_age = sample.get("oldest_eligible_seconds") if sample else None
+        coverage = cell["queue_coverage"]
+        has_age = type(eligible_age) in (int, float) and eligible_age >= 0
+        dispatch_breached = coverage in {"fresh", "cached"} and has_age and eligible_age >= policy["queue_seconds"]
+        dispatch_complete = coverage == "fresh" and type(eligible) is int and (
+            (eligible == 0 and eligible_age is None) or (eligible > 0 and has_age)
+        )
         result["dispatch/" + name] = (f"{name} dispatch-ready jobs are aging",
-                                       (eligible or 0) >= policy["queue_seconds"] if covered else None)
-        publication = None if not sample or sample["truncated"] else any(
-            (row["oldest_pending_seconds"] or 0) >= policy["publication_seconds"] for row in sample["publication"])
+                                       observed_alert(dispatch_breached, dispatch_complete))
+        publication = overdue = webhook = None
+        if sample:
+            publication = observed_alert(
+                any((row["oldest_pending_seconds"] or 0) >= policy["publication_seconds"]
+                    for row in sample["publication"]),
+                sample.get("publication_pending_capped") is False,
+            )
+            overdue = observed_alert(any(row["overdue"] > 0 for row in sample["workflow_queues"]),
+                                  sample.get("workflow_queues_capped") is False)
+            webhooks = next((row for row in sample["delivery_queues"] if row["kind"] == "webhook_pending"), None)
+            if webhooks is not None:
+                webhook = observed_alert((webhooks["oldest_seconds"] or 0) >= policy["webhook_seconds"],
+                                      webhooks["count"] < QUEUE_SAMPLE_LIMIT)
         result["publication/" + name] = (f"{name} has pending artifact publications", publication)
-        overdue = None if not sample else any(row["overdue"] > 0 for row in sample["workflow_queues"])
         result["workflow/" + name] = (f"{name} has workflows past their deadlines", overdue)
-        webhook = None if not sample else any(row["kind"] == "webhook_pending"
-            and (row["oldest_seconds"] or 0) >= policy["webhook_seconds"] for row in sample["delivery_queues"])
         result["webhook/" + name] = (f"{name} has delayed webhook deliveries", webhook)
+        usable = sample if sample and not sample["truncated"] else None
+        fallback_rejections = usable.get("provider_fallback_rejections") if usable else None
         for provider in cell["providers"]:
-            row = sample["provider"].get(provider) if sample and not sample["truncated"] else None
-            failed = row["failed"] + row["uncertain"] if row else 0
-            outcomes = failed + row["succeeded"] if row else 0
-            unhealthy = (100 * failed / outcomes >= policy["failure_percent"]
+            row = usable["provider"].get(provider, {}) if usable else {}
+            failed = row.get("failed", 0) + row.get("uncertain", 0) + (fallback_rejections or {}).get(provider, 0)
+            outcomes = failed + row.get("succeeded", 0)
+            unhealthy = (observed_alert(100 * failed / outcomes >= policy["failure_percent"], fallback_rejections is not None)
                          if outcomes >= policy["minimum_outcomes"] else None)
             result[f"provider/{name}/{provider}"] = (f"{provider} has elevated failures in {name}", unhealthy)
     return result
@@ -165,6 +191,10 @@ def evaluate(snapshot, policy):
 def metrics(snapshot, incidents, stale):
     yield "# TYPE tokencraft_monitor_up gauge"
     yield f"tokencraft_monitor_up {0 if stale else 1}"
+    for incident in incidents:
+        if incident["resolved_at"] is None:
+            rule, subject = incident["key"].split("/", 1)
+            yield f'tokencraft_monitor_incident_open{{rule="{rule}",subject="{subject}"}} 1'
     if stale:
         return
     yield "# TYPE tokencraft_monitor_admissions_paused gauge"
@@ -201,6 +231,10 @@ def metrics(snapshot, incidents, stale):
                 for key, val in values.items():
                     if type(val) in (int, float):
                         yield f'tokencraft_monitor_{layer}_{key}{{cell="{name}",{label}="{identifier}"}} {val}'
+        if "provider_fallback_rejections" in sample:
+            for provider in cell["providers"]:
+                rejected = sample["provider_fallback_rejections"].get(provider, 0)
+                yield f'tokencraft_monitor_provider_fallback_rejected{{cell="{name}",provider="{provider}"}} {rejected}'
         topics = {
             "request_queue": (sample["request_queues"], ("provider", "workload", "state")),
             "workflow_queue": (sample["workflow_queues"], ("status",)),
@@ -214,18 +248,47 @@ def metrics(snapshot, incidents, stale):
                 for key, val in row.items():
                     if type(val) in (int, float):
                         yield f"tokencraft_monitor_{topic}_{key}{{{labels}}} {val}"
-    for incident in incidents:
-        if incident["resolved_at"] is None:
-            rule, subject = incident["key"].split("/", 1)
-            yield f'tokencraft_monitor_incident_open{{rule="{rule}",subject="{subject}"}} 1'
+
+
+def investigation_trace(record):
+    """Export only recorded lifecycle timing and allowlisted diagnosis metadata."""
+    trace, parent = record.get("trace_id"), record.get("admission_span_id")
+    if not trace or not parent:
+        return None
+    request_id = record["request_id"]
+    span = sha256(f"tokencraft.operations.v1:{trace}:{request_id}".encode()).hexdigest()[:16]
+    stages = sorted((when, stage) for stage, when in record["timing"].items() if when is not None)
+    attributes = [
+        {"key": "tokencraft." + key, "value": {"stringValue": record[key]}}
+        for key in ("request_id", "status", "model", "provider", "admitted_offer_id", "error_code")
+        if record.get(key) is not None
+    ]
+
+    def nanos(epoch):
+        return str(int(Decimal(str(epoch)) * 1_000_000_000))
+
+    return {"resourceSpans": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "tokencraft-operations"}}]},
+        "scopeSpans": [{"scope": {"name": "tokencraft.operations.investigation", "version": "1"}, "spans": [{
+            "traceId": trace, "spanId": span, "parentSpanId": parent,
+            "name": "TokenCraft request investigation", "kind": 1,
+            "startTimeUnixNano": nanos(stages[0][0]),
+            "endTimeUnixNano": nanos(stages[-1][0]),
+            "status": {"code": 2 if record["status"] == "failed" else 0},
+            "attributes": attributes,
+            "events": [{"name": "tokencraft." + stage, "timeUnixNano": nanos(when)} for when, stage in stages],
+        }]}],
+    }]}
 
 
 class Console(ThreadingHTTPServer):
-    def __init__(self, address, password, history, interval):
+    def __init__(self, address, password, history, interval, cells, psql):
         self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         self.auth = b"Basic " + base64.b64encode(("operator:" + password).encode())
         self.history = history
         self.interval = interval
+        self.cells = cells
+        self.psql = psql
         self.slots = threading.BoundedSemaphore(16)
         self.assets = {path: (Path(__file__).parent.joinpath("web", name).read_bytes(), mime)
                        for path, (name, mime) in ASSETS.items()}
@@ -262,7 +325,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("WWW-Authenticate", 'Basic realm="TokenCraft operations", charset="UTF-8"')
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", "private, no-store")
         self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -281,8 +344,16 @@ class Handler(BaseHTTPRequestHandler):
             url = urlsplit(self.path)
             if url.path == "/api/history":
                 return self.history(url.query)
+            if url.path == "/api/investigations":
+                return self.investigations(url.query)
+            if url.path.startswith("/api/requests/"):
+                target = url.path.removeprefix("/api/requests/")
+                otlp = target.endswith("/otlp")
+                return self.request_lookup(target.removesuffix("/otlp"), url.query, otlp)
         except ValueError:
             return self.reply(400, b"Invalid monitoring query")
+        except sqlite3.Error:
+            return self.reply(503, b"Investigation audit unavailable")
         if url.path in self.server.assets and not url.query:
             body, content_type = self.server.assets[url.path]
             return self.reply(200, body, content_type)
@@ -294,7 +365,7 @@ class Handler(BaseHTTPRequestHandler):
         age = now - snapshot["observed_at"] if snapshot is not None else None
         stale = age is None or not 0 <= age <= max_age
         if url.path == "/metrics":
-            active = [] if stale else self.server.history.active_incidents()
+            active = self.server.history.active_incidents()
             return self.reply(200, ("\n".join(metrics(snapshot, active, stale)) + "\n").encode(),
                               "text/plain; version=0.0.4; charset=utf-8")
         if url.path == "/healthz":
@@ -321,6 +392,48 @@ class Handler(BaseHTTPRequestHandler):
         since = int(time.time()) - hours * 3600
         bucket_size = max(self.server.interval, hours * 5)
         self.json_reply(200, self.server.history.series(metric, since, bucket_size, identifier, subject, scope))
+
+    def investigation_scope(self, query):
+        parameters = parse_qs(query, strict_parsing=True, keep_blank_values=True, max_num_fields=2)
+        if set(parameters) - {"cell", "scope"} or any(len(values) != 1 for values in parameters.values()):
+            raise ValueError("invalid monitoring scope")
+        cell = parameters.get("cell", [""])[0]
+        scope = parameters.get("scope", [""])[0]
+        if not ID.fullmatch(cell) or (scope and not ID.fullmatch(scope)):
+            raise ValueError("invalid monitoring scope")
+        return cell, scope
+
+    def investigations(self, query):
+        cell_name, scope_name = self.investigation_scope(query)
+        cell = self.server.cells.get(cell_name)
+        if cell is None or (scope_name and scope_name not in cell["scopes"]):
+            return self.reply(404)
+        return self.json_reply(200, {
+            "investigations": self.server.history.request_investigations(int(time.time()), cell_name, scope_name),
+        })
+
+    def request_lookup(self, request_id, query, otlp=False):
+        if not REQUEST_ID.fullmatch(request_id):
+            raise ValueError("invalid request id")
+        cell_name, scope_name = self.investigation_scope(query)
+        cell = self.server.cells.get(cell_name)
+        if cell is None or (scope_name and scope_name not in cell["scopes"]):
+            return self.reply(404)
+        if cell["pg_service"]:
+            try:
+                result = inspect_request(self.server.psql, cell, cell["scopes"].get(scope_name, {}), request_id)
+            except (OSError, ValueError, subprocess.TimeoutExpired):
+                outcome, body = 503, {"error": "request_investigation_unavailable"}
+            else:
+                outcome, body = (200, result) if result is not None else (404, {"error": "request_not_found"})
+        else:
+            outcome, body = 503, {"error": "request_investigation_not_configured"}
+        if outcome == 200 and otlp:
+            body = investigation_trace(body)
+            if body is None:
+                outcome, body = 409, {"error": "request_trace_unavailable"}
+        self.server.history.record_request_investigation(int(time.time()), cell_name, scope_name, request_id, outcome)
+        return self.json_reply(outcome, body)
 
 
 def main():
@@ -350,7 +463,7 @@ def main():
             raise ValueError("monitoring state must be in a private directory owned by the service account")
         history = History(args.state_dir / "monitor.sqlite", config["retention_days"] * 86400)
         interval = config["interval_seconds"]
-        server = Console((args.host, args.port), password, history, interval)
+        server = Console((args.host, args.port), password, history, interval, config["cells"], psql)
     except (ValueError, OSError) as error:
         parser.error(str(error))
     collector = Collector(config, history, psql)

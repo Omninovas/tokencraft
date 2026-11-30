@@ -20,6 +20,7 @@
       <nav aria-label="Operations sections">
         <a href="#compute" aria-current="page"><span class="nav-mark" aria-hidden="true"></span>Compute</a>
         <a href="#queues"><span class="nav-mark" aria-hidden="true"></span>Queues</a>
+        <a href="#requests"><span class="nav-mark" aria-hidden="true"></span>Requests</a>
         <a href="#workflows"><span class="nav-mark" aria-hidden="true"></span>Workflows</a>
         <a href="#delivery"><span class="nav-mark" aria-hidden="true"></span>Delivery</a>
         <a href="#incidents"><span class="nav-mark" aria-hidden="true"></span>Incidents <span id="nav-incidents" class="nav-count" hidden></span></a>
@@ -131,6 +132,31 @@
         <section id="queues" class="view" aria-label="Request queues" hidden>
           <section class="panel"><div class="panel-heading"><div><h2>Queue backlog</h2><p id="queue-coverage" class="caption"></p></div></div>
             <div class="table" id="request-queues"></div>
+          </section>
+        </section>
+        <section id="requests" class="view" aria-label="Request investigation" hidden>
+          <section class="panel" aria-labelledby="investigation-title">
+            <div class="panel-heading"><h2 id="investigation-title">Find a request</h2></div>
+            <form id="investigation-form" class="tools investigation-form">
+              <label>Request ID <input type="text" id="investigation-id" required autocomplete="off"
+                spellcheck="false" maxlength="30" pattern="req_[A-Za-z0-9]{26}"></label>
+              <button type="submit" class="primary" id="investigation-submit" disabled>Investigate</button>
+            </form>
+            <p id="investigation-status" class="caption" role="status"></p>
+            <div id="investigation-result" hidden>
+              <div class="summary" id="investigation-summary" aria-label="Request summary"></div>
+              <div class="table" id="investigation-timing"></div>
+              <div class="table" id="investigation-routing"></div>
+              <div class="table" id="investigation-compute"></div>
+              <div class="investigation-exports">
+                <button type="button" id="investigation-export">Download redacted JSON</button>
+                <a id="investigation-trace" download hidden>Download OpenTelemetry trace</a>
+              </div>
+            </div>
+          </section>
+          <section class="panel" aria-labelledby="investigation-history-title">
+            <div class="panel-heading"><h2 id="investigation-history-title">Investigation history</h2></div>
+            <div class="table" id="investigation-history"></div>
           </section>
         </section>
         <section id="workflows" class="view" aria-label="Workflows" hidden>

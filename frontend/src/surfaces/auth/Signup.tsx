@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button, Input } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 import { defaultSignupDestination, isConnectDestination } from "@/lib/onboarding";
 import { safeRedirectPath } from "@/lib/redirect";
 import { AuthCard, Divider, SsoRow } from "./AuthCard";
@@ -18,7 +18,7 @@ export default function Signup() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const requestedDestination = safeRedirectPath(params.get("redirect_to"));
-  const destination = requestedDestination ?? defaultSignupDestination(demoEnabled);
+  const destination = requestedDestination ?? defaultSignupDestination(gatewayEnabled);
   const connecting = isConnectDestination(destination);
 
   const submit = async (e: FormEvent) => {

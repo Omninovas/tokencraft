@@ -9,9 +9,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use crate::content::verify_download;
 use crate::trace::{submit_traceparent, OtlpTrace, RequestTraceSnapshot, TraceBaseline};
 use crate::{
-    valid_id, ArtifactRef, AudioProviderResult, Catalog, ChatOptions, DiagnosticRequestPage, Error, ImageProviderResult,
-    ListOptions, MeshProviderResult, Message, ModelCatalog, PolicySetting, Provider, ProviderPath,
-    ProviderResult, Quote, QuoteInput, QuoteOptions, Receipt, RequestDiagnostic, RequestEvents, RequestFilters,
+    valid_id, ArtifactRef, AudioProviderResult, Catalog, ChatMessage, ChatOptions, DiagnosticRequestPage, Error, ImageProviderResult,
+    InferenceOptions, InferenceProviderResult, InferenceRequest, ListOptions, MeshProviderResult, Message, ModelCatalog, PolicySetting, Provider, ProviderPath,
+    OfferThresholds, OperationInput, ProviderResult, Quote, QuoteInput, QuoteOptions, Receipt, RequestDiagnostic, RequestEvents, RequestFilters,
     RequestPage, RequestStatus, RequestTrace, RoutePreview, RoutePreviewOptions, SubmitOptions,
     UsageOptions, UsageReport, VerifiedArtifact, VideoProviderResult, WaitOptions,
 };
@@ -150,6 +150,64 @@ impl TokenCraftClient {
         input: &QuoteInput,
         options: QuoteOptions<'_>,
     ) -> Result<Quote, Error> {
+        self.quote_with_requirements(input, options, None, &[], None).await
+    }
+
+    /// Quote an exact operation using scoped assets and output requirements.
+    ///
+    /// Keep the returned quote for submission. The SDK sends back the normalized
+    /// operation, including its asset references, on every submission attempt.
+    pub async fn quote_operation(
+        &self,
+        input: &QuoteInput,
+        operation: &OperationInput,
+        options: QuoteOptions<'_>,
+    ) -> Result<Quote, Error> {
+        self.quote_with_fallbacks(input, options, Some(operation), &[])
+            .await
+    }
+
+    /// Quote explicit same-model alternatives that the gateway may use after a
+    /// definitive rejection of the primary offer. Omit alternatives to keep the
+    /// original quote behavior.
+    pub async fn quote_with_fallbacks(
+        &self,
+        input: &QuoteInput,
+        options: QuoteOptions<'_>,
+        operation: Option<&OperationInput>,
+        fallback_offer_ids: &[String],
+    ) -> Result<Quote, Error> {
+        if self.bearer.is_none() {
+            return Err(Error::MissingKey);
+        }
+        self.quote_with_requirements(input, options, operation, fallback_offer_ids, None)
+            .await
+    }
+
+    /// Limit a scoped queued-media quote to offers that meet observed delivery thresholds.
+    pub async fn quote_with_thresholds(
+        &self,
+        input: &QuoteInput,
+        options: QuoteOptions<'_>,
+        operation: Option<&OperationInput>,
+        fallback_offer_ids: &[String],
+        offer_thresholds: &OfferThresholds,
+    ) -> Result<Quote, Error> {
+        if self.bearer.is_none() {
+            return Err(Error::MissingKey);
+        }
+        self.quote_with_requirements(input, options, operation, fallback_offer_ids, Some(offer_thresholds))
+            .await
+    }
+
+    async fn quote_with_requirements(
+        &self,
+        input: &QuoteInput,
+        options: QuoteOptions<'_>,
+        operation: Option<&OperationInput>,
+        fallback_offer_ids: &[String],
+        offer_thresholds: Option<&OfferThresholds>,
+    ) -> Result<Quote, Error> {
         let scoped = self.bearer.is_some();
         if !scoped && (options.client_ref.is_some() || options.pinned_offer_id.is_some()) {
             return Err(Error::MissingKey);
@@ -162,7 +220,14 @@ impl TokenCraftClient {
         if let Some(client) = options.client_ref {
             request = request.query(&[("client_ref", client)]);
         }
-        self.send(request.json(&QuoteBody { input, options }), None).await
+        let body = QuoteBody {
+            input,
+            options,
+            operation,
+            fallback_offer_ids,
+            offer_thresholds,
+        };
+        self.send(request.json(&body), None).await
     }
 
     pub async fn quote_public(&self, input: &QuoteInput) -> Result<Quote, Error> {
@@ -253,8 +318,47 @@ impl TokenCraftClient {
         quote: &Quote,
         options: SubmitOptions<'_>,
     ) -> Result<Receipt, Error> {
-        self.submit_request(quote, options, MediaPrompts::default())
+        self.submit_request(quote, options, MediaPrompts::default(), None)
             .await
+    }
+
+    /// Submit scoped chat messages with a native quote. Quote the same ordered asset references
+    /// under `OperationKind::Chat` with `OperationFeature::TextOutput` before submitting.
+    pub async fn submit_chat(
+        &self,
+        quote: &Quote,
+        messages: &[ChatMessage<'_>],
+        options: SubmitOptions<'_>,
+    ) -> Result<Receipt, Error> {
+        if options.messages.is_some() || options.image_prompt.is_some() {
+            return Err(Error::InvalidInput("supply chat messages only in the messages argument"));
+        }
+        self.submit_request(quote, options, MediaPrompts::default(), Some(messages))
+            .await
+    }
+
+    /// Submit a connector operation with the normal durable request receipt.
+    ///
+    /// Use the same key and input when recovering an interrupted submission.
+    pub async fn infer(
+        &self,
+        input: &InferenceRequest<'_>,
+        options: InferenceOptions<'_>,
+    ) -> Result<Receipt, Error> {
+        validate_idempotency_key(options.idempotency_key)?;
+        let mut request = self.request(Method::POST, "v1/inference", true)?
+            .header("Idempotency-Key", options.idempotency_key)
+            .json(input);
+        if let Some(reference) = options.client_ref {
+            request = request.header("X-TokenCraft-Client-Ref", reference);
+        }
+        if let Some(reference) = &self.app_ref {
+            request = request.header("X-TokenCraft-App-Ref", reference);
+        }
+        if let Some(subscription) = options.webhook_subscription_id {
+            request = request.header("X-TokenCraft-Webhook-Subscription-Id", subscription);
+        }
+        self.send_native_receipt(request).await
     }
 
     pub async fn submit_video(
@@ -270,6 +374,7 @@ impl TokenCraftClient {
                 video_prompt: Some(video_prompt),
                 ..Default::default()
             },
+            None,
         )
         .await
     }
@@ -287,6 +392,7 @@ impl TokenCraftClient {
                 audio_prompt: Some(audio_prompt),
                 ..Default::default()
             },
+            None,
         )
         .await
     }
@@ -304,6 +410,7 @@ impl TokenCraftClient {
                 mesh_prompt: Some(mesh_prompt),
                 ..Default::default()
             },
+            None,
         )
         .await
     }
@@ -313,6 +420,7 @@ impl TokenCraftClient {
         quote: &Quote,
         options: SubmitOptions<'_>,
         prompts: MediaPrompts<'_>,
+        chat: Option<&[ChatMessage<'_>]>,
     ) -> Result<Receipt, Error> {
         let key = options.idempotency_key;
         validate_idempotency_key(key)?;
@@ -347,6 +455,9 @@ impl TokenCraftClient {
             input: QuoteBody {
                 input: &input.base,
                 options: quote_options,
+                operation: input.operation.as_ref(),
+                fallback_offer_ids: &input.fallback_offer_ids,
+                offer_thresholds: input.offer_thresholds.as_ref(),
             },
             client_ref: options.client_ref,
             app_ref: self.app_ref.as_deref(),
@@ -355,15 +466,20 @@ impl TokenCraftClient {
                 .map(|webhook_subscription_id| Delivery {
                     webhook_subscription_id,
                 }),
-            messages: options.messages,
+            messages: chat.map(SubmitMessages::Parts)
+                .or_else(|| options.messages.map(SubmitMessages::Text)),
             image_prompt: options.image_prompt,
             prompts,
             chat_options: options.chat_options,
         };
-        let mut request = self
+        let request = self
             .request(Method::POST, "v1/requests", true)?
             .header("Idempotency-Key", key)
             .json(&body);
+        self.send_native_receipt(request).await
+    }
+
+    async fn send_native_receipt(&self, mut request: RequestBuilder) -> Result<Receipt, Error> {
         if let Some(traceparent) = &self.submit_traceparent {
             request = request.header("traceparent", traceparent.clone());
         }
@@ -528,6 +644,12 @@ impl TokenCraftClient {
     }
 
     pub async fn audio_result(&self, id: &str) -> Result<AudioProviderResult, Error> {
+        let request = self.request_for(Method::GET, id, "/result")?;
+        self.send(request, Some(id)).await
+    }
+
+    /// Read a verified speech artifact or a typed structured inference result.
+    pub async fn inference_result(&self, id: &str) -> Result<InferenceProviderResult, Error> {
         let request = self.request_for(Method::GET, id, "/result")?;
         self.send(request, Some(id)).await
     }
@@ -852,6 +974,12 @@ struct QuoteBody<'a> {
     input: &'a QuoteInput,
     #[serde(flatten)]
     options: QuoteOptions<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<&'a OperationInput>,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    fallback_offer_ids: &'a [String],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    offer_thresholds: Option<&'a OfferThresholds>,
 }
 
 #[derive(Serialize)]
@@ -864,13 +992,20 @@ struct SubmitBody<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     app_ref: Option<&'a str>,
     delivery: Option<Delivery<'a>>,
-    messages: Option<&'a [Message<'a>]>,
+    messages: Option<SubmitMessages<'a>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     image_prompt: Option<&'a str>,
     #[serde(flatten)]
     prompts: MediaPrompts<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat_options: Option<&'a ChatOptions>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+enum SubmitMessages<'a> {
+    Text(&'a [Message<'a>]),
+    Parts(&'a [ChatMessage<'a>]),
 }
 
 #[derive(Default, Serialize)]

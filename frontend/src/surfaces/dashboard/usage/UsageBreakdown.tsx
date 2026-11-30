@@ -5,8 +5,9 @@ import { formatNanoUsd, formatProviderCharge, providerLabel, type UsageGroupBy, 
 import { groupLabels, shortDay, usageModelName } from "./usageData";
 import type { UsageResult } from "./useUsageReport";
 
-export function UsageBreakdown({ result, groupBy, page, onGroup, onPrevious, onNext, onRetry, requestLink }: {
+export function UsageBreakdown({ result, groupBy, page, onGroup, onPrevious, onNext, onRetry, onKeyFilter, requestLink }: {
   result?: UsageResult; groupBy: UsageGroupBy; page: number;
+  onKeyFilter: (key: string) => void;
   onGroup: (group: UsageGroupBy) => void; onPrevious: () => void; onNext: (cursor: string) => void; onRetry: () => void;
   requestLink?: (report: UsageReport, group: UsageReport["groups"][number]) => string;
 }) {
@@ -26,7 +27,7 @@ export function UsageBreakdown({ result, groupBy, page, onGroup, onPrevious, onN
         <p className="text-sm text-rose-700 dark:text-rose-300">{result.error}</p>
         <Button size="sm" variant="outline" className="rounded-md" onClick={onRetry}>Retry breakdown</Button>
       </div>}
-      {report && (report.groups.length > 0 ? <GroupTable report={report} requestLink={requestLink} /> : (
+      {report && (report.groups.length > 0 ? <GroupTable report={report} requestLink={requestLink} onKeyFilter={onKeyFilter} /> : (
         <p className="border-t border-border px-5 py-6 text-sm text-muted">No groups to display.</p>
       ))}
       {(page > 1 || report?.next_after) && <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-3 sm:px-5">
@@ -45,7 +46,8 @@ export function UsageBreakdown({ result, groupBy, page, onGroup, onPrevious, onN
 
 const numberCell = "whitespace-nowrap px-4 py-3 text-right font-mono tabular-nums";
 
-function GroupTable({ report, requestLink }: {
+function GroupTable({ report, requestLink, onKeyFilter }: {
+  onKeyFilter: (key: string) => void;
   report: UsageReport; requestLink?: (report: UsageReport, group: UsageReport["groups"][number]) => string;
 }) {
   const { totals, group_by: groupBy } = report;
@@ -68,13 +70,18 @@ function GroupTable({ report, requestLink }: {
         </thead>
         <tbody className="divide-y divide-border">
           {report.groups.map((group) => {
-            const name = groupLabel(groupBy, group.key);
+            const { key } = group;
+            const name = group.key_label ?? groupLabel(groupBy, key);
             const groupCharges = group.provider_charges ?? [];
             return <tr key={group.key === null ? "unattributed" : `group:${group.key}`} className="hover:bg-surface2/30">
               <th scope="row" className="sticky left-0 z-10 min-w-40 max-w-56 break-words bg-surface px-4 py-3 font-medium sm:pl-5">
                 {requestLink ? <Link className="underline decoration-border underline-offset-4 hover:decoration-brand focus-visible:outline-brand"
                   to={requestLink(report, group)} aria-label={`View requests for ${name}`}>{name}</Link> : name}
-                {groupBy === "model" && group.key !== name && <span className="mt-0.5 block font-mono text-xs text-muted">{group.key}</span>}
+                {(groupBy === "model" || groupBy === "api_key") && key && key !== name && <span className="mt-0.5 block font-mono text-xs text-muted">{group.key}</span>}
+                {groupBy === "api_key" && key && key !== report.api_key_ref &&
+                  <button type="button" className="mt-1 block text-xs text-brand hover:underline" onClick={() => onKeyFilter(key)}>
+                    Filter to this key
+                  </button>}
               </th>
               <td className={numberCell}>{group.requests.toLocaleString()}</td>
               <td className={numberCell}>{group.completed_outputs.toLocaleString()}</td>
@@ -97,7 +104,7 @@ function GroupTable({ report, requestLink }: {
 }
 
 function groupLabel(groupBy: UsageGroupBy, key: string | null) {
-  if (key === null) return "Unattributed";
+  if (key === null) return groupBy === "api_key" ? "No API key" : "Unattributed";
   if (groupBy === "model") return usageModelName(key);
   if (groupBy === "provider") return providerLabel(key);
   if (groupBy === "day") return shortDay(key);

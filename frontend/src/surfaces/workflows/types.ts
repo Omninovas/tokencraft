@@ -1,6 +1,13 @@
-export type PrimitiveKind = "text" | "image" | "video";
+import type { OutputOptions } from "@/lib/operation";
+
+export type PrimitiveKind = "text" | "image" | "video" | "speech_synthesis" | "transcription";
+export type LogicKind = "condition" | "select";
+export type ConditionOperator = "is_true" | "is_false" | "all_true" | "any_true"
+  | "text_equals" | "text_contains" | "integer_equals" | "integer_greater_than" | "integer_less_than";
+export type Gate = { condition: string; outcome: boolean };
+export type SelectKind = "text" | "boolean" | ArtifactKind;
 export type ArtifactKind = "image" | "video" | "audio" | "metadata" | "mesh" | "document" | "archive";
-export type ValueKind = "text" | "integer" | "parameter" | "media" | ArtifactKind;
+export type ValueKind = "text" | "boolean" | "integer" | "parameter" | "media" | ArtifactKind;
 export type ToolParameter = { type: "integer" | "number"; minimum: number; maximum: number; multipleOf?: number; default?: number }
   | { type: "string"; enum: string[]; default?: string };
 export type ToolOperation = {
@@ -23,10 +30,13 @@ export type ToolStep = {
 export type Scalar = string | number;
 export type UploadKind = Exclude<ArtifactKind, "metadata" | "archive"> | "media";
 export type UploadReference = { upload_id: string };
-export type InvocationInput = Scalar | UploadReference;
+export type InputValue = Scalar | boolean;
+export type InvocationInput = InputValue | UploadReference;
+export type DraftArtifactReference = { type: "artifact"; request_id: string; slot: number };
+export type DraftInvocationInput = InvocationInput | DraftArtifactReference;
 export type Bindings = Record<string, Binding>;
 export type Binding =
-  | { source: "fixed"; value: Scalar }
+  | { source: "fixed"; value: InputValue }
   | { source: "request"; field: string }
   | { source: "step"; step: string }
   | { source: "template"; text: string };
@@ -41,21 +51,27 @@ export type WorkflowModel = {
   durations: number[];
   resolutions: string[];
   accepts_first_frame: boolean;
+  asset_inputs?: string[][];
 };
-export type Capabilities = { primitives: Primitive[]; models: WorkflowModel[]; tools?: ToolBinding[] };
+export type Capabilities = { primitives: Primitive[]; models: WorkflowModel[]; tools?: ToolBinding[]; logic_steps?: boolean };
 export type ProposedStep = { kind: PrimitiveKind; title: string; animated_image?: boolean };
-export type WorkflowInput = { title: string; default: Scalar | null } & (
-  | { kind: "text" | "integer" | UploadKind }
-  | { kind: "parameter"; parameter: ToolParameter }
+export type WorkflowInput = { title: string } & (
+  | { kind: "text" | "integer" | UploadKind; default: Scalar | null }
+  | { kind: "boolean"; default: boolean | null }
+  | { kind: "parameter"; default: Scalar | null; parameter: ToolParameter }
 );
 export type Step = {
   id: string;
   title: string;
-  kind: PrimitiveKind | "tool";
+  kind: PrimitiveKind | LogicKind | "tool";
   model: string;
   tool?: ToolStep;
+  when?: Gate;
+  condition?: ConditionOperator;
+  select_type?: SelectKind;
   max_usd_nanos: number;
   settings: Bindings;
+  output?: OutputOptions;
 };
 export type Graph = {
   schema: 1;
@@ -74,14 +90,16 @@ export type WorkflowRequestParent = { workflow_id: string; run_id: string; title
 export type Receipt = { id: string; workflow_version: number | null; status_url: string; replayed: boolean };
 type RunOutput =
   | { type: "text"; text: string }
+  | { type: "boolean"; value: boolean }
   | { type: "media"; kind: ArtifactKind; download_url: string }
   | { type: "fixture"; kind: ValueKind };
 export type ExecutionNode = {
   id: string;
   title: string;
-  kind: PrimitiveKind | "tool";
+  kind: PrimitiveKind | LogicKind | "tool";
   dependencies: string[];
   status: string;
+  condition_result?: boolean;
   request: string | null;
   request_status: string | null;
   provider: string | null;
@@ -96,6 +114,7 @@ export type Run = {
   created_at: string;
   client_ref?: string;
   steps: { node: string; request: string; status: string }[];
+  skipped_steps?: string[];
   tools?: Record<string, { request_id: string; status: string; admitted_at: string; finished_at: string | null }>;
   reuse?: { source_run_id: string; steps: string[] };
   error: string | null;

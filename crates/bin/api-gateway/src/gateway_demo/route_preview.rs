@@ -75,9 +75,7 @@ pub(super) async fn preview(
     let access = access::resolve(&state, caller, query, Permission::ReadRequests).await?;
     let id = parse_request_id(&raw)?;
 
-    let mut tx = state.pool.begin().await?;
-    read_snapshot(&mut *tx).await?;
-    let request = requests::get(&mut *tx, access.scope(), &id).await?;
+    let request = requests::get(&state.pool, access.scope(), &id).await?;
     let scope = RequestScope {
         client_ref: request.client_ref.as_deref(),
         ..access.scope()
@@ -91,7 +89,17 @@ pub(super) async fn preview(
     if let Some(order) = options.preferred_providers {
         input.preferred_providers = Some(order);
     }
+    match super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await {
+        Ok(()) => {}
+        Err(ApiError::NotFound(_)) => return Ok(Json(RoutePreview {
+            observed_at: Utc::now(), recorded, current: None,
+            unavailable_reason: Some(UnavailableReason::WorkloadUnavailable),
+        })),
+        Err(error) => return Err(error),
+    }
 
+    let mut tx = state.pool.begin().await?;
+    read_snapshot(&mut *tx).await?;
     let catalog = catalog.current();
     let policies = Policies::load(&mut *tx, scope).await?;
     let availability =
@@ -127,6 +135,7 @@ pub(super) async fn preview(
             quote.profile = Some(profile);
             quote.image_edit = recorded.image_edit;
             quote.chat_options = recorded.chat_options;
+            quote.include_alternatives();
             (Some(quote.into_preview()), None)
         }
         Err(ApiError::NotFound(_)) => (

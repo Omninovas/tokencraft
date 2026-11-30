@@ -340,11 +340,14 @@ mod tests {
         };
         let quote = QuoteInput {
             data_requirements: None,
+            operation: None,
             min_quality: None,
             min_usage_accounts: None,
             model: "example_image".into(),
             provider: None,
             preferred_providers: None,
+            fallback_offer_ids: Vec::new(),
+            offer_thresholds: None,
             max_total_usd_nanos: Some(35_000_000),
             workload: Workload::Image {
                 count: 1,

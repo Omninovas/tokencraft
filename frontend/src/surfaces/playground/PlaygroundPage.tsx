@@ -7,13 +7,14 @@ import { MODEL_BY_SLUG } from "@/lib/catalog";
 import { isGatewayEndpointUnavailable, withProject, type ProjectScope } from "@/lib/gateway";
 import { useOrg } from "@/lib/org";
 import { parseDollarCap } from "@/lib/routing-policy";
-import { comparisonApi, errorMessage, usd, type ModelCatalog, type ModelQuote, type QuoteInput } from "@/surfaces/comparison/api";
+import { comparisonApi, errorMessage, formatNanoUsd, usd, type ModelCatalog, type ModelQuote, type QuoteInput } from "@/surfaces/comparison/api";
 import { statusNames } from "@/surfaces/comparison/RequestHistoryFilters";
 import { QuoteExpiry, useQuoteExpired } from "@/surfaces/comparison/QuoteExpiry";
 import { ReceiptRecovery } from "@/surfaces/comparison/ReceiptRecovery";
 import { parseClientReference, type ImageEditSource } from "@/surfaces/comparison/modelSubmission";
 import { useModelSubmission } from "@/surfaces/comparison/useModelSubmission";
 import { ProjectPicker, ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
+import { consumerProviderApi, fundingLabel, useConsumerCredits, useConsumerProviders, type FundingSelection, type ProviderConnection } from "@/surfaces/providers/consumerApi";
 import { defaultImageAspectRatio, modelChoices, modelPresets, modalityNames, presetLabels, type Modality, type ModelChoice } from "@/surfaces/requests/modelOptions";
 import { RequestWaterfall } from "@/surfaces/requests/RequestWaterfall";
 import { requestIsActive, useRequestStatus } from "@/surfaces/requests/useRequestListener";
@@ -134,6 +135,7 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
   const [clientRef, setClientRef] = useState("");
   const [runError, setRunError] = useState("");
   const [canceling, setCanceling] = useState(false);
+  const { connections } = useConsumerProviders(canSubmit ? scope : undefined);
   const mutation = useRef<AbortController | null>(null);
   const submission = useModelSubmission(scope, (id) => {
     setParams((current) => {
@@ -159,7 +161,7 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
     return () => controller.abort();
   }, [account_id, project_id, canSubmit, catalogVersion]);
 
-  const choices = useMemo(() => modelChoices(catalog, true), [catalog]);
+  const choices = useMemo(() => modelChoices(catalog, "legacy"), [catalog]);
   const modalities = Array.from(new Set(choices.map(([, choice]) => choice.kind)));
   const linkedChoice = choices.find(([, choice]) => choice.model === requestedModel);
   const publicModel = requestedModel && Object.hasOwn(MODEL_BY_SLUG, requestedModel) ? MODEL_BY_SLUG[requestedModel] : undefined;
@@ -256,8 +258,10 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
                 <ModelPicker key={`${kind}/${editing}`} choices={models} selected={selected}
                   onChange={(id) => { setModelId(id); setRunError(""); }} />
                 <PlaygroundForm key={selected[0]} choice={selected[1]} scope={scope} clientRef={attribution}
+                  connections={connections}
                   clientDraft={clientRef} setClientDraft={setClientRef} boundClient={boundClient}
                   busy={busy} pending={pending === "submit"} recoveryPending={submission.recoverable}
+                  walletRevision={trace?.funding?.mode === "managed_credits" ? `${trace.id}/${trace.status}` : undefined}
                   staleQuote={submission.staleQuote} onRun={run} />
               </>
             )}
@@ -312,10 +316,11 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
   );
 }
 
-function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft, boundClient, busy, pending, recoveryPending, staleQuote, onRun }: {
+function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft, boundClient, connections, busy, pending, recoveryPending, walletRevision, staleQuote, onRun }: {
   choice: ModelChoice; scope: ProjectScope; clientRef: string; clientDraft: string;
   setClientDraft: (value: string) => void; boundClient: string | null;
-  busy: boolean; pending: boolean; recoveryPending: boolean; staleQuote?: ModelQuote;
+  connections: ProviderConnection[];
+  busy: boolean; pending: boolean; recoveryPending: boolean; walletRevision?: string; staleQuote?: ModelQuote;
   onRun: (quote: ModelQuote, prompt: string, appRef: string, imageSource?: ImageEditSource) => void;
 }) {
   const { kind, model, imageEdit } = choice;
@@ -329,6 +334,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
   const [outputTokens, setOutputTokens] = useState("500");
   const [costCap, setCostCap] = useState("");
   const [appRef, setAppRef] = useState("");
+  const [fundingChoice, setFundingChoice] = useState<string>();
   const [revision, setRevision] = useState(0);
   const [evaluation, setEvaluation] = useState<{ key: string; quote?: ModelQuote; error?: string }>();
   const presets = useMemo(() => modelPresets(choice), [choice]);
@@ -343,6 +349,20 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
   const editPrompt = imageEdit ? prompt : "";
   const editPromptTooLong = Boolean(imageEdit && new TextEncoder().encode(editPrompt).length > promptLimits.image);
   const canQuoteEdit = Boolean(sourceSha && editPrompt.trim() && !editPromptTooLong);
+  const fundingProviders = imageEdit ? [] : connections.filter((connection) => connection.models.includes(model));
+  const managedProvider = fundingProviders.find((connection) => connection.managed_models.includes(model));
+  const selectedProvider = fundingProviders.find((connection) => `provider:${connection.binding}` === fundingChoice);
+  const fallbackProvider = fundingProviders.find((connection) => connection.status === "verified" || connection.status === "saved")
+    ?? fundingProviders[0];
+  const fundingMode = managedProvider && !selectedProvider ? "managed_credits" : "provider_account";
+  const fundingProvider = fundingMode === "managed_credits" ? managedProvider : selectedProvider ?? fallbackProvider;
+  const funding = useMemo<FundingSelection | undefined>(() => fundingProvider
+    ? { provider: fundingProvider.provider, binding: fundingProvider.binding, mode: fundingMode }
+    : undefined, [fundingProvider?.provider, fundingProvider?.binding, fundingMode]);
+  const wallet = useConsumerCredits(funding?.mode === "managed_credits" ? scope : undefined,
+    undefined, `${revision}/${walletRevision ?? ""}`);
+  const canFund = !funding || fundingMode === "managed_credits" || Boolean(fundingProvider?.can_connect
+    && (fundingProvider.status === "saved" || fundingProvider.status === "verified"));
 
   const quoteInput = useMemo<QuoteInput | null>(() => {
     if (maxNanos === undefined || !validClient) return null;
@@ -355,7 +375,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
     }
     return workload ? { model, workload, provider: null, max_total_usd_nanos: maxNanos } : null;
   }, [kind, model, inputTokens, outputTokens, imageCount, imageCountLimit, ratio, preset, maxNanos, validClient]);
-  const key = JSON.stringify([quoteInput, clientRef, revision, sourceSha, editPrompt]);
+  const key = JSON.stringify([quoteInput, clientRef, revision, sourceSha, editPrompt, funding, canFund, fundingProvider?.version]);
   const current = evaluation?.key === key ? evaluation : undefined;
   const quote = current?.quote;
   const quoteIsExpired = useQuoteExpired(quote?.expires_at);
@@ -363,14 +383,17 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
   const offer = quote?.candidates.find((candidate) => candidate.selected);
   const fixture = quote?.prompt_mode === "fixture";
   const needsPrompt = imageEdit || Boolean(quote?.prompt_mode && !fixture);
-  const canRun = !busy && !recoveryPending && validApp && Boolean(offer) && !quoteIsExpired && !quoteIsStale
+  const canRun = !busy && !recoveryPending && validApp && canFund && !wallet?.credits?.admissions_paused
+    && Boolean(offer) && !quoteIsExpired && !quoteIsStale
     && (!needsPrompt || Boolean(prompt.trim())) && (!imageEdit || canQuoteEdit);
 
   useEffect(() => {
-    if (!quoteInput || (imageEdit && !canQuoteEdit)) return;
+    if (!quoteInput || !canFund || (imageEdit && !canQuoteEdit)) return;
     const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      const estimate = imageEdit && sourceSha
+      const estimate = funding
+        ? consumerProviderApi.quote(scope, quoteInput, funding, clientRef, controller.signal)
+        : imageEdit && sourceSha
         ? comparisonApi.imageEditQuote(quoteInput, editPrompt, sourceSha, controller.signal, scope, clientRef)
         : comparisonApi.modelQuote(quoteInput, controller.signal, scope, clientRef);
       estimate.then((value) => {
@@ -380,7 +403,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
       });
     }, 250);
     return () => { controller.abort(); window.clearTimeout(timer); };
-  }, [quoteInput, scope, key, clientRef, imageEdit, canQuoteEdit, sourceSha, editPrompt]);
+  }, [quoteInput, scope, key, clientRef, imageEdit, canQuoteEdit, sourceSha, editPrompt, funding, canFund]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -390,6 +413,28 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
 
   return (
     <form className="space-y-4" onSubmit={submit}>
+      {fundingProviders.length > 0 && <div className="space-y-2">
+        <label className={label}>Payment
+          <Select value={fundingMode === "managed_credits" ? "managed_credits" : `provider:${fundingProvider?.binding}`} onChange={(event) => setFundingChoice(event.target.value)}>
+            {managedProvider && <option value="managed_credits">Use TokenCraft credits</option>}
+            {fundingProviders.map((connection) => <option key={connection.binding} value={`provider:${connection.binding}`}>
+              Use my {connection.name} account
+            </option>)}
+          </Select>
+        </label>
+        {wallet?.credits && <div className="text-xs text-muted" role="status">
+          <p>Available credit {formatNanoUsd(wallet.credits.available_usd_nanos)}</p>
+          <p>Reserved credit {formatNanoUsd(wallet.credits.reserved_usd_nanos)}</p>
+          {wallet.credits.admissions_paused && <p>New runs using TokenCraft credits are paused.</p>}
+        </div>}
+        {wallet?.error && <p className="text-xs text-muted" role="status">{wallet.error}</p>}
+        {fundingProviders.map((connection) => (
+          <Link key={connection.binding} className="mr-3 inline-block text-sm font-medium text-brand hover:underline"
+            to={`${withProject("/dashboard/user/settings", scope.project_id, scope.account_id)}#connect-${connection.binding}`}>
+            {connection.status === "disconnected" ? `Connect ${connection.name}` : `Manage ${connection.name} connection`}
+          </Link>
+        ))}
+      </div>}
       {imageEdit && <ImageEditSourceField onChange={setImageSource} />}
       {fixture ? <p className="rounded-lg bg-surface2 px-3 py-2 text-sm text-muted">This route returns a built-in fixture result.</p> : (
         <div className={label}>
@@ -441,9 +486,16 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
         <div className="min-w-0 text-sm" role="status">
           {offer ? <>
-            <p className="font-medium">Estimate <span className="font-mono">{usd(offer.estimated_usd_nanos)}</span></p>
-            <p className="text-xs text-muted">{offer.self_hosted ? "Self-hosted route" : offer.live ? "Provider route" : "Fixture route"}</p>
+            {quote?.funding && <p className="font-medium">{fundingLabel(quote.funding)}</p>}
+            <p className={quote?.funding ? "text-xs text-muted" : "font-medium"}>
+              {quote?.funding?.mode === "provider_account" ? "Provider estimate" : "Estimate"}{" "}
+              <span className="font-mono">{offer.estimated_usd_nanos == null ? "Unavailable" : usd(offer.estimated_usd_nanos)}</span>
+            </p>
+            {!quote?.funding && <p className="text-xs text-muted">{offer.self_hosted ? "Self-hosted route" : offer.live ? "Provider route" : "Fixture route"}</p>}
+            {offer.catalog_rate_status === "unverified" && <p className="text-xs text-amber-700 dark:text-amber-300">Unverified catalog rate</p>}
+            {offer.catalog_rate_status === "verified" && <p className="text-xs text-muted">Verified catalog rate</p>}
           </> : <p className="text-muted">{!validClient ? "Enter a valid client reference."
+            : !canFund ? fundingProvider?.can_connect ? `Connect ${fundingProvider.name} to use your account.` : "Provider-funded runs are unavailable."
             : maxNanos === undefined ? "Enter a valid USD cap." : !quoteInput ? "Check the request settings."
             : imageEdit && !sourceSha ? "Choose a source image for an estimate."
             : editPromptTooLong ? "Keep the edit instructions within 4,000 bytes."

@@ -6,7 +6,7 @@ import { ToolParameterInput, toolParameterExample } from "./ToolParameters";
 import { isFileInput } from "./wiring";
 import type { Graph, UploadKind, WorkflowInput } from "./types";
 
-export function ContractEditor({ graph, onChange }: { graph: Graph; onChange: (graph: Graph) => void }) {
+export function ContractEditor({ graph, logic, onChange }: { graph: Graph; logic: boolean; onChange: (graph: Graph) => void }) {
   const [outputName, setOutputName] = useState("");
   const [revealOptional, setRevealOptional] = useState(false);
   const [fileKind, setFileKind] = useState<UploadKind>("image");
@@ -15,7 +15,7 @@ export function ContractEditor({ graph, onChange }: { graph: Graph; onChange: (g
   }
   function addInput(kind: Exclude<WorkflowInput["kind"], "parameter">) {
     const name = nextId(kind === "text" ? "input" : kind === "integer" ? "number" : kind, Object.keys(graph.inputs));
-    const title = kind === "text" ? "Text input" : kind === "integer" ? "Numeric input" : `${kind} file`;
+    const title = kind === "text" ? "Text input" : kind === "integer" ? "Numeric input" : kind === "boolean" ? "Boolean input" : `${kind} file`;
     changeInput(name, { title, kind, default: null });
   }
   function removeInput(name: string) {
@@ -37,6 +37,10 @@ export function ContractEditor({ graph, onChange }: { graph: Graph; onChange: (g
           <input type="checkbox" checked={input.default !== null} onChange={(event) => {
             const checked = event.target.checked;
             if (checked) setRevealOptional(true);
+            if (input.kind === "boolean") {
+              changeInput(name, { ...input, default: checked ? false : null });
+              return;
+            }
             const initial = input.kind === "parameter" ? toolParameterExample(input.parameter) : input.kind === "integer" ? 1 : "";
             changeInput(name, { ...input, default: checked ? initial : null });
           }} /> Provide a default
@@ -44,6 +48,11 @@ export function ContractEditor({ graph, onChange }: { graph: Graph; onChange: (g
         {input.default !== null && (input.kind === "parameter"
           ? <ToolParameterInput parameter={input.parameter} value={input.default} label={`${name} default value`}
             onChange={(value) => changeInput(name, { ...input, default: value ?? null })} />
+          : input.kind === "boolean"
+          ? <select aria-label={`${name} default value`} value={String(input.default)}
+            onChange={(event) => changeInput(name, { ...input, default: event.currentTarget.value === "true" })}>
+            <option value="true">True</option><option value="false">False</option>
+          </select>
           : <input aria-label={`${name} default value`} type={input.kind === "integer" ? "number" : "text"}
             value={input.default} onChange={(event) => changeInput(name, {
               ...input, default: input.kind === "integer" ? Number(event.target.value) : event.target.value,
@@ -66,6 +75,8 @@ export function ContractEditor({ graph, onChange }: { graph: Graph; onChange: (g
     <div className="wf-actions">
       <button className="wf-button wf-small" type="button" disabled={inputs.length >= 24} onClick={() => addInput("text")}><Plus size={13} /> Text field</button>
       <button className="wf-button wf-small" type="button" disabled={inputs.length >= 24} onClick={() => addInput("integer")}><Plus size={13} /> Numeric field</button>
+      {logic && <button className="wf-button wf-small" type="button" disabled={inputs.length >= 24}
+        onClick={() => addInput("boolean")}><Plus size={13} /> Boolean field</button>}
     </div>
     <div className="wf-inline-form">
       <select aria-label="File input type" value={fileKind} onChange={(event) => setFileKind(event.target.value as UploadKind)}>

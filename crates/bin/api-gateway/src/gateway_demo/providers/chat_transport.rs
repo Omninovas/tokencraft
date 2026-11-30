@@ -7,7 +7,10 @@ use reqwest::{Client, RequestBuilder, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::super::chat_input::{ChatInput, ChatOptions, ChatResult, Message};
+use super::super::chat_input::{
+    AudioOutput, ChatInput, ChatOptions, ChatParameters, ChatResult, ImageOutput, Message,
+    OutputModality, ToolCall,
+};
 use super::super::upstream_labels::provider_label;
 use super::local_chat::compute::ComputeStack;
 
@@ -18,7 +21,9 @@ use super::super::compute_evidence::ComputeOutcome;
 pub(super) use stream::StreamSink;
 pub(in crate::gateway_demo) use stream::purpose as stream_chunk_purpose;
 
-const MAX_BODY: usize = 512 * 1024;
+const DEFAULT_MAX_BODY: usize = 512 * 1024;
+const MAX_MEDIA_RESULT: usize = 2 * 1024 * 1024;
+const MAX_BODY_WITH_MEDIA: usize = 4 * 1024 * 1024;
 const MAX_RESULT: usize = 32 * 1024;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(25);
 const FAILOVER_WINDOW: Duration = Duration::from_secs(9);
@@ -35,8 +40,23 @@ pub struct Completion {
     pub cost_usd_nanos: Option<i64>,
 }
 
+impl Completion {
+    fn settle(self, parameters: &ChatParameters, malformed: impl FnOnce(Self) -> SubmitOutcome) -> SubmitOutcome {
+        let reason = self.result.finish_reason.as_deref();
+        if reason == Some("stop") && self.result.tool_calls.is_empty() && parameters.requires_tool() {
+            return SubmitOutcome::InvalidCompletion(self);
+        }
+        if parameters.valid_completion(&self.result.text, &self.result.tool_calls, reason) {
+            SubmitOutcome::Completed(self)
+        } else {
+            malformed(self)
+        }
+    }
+}
+
 pub enum SubmitOutcome {
     Completed(Completion),
+    InvalidCompletion(Completion),
     Interrupted(Completion),
     Rejected(&'static str),
     Uncertain(&'static str),
@@ -45,6 +65,7 @@ pub enum SubmitOutcome {
 pub struct ChatClient {
     destination: Destination,
     client: Client,
+    reports_billed_usd: bool,
 }
 
 enum Destination {
@@ -90,6 +111,11 @@ impl ChatClient {
         Self::build(Destination::Direct { endpoint, credentials: Some(credentials), tenant_keys: true })
     }
 
+    pub(super) fn with_billing_authority(mut self, enabled: bool) -> Self {
+        self.reports_billed_usd = enabled;
+        self
+    }
+
     pub(super) fn requires_tenant_key(&self) -> bool {
         matches!(&self.destination, Destination::Direct { tenant_keys: true, .. })
     }
@@ -123,6 +149,7 @@ impl ChatClient {
         Ok(Self {
             destination,
             client,
+            reports_billed_usd: false,
         })
     }
 
@@ -139,9 +166,10 @@ impl ChatClient {
             Err(outcome) => return outcome,
         };
         let mut body = Vec::new();
+        let max_body = response_limit(&call.input.parameters);
         loop {
             match response.chunk().await {
-                Ok(Some(chunk)) if body.len() + chunk.len() <= MAX_BODY => {
+                Ok(Some(chunk)) if body.len() + chunk.len() <= max_body => {
                     body.extend_from_slice(&chunk)
                 }
                 Ok(None) => break,
@@ -149,9 +177,15 @@ impl ChatClient {
                 Err(_) => return SubmitOutcome::Uncertain("provider_transport_interrupted"),
             }
         }
-        match completion(&body) {
-            Some(result) => SubmitOutcome::Completed(result),
-            None => SubmitOutcome::Uncertain("provider_response_unrecognized"),
+        let malformed = || SubmitOutcome::Uncertain("provider_response_unrecognized");
+        match completion(&body, &call.input.parameters) {
+            Some(mut result) => {
+                if !self.reports_billed_usd || result.model.as_deref() != Some(call.model) {
+                    result.cost_usd_nanos = None;
+                }
+                result.settle(&call.input.parameters, |_| malformed())
+            }
+            None => malformed(),
         }
     }
 
@@ -304,6 +338,8 @@ impl ChatClient {
             stream_options: Option<StreamOptions>,
             #[serde(flatten)]
             options: ChatOptions,
+            #[serde(flatten)]
+            parameters: &'a ChatParameters,
         }
         let request = if call.stream {
             request.header(header::ACCEPT, "text/event-stream")
@@ -321,7 +357,16 @@ impl ChatClient {
                 include_usage: true,
             }),
             options: input.options,
+            parameters: &input.parameters,
         }))
+    }
+}
+
+fn response_limit(parameters: &ChatParameters) -> usize {
+    if parameters.modalities.iter().any(|modality| *modality != OutputModality::Text) {
+        MAX_BODY_WITH_MEDIA
+    } else {
+        DEFAULT_MAX_BODY
     }
 }
 
@@ -335,7 +380,8 @@ fn checked_response(result: reqwest::Result<Response>) -> Result<Response, Submi
 
 fn rejection(status: u16) -> SubmitOutcome {
     match status {
-        400 | 401 | 402 | 403 | 404 | 413 | 422 | 429 => {
+        429 => SubmitOutcome::Rejected("provider_rate_limited"),
+        400 | 401 | 402 | 403 | 404 | 413 | 422 => {
             SubmitOutcome::Rejected("provider_rejected_request")
         }
         _ => SubmitOutcome::Uncertain("provider_outcome_unconfirmed"),
@@ -366,15 +412,29 @@ struct Choice {
 #[derive(Deserialize)]
 struct Reply {
     content: Option<String>,
+    #[serde(default)]
+    tool_calls: Vec<ToolCall>,
+    #[serde(default)]
+    images: Vec<ImageOutput>,
+    audio: Option<AudioOutput>,
 }
 
 #[derive(Default, Deserialize)]
 struct Usage {
     prompt_tokens: Option<i32>,
     completion_tokens: Option<i32>,
+    cost: Option<Value>,
 }
 
-fn completion(body: &[u8]) -> Option<Completion> {
+impl Usage {
+    fn billed_usd_nanos(&self) -> Option<i64> {
+        let Value::Number(amount) = self.cost.as_ref()? else { return None };
+        crate::gateway_demo::catalog_observations::json_number_with_scale(amount, 9)
+            .filter(|amount| *amount >= 0)
+    }
+}
+
+fn completion(body: &[u8], parameters: &ChatParameters) -> Option<Completion> {
     let mut reply: WireResponse = serde_json::from_slice(body).ok()?;
     let handle = safe_label(reply.id, 160)?;
     if reply.choices.len() != 1 {
@@ -384,22 +444,36 @@ fn completion(body: &[u8]) -> Option<Completion> {
     if choice.finish_reason.as_deref() == Some("error") {
         return None;
     }
-    let text = choice
-        .message
-        .content
-        .filter(|value| value.len() <= MAX_RESULT)?;
+    let Reply { content, tool_calls, images, audio } = choice.message;
+    if tool_calls.len() > 16 || tool_calls.iter().any(|call| !call.valid())
+        || (choice.finish_reason.as_deref() == Some("tool_calls")) != !tool_calls.is_empty()
+        || (content.is_none() && tool_calls.is_empty() && images.is_empty() && audio.is_none())
+        || (!images.is_empty() && (!parameters.modalities.contains(&OutputModality::Image)
+            || images.len() > 8 || images.iter().any(|image| !image.valid(MAX_MEDIA_RESULT))))
+        || audio.as_ref().is_some_and(|audio| !parameters.modalities.contains(&OutputModality::Audio)
+            || !audio.valid(parameters.audio.as_ref().map(|options| options.format), MAX_MEDIA_RESULT))
+    {
+        return None;
+    }
+    let text = content.unwrap_or_default();
+    if text.len() > MAX_RESULT {
+        return None;
+    }
     let usage = reply.usage.unwrap_or_default();
     Some(Completion {
         result: ChatResult {
             text,
             finish_reason: choice.finish_reason.and_then(|value| safe_label(value, 48)),
+            tool_calls,
+            images,
+            audio,
         },
         handle,
         model: reply.model.and_then(|value| safe_label(value, 160)),
         provider: provider_label(reply.provider.as_ref().and_then(Value::as_str)).map(str::to_owned),
         input_tokens: usage.prompt_tokens.filter(|count| *count >= 0),
         output_tokens: usage.completion_tokens.filter(|count| *count >= 0),
-        cost_usd_nanos: None,
+        cost_usd_nanos: usage.billed_usd_nanos(),
     })
 }
 

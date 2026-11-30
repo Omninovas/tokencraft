@@ -3,7 +3,9 @@ import { createServer } from 'node:http';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
-const fields = ['model', 'messages', 'max_tokens', 'temperature', 'top_p', 'stop', 'stream', 'stream_options'];
+const fields = ['model', 'messages', 'max_tokens', 'temperature', 'top_p', 'stop',
+  'stream', 'stream_options', 'tools', 'tool_choice', 'parallel_tool_calls',
+  'response_format', 'modalities', 'audio'];
 const tenantKeyHeader = 'x-tokencraft-upstream-key';
 const requestOptions = (body) => Object.fromEntries(fields.filter((key) => Object.hasOwn(body, key))
   .map((key) => [key, body[key]]));
@@ -18,10 +20,43 @@ async function readRequest(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 65_536) throw new Error('request too large');
+    if (size > 1024 * 1024) throw new Error('request too large');
     chunks.push(chunk);
   }
   return JSON.parse(Buffer.concat(chunks).toString());
+}
+
+function validMessage(message) {
+  if (message === null || typeof message !== 'object') return false;
+  const { role, content } = message;
+  if (!['developer', 'system', 'user', 'assistant', 'tool'].includes(role)) return false;
+  if (typeof content === 'string') return role !== 'tool' || typeof message.tool_call_id === 'string';
+  if (content === null && role === 'assistant') {
+    return Array.isArray(message.tool_calls) && message.tool_calls.length > 0;
+  }
+  return Array.isArray(content) && content.length > 0
+    && content.every((part) => validContentPart(part, role));
+}
+
+function validContentPart(part, role) {
+  if (part?.type === 'text') return typeof part.text === 'string';
+  if (role !== 'user') return false;
+  switch (part?.type) {
+  case 'image_url':
+    return typeof part.image_url?.url === 'string'
+      && /^data:image\/(png|jpeg|webp|gif);base64,/.test(part.image_url.url);
+  case 'video_url':
+    return typeof part.video_url?.url === 'string'
+      && /^data:video\/(mp4|webm);base64,/.test(part.video_url.url);
+  case 'input_audio':
+    return typeof part.input_audio?.data === 'string'
+      && ['wav', 'mp3', 'ogg', 'flac', 'opus', 'pcm16'].includes(part.input_audio?.format);
+  case 'file':
+    return typeof part.file?.file_data === 'string'
+      && /^data:(application\/pdf|text\/plain);base64,/.test(part.file.file_data);
+  default:
+    return false;
+  }
 }
 
 export function openRouterProxy({ endpoint, upstreamKey, tenantKeys = false, gatewayKey, models,
@@ -51,8 +86,7 @@ export function openRouterProxy({ endpoint, upstreamKey, tenantKeys = false, gat
       body = await readRequest(request);
       if (!models.has(body?.model) || !Array.isArray(body.messages) || body.messages.length === 0
           || !Number.isInteger(body.max_tokens) || body.max_tokens < 1 || body.max_tokens > 32_768
-          || !body.messages.every((message) => typeof message?.content === 'string'
-            && ['system', 'user', 'assistant'].includes(message.role))) {
+          || !body.messages.every(validMessage)) {
         return error(response, 400, 'unsupported chat request');
       }
     } catch {

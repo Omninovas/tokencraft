@@ -6,7 +6,7 @@ export type UsageSelection = Omit<UsageFilters, "group_by">;
 export type UsageWindow = UsageReport["window"];
 
 export const groupLabels: Record<UsageGroupBy, string> = {
-  model: "Model", provider: "Selected provider", client: "Client reference", app: "App reference", day: "UTC day",
+  model: "Model", provider: "Selected provider", client: "Client reference", app: "App reference", api_key: "API key", day: "UTC day",
 };
 
 export const periods = [7, 30, 90] as const;

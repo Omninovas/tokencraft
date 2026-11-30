@@ -17,8 +17,7 @@ export type DocsSection = { id: string; title: string; group: string; topics: To
 export const docsTitle = "TokenCraft documentation";
 export const docsDescription = "Get an API key, verify your connection, and integrate TokenCraft into your app or coding agent.";
 
-const repositoryDocs = "https://github.com/storytold/tokencraft/blob/main/";
-const sourceGuide = (label: string, path: string): DocsLink => ({ label, href: repositoryDocs + path, external: true });
+const repositorySource = "https://github.com/storytold/tokencraft/blob/";
 
 const gateway: Endpoint[] = [
   ["GET", "/v1/catalog/models", "List public model aliases and capabilities."],
@@ -39,9 +38,19 @@ function shellQuote(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export function buildDocs({ baseUrl, demo, keyPath }: { baseUrl: string; demo: boolean; keyPath: string }) {
+export function buildDocs({ baseUrl, demo, keyPath, sourceRevision }: {
+  baseUrl: string;
+  demo: boolean;
+  keyPath: string;
+  sourceRevision: string | null;
+}) {
   const connectionPath = "/v1/requests";
-  const contractUrl = import.meta.env.DEV ? baseUrl.replace(/\/$/, "") + "/openapi.json" : "/docs/openapi.json";
+  const gatewayContract = baseUrl.replace(/\/$/, "") + "/openapi.json";
+  const contractUrl = import.meta.env.DEV ? gatewayContract : "/docs/openapi.json";
+  const packaged = import.meta.env.VITE_TOKENCRAFT_PACKAGED === "true";
+  const sourceGuide = (label: string, path: string): DocsLink => ({
+    label, href: repositorySource + (sourceRevision ?? "main") + "/" + path, external: true,
+  });
   const authorization = 'Authorization: Bearer $TOKENCRAFT_API_KEY';
   const connection: Snippet = {
     label: "Shell",
@@ -57,9 +66,26 @@ export function buildDocs({ baseUrl, demo, keyPath }: { baseUrl: string; demo: b
     {
       id: "quickstart", title: "Quickstart", group: "Get started", topics: [
         {
+          id: "choose-release", title: "Choose a gateway",
+          paragraphs: [
+            `This console targets \`${baseUrl}\`.`,
+            sourceRevision
+              ? `${packaged ? "Self-hosted package" : "Console release"} source revision \`${sourceRevision}\`.`
+              : "This console build has no recorded source revision. Use the gateway's OpenAPI to check the available operations.",
+            "To run your first image with a synthetic provider, use the local fixture guide. Use the examples from the same revision as your gateway.",
+          ],
+          keywords: ["local fixture", "first image", "gateway release", "version", "self-hosted", "main branch"],
+          links: [
+            sourceGuide(sourceRevision ? "Local fixture guide for this release" : "Local fixture guide on main", "docs/quickstart.md"),
+            { label: "Gateway OpenAPI", href: gatewayContract, external: true },
+            ...(!import.meta.env.DEV && (sourceRevision || packaged) ? [{ label: "Console release manifest", href: "/release.json", external: true }] : []),
+            ...(sourceRevision ? [{ label: "Main branch guide", href: repositorySource + "main/docs/quickstart.md", external: true }] : []),
+          ],
+        },
+        {
           id: "get-api-key", title: "Create an API key",
           paragraphs: [demo
-            ? "Create an account with a disposable email or sign in. Choose Create API key to issue a 30-day project key for fixture requests. This key works against your local gateway and requires no provider credentials."
+            ? "Create an account with a disposable email or sign in. Choose Create API key to issue a 30-day project key for this demo gateway."
             : "Use a project credential issued by the operator of your TokenCraft gateway."],
           keywords: ["create key", "get a key", "api key", "access token", "sign up", "credentials", "connect"],
           links: [{ label: "Get an API key", href: keyPath }],

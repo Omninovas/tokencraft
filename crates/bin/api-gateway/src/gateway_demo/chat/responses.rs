@@ -8,7 +8,12 @@ use serde::{de::IgnoredAny, Deserialize, Serialize};
 use serde_json::{json, Value};
 use utoipa::ToSchema;
 
-use super::super::chat_input::{Message, Role};
+use super::super::capabilities::{AssetReference, AssetSource, InputKind};
+use super::super::chat_input::{
+    ChatDelta, ChatResult, ContentPart, FileInput, FunctionCall, FunctionDefinition, FunctionName,
+    ImageDetail, ImageUrl, Message, OutputSchema, ResponseFormat, Role, Tool, ToolCall, ToolChoice,
+    ToolMode, ToolType,
+};
 use super::{ChatError, ChatErrorResponse, ChatRequest, Wire, WireRequest, DEFAULT_OUTPUT_TOKENS};
 
 #[derive(Deserialize, ToSchema)]
@@ -23,6 +28,11 @@ pub(in crate::gateway_demo) struct CreateResponse {
     max_output_tokens: Option<u32>,
     temperature: Option<f64>,
     top_p: Option<f64>,
+    #[serde(default)]
+    tools: Vec<ResponseTool>,
+    tool_choice: Option<ResponseToolChoice>,
+    parallel_tool_calls: Option<bool>,
+    text: Option<ResponseTextOptions>,
     #[serde(flatten)]
     #[schema(ignore)]
     unsupported: BTreeMap<String, IgnoredAny>,
@@ -33,7 +43,53 @@ pub(in crate::gateway_demo) struct CreateResponse {
 #[schema(as = ResponsesInput)]
 enum Input {
     Text(String),
-    Messages(Vec<InputMessage>),
+    Items(Vec<InputItem>),
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+#[schema(as = ResponsesInputItem)]
+enum InputItem {
+    Message(InputMessage),
+    Function(FunctionItem),
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schema(as = ResponsesFunctionItem)]
+enum FunctionItem {
+    FunctionCall {
+        #[serde(rename = "id")]
+        _id: Option<String>,
+        call_id: String,
+        name: String,
+        arguments: String,
+        #[serde(rename = "status")]
+        _status: Option<String>,
+    },
+    FunctionCallOutput {
+        #[serde(rename = "id")]
+        _id: Option<String>,
+        call_id: String,
+        output: FunctionOutput,
+        #[serde(rename = "status")]
+        _status: Option<String>,
+    },
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(untagged)]
+#[schema(as = ResponsesFunctionOutput)]
+enum FunctionOutput {
+    Text(String),
+    Parts(Vec<FunctionOutputText>),
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schema(as = ResponsesFunctionOutputText)]
+enum FunctionOutputText {
+    InputText { text: String },
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -42,6 +98,10 @@ enum Input {
 struct InputMessage {
     #[serde(rename = "type")]
     _kind: Option<MessageType>,
+    #[serde(rename = "id")]
+    _id: Option<String>,
+    #[serde(rename = "status")]
+    _status: Option<String>,
     role: InputRole,
     content: Content,
 }
@@ -73,16 +133,81 @@ enum Content {
 
 #[derive(Deserialize, ToSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-#[schema(as = ResponsesInputText)]
+#[schema(as = ResponsesInputContentPart)]
 enum TextPart {
     InputText { text: String },
+    OutputText {
+        text: String,
+        #[serde(rename = "annotations")]
+        _annotations: Option<Vec<Value>>,
+        #[serde(rename = "logprobs")]
+        _logprobs: Option<Vec<Value>>,
+    },
+    InputImage { image_url: Option<String>, file_id: Option<String>, detail: Option<ImageDetail> },
+    InputFile { filename: Option<String>, file_data: Option<String>, file_id: Option<String> },
+    Asset { asset: AssetReference },
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schema(as = ResponsesTool)]
+enum ResponseTool {
+    Function {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schema(value_type = Option<Object>)]
+        parameters: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(untagged)]
+#[schema(as = ResponsesToolChoice)]
+enum ResponseToolChoice {
+    Mode(ToolMode),
+    Function {
+        #[serde(rename = "type")]
+        kind: ToolType,
+        name: String,
+    },
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+#[schema(as = ResponsesTextOptions)]
+struct ResponseTextOptions {
+    format: Option<ResponseTextFormat>,
+}
+
+#[derive(Clone, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schema(as = ResponsesTextFormat)]
+enum ResponseTextFormat {
+    Text,
+    JsonObject,
+    JsonSchema {
+        name: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+        #[schema(value_type = Object)]
+        schema: Value,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        strict: Option<bool>,
+    },
+}
+
 pub(super) struct Settings {
     max_output_tokens: u32,
     temperature: Option<f64>,
     top_p: Option<f64>,
+    text: ResponseTextOptions,
+    tools: Vec<ResponseTool>,
+    tool_choice: ResponseToolChoice,
+    parallel_tool_calls: bool,
 }
 
 impl CreateResponse {
@@ -103,12 +228,24 @@ impl CreateResponse {
         }
         match self.input {
             Input::Text(text) => messages.push(Message::plain(Role::User, text)),
-            Input::Messages(items) => messages.extend(items.into_iter().map(InputMessage::message)),
+            Input::Items(items) => {
+                for item in items { messages.push(item.message()?); }
+            }
         };
+        let has_tools = !self.tools.is_empty();
+        let format = self.text.and_then(|text| text.format);
         let wire = Wire::Responses(Settings {
             max_output_tokens: self.max_output_tokens.unwrap_or(DEFAULT_OUTPUT_TOKENS),
             temperature: self.temperature,
             top_p: self.top_p,
+            text: ResponseTextOptions {
+                format: Some(format.clone().unwrap_or(ResponseTextFormat::Text)),
+            },
+            tools: self.tools.clone(),
+            tool_choice: self.tool_choice.clone().unwrap_or(ResponseToolChoice::Mode(
+                if has_tools { ToolMode::Auto } else { ToolMode::None },
+            )),
+            parallel_tool_calls: self.parallel_tool_calls.unwrap_or(has_tools),
         });
         Ok((
             ChatRequest {
@@ -121,6 +258,27 @@ impl CreateResponse {
                 max_completion_tokens: self.max_output_tokens,
                 temperature: self.temperature,
                 top_p: self.top_p,
+                tools: self.tools.into_iter().map(|tool| match tool {
+                    ResponseTool::Function { name, description, parameters, strict } => Tool {
+                        kind: ToolType::Function,
+                        function: FunctionDefinition { name, description, parameters, strict },
+                    },
+                }).collect(),
+                tool_choice: self.tool_choice.map(|choice| match choice {
+                    ResponseToolChoice::Mode(mode) => ToolChoice::Mode(mode),
+                    ResponseToolChoice::Function { kind, name } => ToolChoice::Function {
+                        kind, function: FunctionName { name },
+                    },
+                }),
+                parallel_tool_calls: self.parallel_tool_calls,
+                response_format: format.map(|format| match format {
+                    ResponseTextFormat::Text => ResponseFormat::Text,
+                    ResponseTextFormat::JsonObject => ResponseFormat::JsonObject,
+                    ResponseTextFormat::JsonSchema { name, description, schema, strict } =>
+                        ResponseFormat::JsonSchema { json_schema: OutputSchema { name, description, schema, strict } },
+                }),
+                modalities: Vec::new(),
+                audio: None,
                 unsupported: BTreeMap::new(),
             },
             wire,
@@ -128,21 +286,65 @@ impl CreateResponse {
     }
 }
 
+impl InputItem {
+    fn message(self) -> Result<Message, ChatError> {
+        Ok(match self {
+            Self::Message(message) => message.message()?,
+            Self::Function(FunctionItem::FunctionCall { call_id, name, arguments, .. }) =>
+                Message::called(ToolCall { id: call_id, kind: ToolType::Function, function: FunctionCall { name, arguments } }),
+            Self::Function(FunctionItem::FunctionCallOutput { call_id, output, .. }) => match output {
+                FunctionOutput::Text(text) => Message::tool_result(call_id, text),
+                FunctionOutput::Parts(parts) => Message::tool_result_parts(
+                    call_id,
+                    parts.into_iter().map(|FunctionOutputText::InputText { text }| ContentPart::Text { text }).collect(),
+                ),
+            },
+        })
+    }
+}
+
 impl InputMessage {
-    fn message(self) -> Message {
+    fn message(self) -> Result<Message, ChatError> {
         let role = match self.role {
             InputRole::Developer | InputRole::System => Role::System,
             InputRole::User => Role::User,
             InputRole::Assistant => Role::Assistant,
         };
-        let text = match self.content {
-            Content::Text(text) => text,
-            Content::Parts(parts) => parts
-                .into_iter()
-                .map(|TextPart::InputText { text }| text)
-                .collect(),
-        };
-        Message::plain(role, text)
+        Ok(match self.content {
+            Content::Text(text) => Message::plain(role, text),
+            Content::Parts(parts) if parts.iter().all(|part| matches!(part, TextPart::InputText { .. })) => {
+                // Retain the previous plain-text representation for existing idempotent callers.
+                let text = parts.into_iter().filter_map(|part| match part {
+                    TextPart::InputText { text } => Some(text),
+                    _ => None,
+                }).collect();
+                Message::plain(role, text)
+            }
+            Content::Parts(parts) => Message::parts(
+                role, parts.into_iter().map(TextPart::normalize).collect::<Result<Vec<_>, _>>()?,
+            ),
+        })
+    }
+}
+
+impl TextPart {
+    fn normalize(self) -> Result<ContentPart, ChatError> {
+        let invalid = || ChatError::parameter(
+            "invalid_value", "Supply exactly one embedded media payload or scoped file ID.", "input",
+        );
+        Ok(match self {
+            Self::InputText { text } | Self::OutputText { text, .. } => ContentPart::Text { text },
+            Self::Asset { asset } => ContentPart::Asset { asset },
+            Self::InputImage { image_url: Some(url), file_id: None, detail } =>
+                ContentPart::ImageUrl { image_url: ImageUrl { url, detail } },
+            Self::InputImage { image_url: None, file_id: Some(id), detail: None | Some(ImageDetail::Auto) } =>
+                ContentPart::Asset { asset: AssetReference { kind: InputKind::ReferenceImage, source: AssetSource::Upload { id } } },
+            Self::InputFile { filename, file_data: Some(file_data), file_id: None } =>
+                ContentPart::File { file: FileInput { filename, file_data } },
+            Self::InputFile { filename: None, file_data: None, file_id: Some(id) } =>
+                ContentPart::Asset { asset: AssetReference { kind: InputKind::Document, source: AssetSource::Upload { id } } },
+            _ => return Err(invalid()),
+        })
     }
 }
 
@@ -208,7 +410,7 @@ pub(super) struct Envelope {
     status: &'static str,
     error: Option<Value>,
     incomplete_details: Option<IncompleteDetails>,
-    output: Vec<OutputMessage>,
+    output: Vec<OutputItem>,
     usage: Option<TokenUsage>,
     instructions: Option<String>,
     max_output_tokens: u32,
@@ -219,9 +421,9 @@ pub(super) struct Envelope {
     metadata: std::collections::BTreeMap<String, String>,
     parallel_tool_calls: bool,
     previous_response_id: Option<String>,
-    text: Value,
-    tool_choice: &'static str,
-    tools: [Value; 0],
+    text: ResponseTextOptions,
+    tool_choice: ResponseToolChoice,
+    tools: Vec<ResponseTool>,
     truncation: &'static str,
 }
 
@@ -240,6 +442,35 @@ struct OutputMessage {
     role: &'static str,
     status: &'static str,
     content: Vec<OutputText>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+#[schema(as = ResponsesOutputItem)]
+enum OutputItem {
+    Message(OutputMessage),
+    FunctionCall(OutputFunctionCall),
+}
+
+impl OutputItem {
+    fn id(&self) -> &str {
+        match self {
+            Self::Message(item) => &item.id,
+            Self::FunctionCall(item) => &item.id,
+        }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+#[schema(as = ResponsesOutputFunctionCall)]
+struct OutputFunctionCall {
+    id: String,
+    #[serde(rename = "type")]
+    kind: &'static str,
+    status: &'static str,
+    call_id: String,
+    name: String,
+    arguments: String,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -278,7 +509,7 @@ pub(super) struct TextLifecycle<'a> {
     pub request: &'a str,
     pub model: &'a str,
     pub created: i64,
-    pub settings: Settings,
+    pub settings: &'a Settings,
 }
 
 impl TextLifecycle<'_> {
@@ -301,18 +532,18 @@ impl TextLifecycle<'_> {
             background: false,
             store: false,
             metadata: BTreeMap::new(),
-            parallel_tool_calls: false,
+            parallel_tool_calls: self.settings.parallel_tool_calls,
             previous_response_id: None,
-            text: json!({"format":{"type":"text"}}),
-            tool_choice: "none",
-            tools: [],
+            text: self.settings.text.clone(),
+            tool_choice: self.settings.tool_choice.clone(),
+            tools: self.settings.tools.clone(),
             truncation: "disabled",
         }
     }
 
     pub(super) fn terminal(
         &self,
-        text: String,
+        result: ChatResult,
         finish_reason: &str,
         completed: i64,
         tokens: Option<(i32, i32)>,
@@ -333,9 +564,21 @@ impl TextLifecycle<'_> {
         } else {
             "completed"
         };
-        response
-            .output
-            .push(self.item(response.status, vec![output_text(text)]));
+        if !result.text.is_empty() || result.tool_calls.is_empty() {
+            response.output.push(OutputItem::Message(
+                self.item(response.status, vec![output_text(result.text)]),
+            ));
+        }
+        response.output.extend(result.tool_calls.into_iter().enumerate().map(|(index, call)| {
+            OutputItem::FunctionCall(OutputFunctionCall {
+                id: self.function_id(index),
+                kind: "function_call",
+                status: response.status,
+                call_id: call.id,
+                name: call.function.name,
+                arguments: call.function.arguments,
+            })
+        }));
         response.usage = tokens.map(|(input_tokens, output_tokens)| TokenUsage {
             input_tokens,
             output_tokens,
@@ -364,6 +607,10 @@ impl TextLifecycle<'_> {
             self.request.strip_prefix("req_").unwrap_or(self.request)
         )
     }
+
+    fn function_id(&self, index: usize) -> String {
+        format!("{}_{index}", self.id("fc"))
+    }
 }
 
 fn output_text(text: String) -> OutputText {
@@ -378,6 +625,16 @@ fn output_text(text: String) -> OutputText {
 #[derive(Default)]
 pub(super) struct Stream {
     sequence: u64,
+    output_ids: Vec<String>,
+    tools: BTreeMap<u8, StreamingTool>,
+}
+
+#[derive(Default)]
+struct StreamingTool {
+    id: Option<String>,
+    name: Option<String>,
+    arguments: String,
+    output_index: Option<usize>,
 }
 
 impl Stream {
@@ -389,44 +646,112 @@ impl Stream {
         ]
     }
 
-    pub(super) fn start_item(&mut self, lifecycle: &TextLifecycle<'_>) -> [Event; 2] {
+    fn start_item(&mut self, lifecycle: &TextLifecycle<'_>) -> (usize, [Event; 2]) {
         let item = lifecycle.item("in_progress", Vec::new());
-        [
-            self.event("response.output_item.added", json!({"output_index":0,"item":item})),
+        let index = self.output_ids.len();
+        self.output_ids.push(item.id.clone());
+        (index, [
+            self.event("response.output_item.added", json!({"output_index":index,"item":item})),
             self.event("response.content_part.added", json!({
-                "output_index":0,"item_id":item.id,"content_index":0,"part":output_text(String::new())
+                "output_index":index,"item_id":item.id,"content_index":0,"part":output_text(String::new())
             })),
-        ]
+        ])
     }
 
-    pub(super) fn delta(&mut self, lifecycle: &TextLifecycle<'_>, text: String) -> Event {
-        self.event("response.output_text.delta", json!({
-            "output_index":0,"item_id":lifecycle.id("msg"),"content_index":0,"delta":text,"logprobs":[]
-        }))
+    pub(super) fn delta(&mut self, lifecycle: &TextLifecycle<'_>, delta: ChatDelta) -> Vec<Event> {
+        let mut events = Vec::new();
+        if let Some(text) = delta.content.filter(|text| !text.is_empty()) {
+            let id = lifecycle.id("msg");
+            let index = match self.output_ids.iter().position(|item| item == &id) {
+                Some(index) => index,
+                None => {
+                    let (index, start) = self.start_item(lifecycle);
+                    events.extend(start);
+                    index
+                }
+            };
+            events.push(self.event("response.output_text.delta", json!({
+                "output_index":index,"item_id":id,"content_index":0,"delta":text,"logprobs":[]
+            })));
+        }
+        for delta in delta.tool_calls {
+            let mut new_item = None;
+            let item_id = lifecycle.function_id(usize::from(delta.index));
+            let tool = self.tools.entry(delta.index).or_default();
+            if let Some(id) = delta.id { tool.id = Some(id); }
+            let mut argument_delta = None;
+            if let Some(function) = delta.function {
+                if let Some(name) = function.name { tool.name = Some(name); }
+                if let Some(arguments) = function.arguments {
+                    if tool.output_index.is_none() {
+                        tool.arguments.push_str(&arguments);
+                    } else {
+                        argument_delta = Some(arguments);
+                    }
+                }
+            }
+            if let (None, Some(id), Some(name)) = (tool.output_index, tool.id.as_ref(), tool.name.as_ref()) {
+                tool.output_index = Some(self.output_ids.len());
+                self.output_ids.push(item_id.clone());
+                new_item = Some(OutputFunctionCall {
+                    id: item_id.clone(), kind: "function_call", status: "in_progress",
+                    call_id: id.clone(), name: name.clone(), arguments: String::new(),
+                });
+                argument_delta = Some(std::mem::take(&mut tool.arguments));
+            }
+            let Some(index) = tool.output_index else { continue };
+            if let Some(item) = new_item {
+                events.push(self.event("response.output_item.added", json!({"output_index":index,"item":item})));
+            }
+            if let Some(arguments) = argument_delta.filter(|arguments| !arguments.is_empty()) {
+                events.push(self.event("response.function_call_arguments.delta", json!({
+                    "output_index":index,"item_id":item_id,"delta":arguments,
+                })));
+            }
+        }
+        events
     }
 
-    pub(super) fn finish(&mut self, response: Envelope) -> [Event; 4] {
-        let item = &response.output[0];
-        let part = &item.content[0];
+    pub(super) fn finish(&mut self, lifecycle: &TextLifecycle<'_>, mut response: Envelope) -> Vec<Event> {
+        let mut events = Vec::new();
+        if self.output_ids.is_empty() && matches!(response.output.first(), Some(OutputItem::Message(_))) {
+            events.extend(self.start_item(lifecycle).1);
+        }
+        response.output.sort_by_key(|item| self.output_ids.iter().position(|id| id == item.id()));
+        for (index, item) in response.output.iter().enumerate() {
+            match item {
+                OutputItem::Message(item) => {
+                    let part = &item.content[0];
+                    events.push(self.event("response.output_text.done", json!({
+                        "output_index":index,"item_id":item.id,"content_index":0,"text":part.text,"logprobs":[]
+                    })));
+                    events.push(self.event("response.content_part.done", json!({
+                        "output_index":index,"item_id":item.id,"content_index":0,"part":part
+                    })));
+                }
+                OutputItem::FunctionCall(item) => events.push(self.event(
+                    "response.function_call_arguments.done", json!({
+                        "output_index":index,"item_id":item.id,"arguments":item.arguments,"name":item.name
+                    }),
+                )),
+            }
+            events.push(self.event("response.output_item.done", json!({"output_index":index,"item":item})));
+        }
         let terminal_type = if response.status == "incomplete" {
             "response.incomplete"
         } else {
             "response.completed"
         };
-        [
-            self.event("response.output_text.done", json!({
-                "output_index":0,"item_id":item.id,"content_index":0,"text":part.text,"logprobs":[]
-            })),
-            self.event("response.content_part.done", json!({
-                "output_index":0,"item_id":item.id,"content_index":0,"part":part
-            })),
-            self.event("response.output_item.done", json!({"output_index":0,"item":item})),
-            self.event(terminal_type, json!({"response":response})),
-        ]
+        events.push(self.event(terminal_type, json!({"response":response})));
+        events
     }
 
     pub(super) fn error(error: ChatError, sequence: u64) -> Event {
-        Self { sequence }.event("error", error.responses_data())
+        Self {
+            sequence,
+            ..Self::default()
+        }
+        .event("error", error.responses_data())
     }
 
     fn event(&mut self, kind: &'static str, mut body: Value) -> Event {

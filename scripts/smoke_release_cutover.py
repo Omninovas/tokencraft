@@ -14,7 +14,7 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from secrets import token_hex
-from socket import create_connection, socket
+from socket import socket
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
 from time import monotonic, sleep
@@ -203,6 +203,18 @@ def rehearse(args, folder, stack):
         run(pg / "psql", "-Xqw", "-d", "postgres", "-v", "runtime_role=tokencraft_runtime",
             "-f", root / "deploy/postgres/grant-runtime.sql", settings=pg_env)
 
+    def export_bytes(port, path, session):
+        body, headers = smoke.call(port, path, 200, headers=session)
+        digest = headers["X-TokenCraft-Content-Sha256"]
+        assert digest == sha256(body).hexdigest()
+        return body, digest, headers["X-TokenCraft-Next-After"]
+
+    export_proof = []
+
+    def verify_saved_exports(port, session):
+        for path, expected in export_proof:
+            assert export_bytes(port, path, session) == expected, path
+
     def ledger():
         return psql("SELECT string_agg(version || ':' || encode(checksum, 'hex') || ':' || success, ',' ORDER BY version) "
                     "FROM public._sqlx_migrations")
@@ -225,10 +237,14 @@ def rehearse(args, folder, stack):
     fixture.write_text(json.dumps({"destinations": {"fixture": f"http://{smoke.HOST}:{receiver.server_port}/events"}}))
     webhook_key = token_hex(32)
     connector_key = token_hex(32)
+    readiness_path = f"/v1/jobs/{token_hex(16)}"
 
     def connector_ready():
-        with create_connection((smoke.HOST, EXAMPLE_CONNECTOR_PORT), timeout=1):
-            return True
+        # A second rehearsal can grab this fixed example port after preflight.
+        # Verify the instance is using this run's generated connector token.
+        with closing(HTTPConnection(smoke.HOST, EXAMPLE_CONNECTOR_PORT, timeout=1)) as client:
+            client.request("GET", readiness_path, headers=connector_auth)
+            return client.getresponse().status == 404
 
     connector_env = dict(env, TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=connector_key)
     connector_auth = {"Authorization": "Bearer " + connector_key}
@@ -331,6 +347,24 @@ def rehearse(args, folder, stack):
         legacy_hex = psql(payload)
         handle = psql(handle_query + "'before-upgrade'")
         assert legacy_hex and handle and receiver.received.empty()
+        if baseline_schema >= 119:
+            export_scope = f"account_id={account}&project_id={project}"
+            feed = f"/v1/exports/events?{export_scope}&limit=1"
+            snapshot, _ = smoke.call(
+                api, "/v1/exports", 201, method="POST", headers={**session, "Idempotency-Key": token_hex(16)},
+                body={"account_id": account, "project_id": project},
+            )
+            first = export_bytes(api, feed, session)
+            assert first[2] and json.loads(first[0])["type"] == "request.accepted"
+            after = f"{feed}&after={quote(first[2], safe='')}"
+            second = export_bytes(api, after, session)
+            dispatch = json.loads(second[0])
+            assert dispatch["type"] == "request.dispatched"
+            assert dispatch["data"]["dispatch_evidence"] == "submission_authorized"
+            snapshot_path = f"/v1/exports/{snapshot['id']}/data?{export_scope}"
+            export_proof.extend([
+                (feed, first), (after, second), (snapshot_path, export_bytes(api, snapshot_path, session)),
+            ])
 
     relay.assert_submissions(completed, running)
     original_artifact, = artifact_files(artifacts, completed)
@@ -472,6 +506,7 @@ def rehearse(args, folder, stack):
         if args.expect_baseline_overlap:
             prior_api = gateway(args.baseline_gateway, "api", upgraded)
             gateway(args.baseline_gateway, "worker", upgraded)
+        verify_saved_exports(api, session)
         recovered_subscription = verify_migrated_webhooks(api, base, query, session, subscription, prior_api=prior_api)
         upgraded_headers, upgraded_body = prepare_submission(
             api, "after-upgrade", subscription_id=recovered_subscription["id"],
@@ -535,6 +570,7 @@ def rehearse(args, folder, stack):
         verify_connector_state()
         smoke.call(EXAMPLE_CONNECTOR_PORT, f"/v1/jobs/{upgraded_handle}", 404, headers=connector_auth)
         api = gateway(args.baseline_gateway, "api", restored, database="rollback_rehearsal")
+        verify_saved_exports(api, session)
         replay(api, completed, completed_headers, completed_body)
         replay(api, running, running_headers, running_body)
         replay(api, queued, queued_headers, queued_body)
@@ -563,6 +599,8 @@ def rehearse(args, folder, stack):
     print("PASS the restored prior fleet replayed receipts, read the saved artifact, resumed the accepted job without "
           "resubmission, and delivered the original signed event", flush=True)
     print("PASS the independent database, connector, and filesystem snapshots excluded the post-cutover request", flush=True)
+    if export_proof:
+        print("PASS the upgrade and rollback preserved historical feed and snapshot bytes, digests, and cursors", flush=True)
 
 
 def verify_migrated_webhooks(api, base, query, session, original, *, prior_api):

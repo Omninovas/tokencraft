@@ -5,12 +5,12 @@ import { Container, Logo, ThemeToggle } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/cn";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 import { connectPath, entryPath } from "@/lib/onboarding";
 
 const NAV = [
   { to: "/models", label: "Models" },
-  ...(demoEnabled ? [{ to: "/playground", label: "Playground" }] : [{ to: "/rankings", label: "Rankings" }]),
+  ...(gatewayEnabled ? [{ to: "/playground", label: "Playground" }] : [{ to: "/rankings", label: "Rankings" }]),
   { to: "/compare", label: "Compare" },
   { to: "/docs", label: "Docs" },
 ];

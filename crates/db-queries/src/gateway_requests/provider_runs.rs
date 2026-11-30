@@ -9,6 +9,7 @@ pub struct NewProviderRun<'a> {
     pub binding_digest: &'a str,
     pub upstream_model: &'a str,
     pub payload: &'a [u8],
+    pub approved_fallback_targets: Option<&'a serde_json::Value>,
 }
 
 pub async fn create_provider_run<'e, E: PgExecutor<'e>>(
@@ -16,9 +17,10 @@ pub async fn create_provider_run<'e, E: PgExecutor<'e>>(
     run: NewProviderRun<'_>,
 ) -> sqlx::Result<()> {
     sqlx::query!(
-        "INSERT INTO gateway_provider_runs (request_id, binding_digest, upstream_model, request_payload)
-         VALUES ($1, $2, $3, $4)",
-        run.request.as_str(), run.binding_digest, run.upstream_model, run.payload,
+        "INSERT INTO gateway_provider_runs (request_id, binding_digest, upstream_model, request_payload,
+                                            approved_fallback_targets)
+         VALUES ($1, $2, $3, $4, $5)",
+        run.request.as_str(), run.binding_digest, run.upstream_model, run.payload, run.approved_fallback_targets,
     )
     .execute(exec)
     .await?;
@@ -31,6 +33,8 @@ pub enum RunOutcome<'a> {
         outputs: i16,
         artifacts: &'a [artifacts::NewArtifact],
     },
+    /// An accepted provider returned a terminal response that violated the request.
+    InvalidCompletion(&'a str),
     Rejected(&'a str),
     Uncertain(&'a str),
 }
@@ -75,13 +79,16 @@ pub(super) async fn finish_provider_run_in(
     outcome: RunOutcome<'_>,
     observation: UpstreamObservation<'_>,
 ) -> sqlx::Result<bool> {
+    let report_failed_completion = matches!(outcome, RunOutcome::InvalidCompletion(_))
+        && (observation.input_tokens.is_some() || observation.output_tokens.is_some()
+            || observation.reported_usd_nanos.is_some());
     let (state, failure_code, output, outputs, media) = match outcome {
         RunOutcome::Completed {
             payload,
             outputs,
             artifacts,
         } => ("succeeded", None, Some(payload), outputs, artifacts),
-        RunOutcome::Rejected(code) => ("failed", Some(code), None, 0, &[][..]),
+        RunOutcome::Rejected(code) | RunOutcome::InvalidCompletion(code) => ("failed", Some(code), None, 0, &[][..]),
         RunOutcome::Uncertain(code) => ("uncertain", Some(code), None, 0, &[][..]),
     };
     let updated = sqlx::query!(
@@ -89,7 +96,10 @@ pub(super) async fn finish_provider_run_in(
             chat_submission_pending = false,
             succeeded_at = CASE WHEN $2::text = 'succeeded' THEN clock_timestamp() END,
             failed_at = CASE WHEN $2 = 'failed' THEN clock_timestamp() END,
-            uncertain_at = CASE WHEN $2 = 'uncertain' THEN coalesce(r.uncertain_at, clock_timestamp()) END
+            uncertain_at = CASE WHEN $2 = 'uncertain' THEN coalesce(r.uncertain_at, clock_timestamp()) END,
+            budget_reserved_usd_nanos = CASE
+                WHEN coalesce(r.quote #> '{input,fallback_offer_ids}' <> '[]'::jsonb, false)
+                    THEN r.estimated_usd_nanos ELSE r.budget_reserved_usd_nanos END
          FROM gateway_provider_runs p
          WHERE r.id = $1 AND p.request_id = r.id AND p.lease_until = $3
            AND p.lease_until > clock_timestamp()
@@ -126,7 +136,7 @@ pub(super) async fn finish_provider_run_in(
         if let Some(expires_at) = expiry {
             artifacts::insert(conn, request, expires_at, media).await?;
         }
-        if output.is_some() || observation.partial_usage {
+        if output.is_some() || observation.partial_usage || report_failed_completion {
             let source = match (row.adapter.as_str(), observation.partial_usage) {
                 ("openai_compatible_chat", true) => "local_chat_stream_partial",
                 ("openai_compatible_chat", false) => "local_chat_report",
@@ -175,10 +185,15 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
                  AND p.lease_until <= statement_timestamp() AND p.request_payload IS NOT NULL
                  AND (
                    (r.adapter = 'openai_compatible_chat' AND r.chat_submission_pending
-                     AND r.provider_submit_started_at IS NULL AND r.billable_dispatch_at IS NULL)
+                     AND r.provider_submit_started_at IS NULL
+                     AND (r.billable_dispatch_at IS NULL
+                          OR (r.billable_dispatch_at < r.dispatched_at
+                              AND p.route_retries->-1->>'kind' = 'offer_fallback')))
                    OR (r.adapter = 'connector_queue'
                      AND ((r.connector_submit_started_at IS NULL AND r.billable_dispatch_at IS NULL
                            AND p.route_retries = '[]'::jsonb)
+                       OR (r.connector_submit_started_at IS NULL
+                           AND p.route_retries->-1->>'kind' = 'offer_fallback')
                        OR (r.connector_submit_started_at < r.dispatched_at AND p.route_retries <> '[]'::jsonb))
                      AND NOT EXISTS (SELECT 1 FROM gateway_connector_completions c
                                      WHERE c.request_id = r.id AND c.received_at IS NOT NULL))
@@ -204,7 +219,11 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
                chat_submission_pending = false,
                dispatched_at = CASE WHEN current.action = 'uncertain' THEN r.dispatched_at END,
                failed_at = CASE WHEN current.action = 'queue_expired' THEN clock_timestamp() END,
-               uncertain_at = CASE WHEN current.action = 'uncertain' THEN coalesce(r.uncertain_at, clock_timestamp()) END
+               uncertain_at = CASE WHEN current.action = 'uncertain' THEN coalesce(r.uncertain_at, clock_timestamp()) END,
+               budget_reserved_usd_nanos = CASE
+                   WHEN current.action <> 'requeue'
+                    AND coalesce(r.quote #> '{input,fallback_offer_ids}' <> '[]'::jsonb, false)
+                       THEN r.estimated_usd_nanos ELSE r.budget_reserved_usd_nanos END
            FROM current WHERE r.id = current.id AND current.action <> 'canceled'
            RETURNING r.id
          )

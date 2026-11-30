@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 from secrets import token_hex
 import struct
+import sys
 from tempfile import TemporaryDirectory
 from time import monotonic, sleep
 from urllib.parse import unquote, urlsplit
@@ -17,14 +18,17 @@ import wave
 from zlib import crc32
 
 from smoke_connector_recovery import fixture_png, wait_for_status
+from smoke_multimodal_chat import post_stream
 from postgres_tools import postgres_bin
 from smoke_workflow_contract import (
-    CALLER_CONTEXT, ROOT, call, command, loopback_port, ready, rehearse, service,
+    CALLER_CONTEXT, ROOT, call, command, loopback_port, ready, rehearse, service, wait_for_run,
 )
 
 
 PLUGINS = ROOT / "plugins/providers/inference"
+MEDIA_TOOLS = ROOT / "plugins/tools/media"
 WORKLOAD = {"kind": "video", "duration_seconds": 5, "aspect_ratio": "16:9", "resolution": "720p"}
+STYLED_ALTERNATE = "fal_pixverse_v6_styled_alternate"
 IMAGE_SOURCE_LIMIT = 2 * 1024 * 1024
 IMAGE_PROMPT_LIMIT = 4_000
 
@@ -33,6 +37,10 @@ def make_media_fixtures(directory, env):
     command("ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=black:s=1280x720:r=2:d=5",
             "-an", "-c:v", "mpeg4", "-threads", "1", "fixture.mp4", cwd=directory, env=env)
     (directory / "fixture.png").write_bytes(fixture_png((35, 95, 210), 1024, 1024))
+    (directory / "mask.png").write_bytes(fixture_png((255, 255, 255), 1024, 1024))
+    source = (ROOT / "frontend/public/cdn/samples/google_nano_banana_2/edit-season-in.png").read_bytes()
+    assert len(b64encode(source)) > 65_536
+    (directory / "edit-source.png").write_bytes(source)
     source = fixture_png((95, 35, 210), 1024, 1024)
     # Fill a valid ancillary PNG chunk so the source is exactly at the wire contract's byte limit.
     assert source[-8:-4] == b"IEND"
@@ -41,11 +49,14 @@ def make_media_fixtures(directory, env):
     chunk = struct.pack(">I", len(text)) + b"tEXt" + text + struct.pack(">I", crc32(b"tEXt" + text))
     source = source[:-12] + chunk + source[-12:]
     assert len(source) == IMAGE_SOURCE_LIMIT
-    (directory / "edit-source.png").write_bytes(source)
+    (directory / "legacy-edit-source.png").write_bytes(source)
     (directory / "edit-prompt.txt").write_text("Synthetic color edit", encoding="utf-8")
-    with wave.open(str(directory / "fixture.wav"), "wb") as audio:
-        audio.setparams((1, 2, 8_000, 0, "NONE", "not compressed"))
-        audio.writeframes(bytes(5 * 8_000 * 2))
+    # The studio audio tool emits 48 kHz PCM. Use a short reference so the
+    # tool output stays under the chat adapter's 384 KiB per-asset bound.
+    for name, seconds in (("fixture.wav", 5), ("workflow-reference.wav", 2)):
+        with wave.open(str(directory / name), "wb") as audio:
+            audio.setparams((1, 2, 8_000, 0, "NONE", "not compressed"))
+            audio.writeframes(bytes(seconds * 8_000 * 2))
     positions = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
     document = {
         "asset": {"version": "2.0"},
@@ -63,6 +74,25 @@ def make_media_fixtures(directory, env):
     mesh = struct.pack("<4sII", b"glTF", 2, len(body) + 12) + body
     (directory / "fixture.glb").write_bytes(mesh)
     (directory / "broken.glb").write_bytes(mesh[:-1])
+
+
+def fixture_document():
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 40 40] >>",
+    ]
+    pdf = bytearray(b"%PDF-1.4\n")
+    offsets = []
+    for index, content in enumerate(objects, 1):
+        offsets.append(len(pdf))
+        pdf.extend(f"{index} 0 obj\n".encode() + content + b"\nendobj\n")
+    xref = len(pdf)
+    pdf.extend(b"xref\n0 4\n0000000000 65535 f \n")
+    for offset in offsets:
+        pdf.extend(f"{offset:010d} 00000 n \n".encode())
+    pdf.extend(f"trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n".encode())
+    return pdf
 
 
 def plugin_config(name, file):
@@ -84,17 +114,97 @@ def configure(directory, settings, sites):
         offer["pricing"]["usd_nanos_per_second"] = rate
         offers.append(offer)
         if name == "fal":
+            offers.append({**offer, "model": "fixture_workflow_video", "id": "fixture_workflow_video",
+                           "pricing": {**offer["pricing"], "usd_nanos_per_second": 0}})
             offers.extend(row for row in catalog if row["id"] in {
-                "fal_sample", "fal_stable_audio_25", "fal_meshy_v6_preview", "fal_image_edit_sample",
+                "fal_sample", "fal_stable_audio_25", "fal_meshy_v6_preview", "fal_image_edit_sample", "fal_flux_fill_masked_edit",
             })
+            framed = next(row for row in catalog if row["id"] == "fal_pixverse_v6_image_to_video")
+            offers.append({**framed, "model": "fixture_video"})
+            capability, = framed["capabilities"]
+            offers.append({
+                **framed, "id": "fixture_workflow_sized_frame", "model": "fixture_workflow_sized_frame",
+                "capabilities": [{**capability, "inputs": {
+                    "first_frame": {**capability["inputs"]["first_frame"], "dimensions": [
+                        {"width": 1024, "height": 1024},
+                    ]},
+                }}],
+            })
+            offers.append({
+                **framed, "id": STYLED_ALTERNATE, "model": "fixture_video", "local_binding": "fal_styled_alternate",
+                "pricing": {**framed["pricing"], "usd_nanos_per_second": 1},
+            })
+            transition = next(row for row in catalog if row["id"] == "fal_pixverse_v6_transition")
+            offers.append({**transition, "model": "fixture_transition"})
+            generation = next(row for row in catalog if row["id"] == "fal_sample")
+            edit = next(row for row in catalog if row["id"] == "fal_image_edit_sample")
+            fill = next(row for row in catalog if row["id"] == "fal_flux_fill_masked_edit")
+            for row, tag, pricing in (
+                (generation, "generate", {"aspect_ratios": ["4:3"]}),
+                (edit, "edit", {"aspect_ratios": ["4:3"]}),
+                (fill, "masked_edit", {}),
+                (offer, "text_video", {"aspect_ratios": ["9:16"], "resolution": "1080p", "durations_seconds": [10]}),
+                (framed, "image_video", {}),
+            ):
+                offers.append({
+                    **row, "model": "fixture_operation_workloads", "id": f"fixture_workload_{tag}",
+                    "pricing": {**row["pricing"], **pricing},
+                })
         bindings.extend({**binding, "origin": sites[name] + "/"}
                         for binding in plugin_config(name, "bindings.example.json")["bindings"])
+    frame_binding = next(binding for binding in bindings if binding["name"] == "fal_image_to_video")
+    bindings.append({**frame_binding, "name": "fal_styled_alternate", "origin": sites["falAlternate"] + "/"})
     text, = plugin_config("openrouter", "catalog.example.json")["offers"]
+    multimodal = {
+        **text, "model": "fixture_workflow_chat", "id": "fixture_workflow_chat",
+        "capabilities": [{
+            "kind": "chat", "features": ["text_output"], "output": {"formats": ["json"]},
+            "inputs": {
+                kind: {"media_types": [mime], "min_count": 1, "max_count": 1, "max_bytes": 384 * 1024}
+                for kind, mime in (
+                    ("reference_image", "image/png"), ("reference_audio", "audio/wav"),
+                    ("reference_video", "video/mp4"), ("document", "application/pdf"),
+                )
+            },
+        }],
+    }
     chat, = plugin_config("openrouter", "bindings.example.json")["bindings"]
     chat["endpoint"] = sites["openrouter"] + "/v1/chat/completions"
-    return dict(settings, TOKENCRAFT_CORE_CATALOG=write("catalog.json", {"version": 1, "offers": [*offers, text]}),
+    return dict(settings, TOKENCRAFT_CORE_CATALOG=write("catalog.json", {"version": 1, "offers": [*offers, text, multimodal]}),
                 TOKENCRAFT_CONNECTORS=write("bindings.json", {"version": 1, "bindings": bindings}),
                 TOKENCRAFT_LOCAL_CHAT_BINDINGS=write("chat.json", {"version": 1, "bindings": [chat]}))
+
+
+def verify_operation_workloads(port, shared):
+    framed = {"aspect_ratios": ["16:9"], "resolution": "720p", "durations_seconds": [5]}
+    text = {"aspect_ratios": ["9:16"], "resolution": "1080p", "durations_seconds": [10]}
+    for url, headers in (("/v1/catalog/models", {}), ("/v1/catalog/models/scoped", shared)):
+        catalog, _ = call(port, url, 200, headers=headers)
+        entry = next(row for row in catalog["models"] if row["id"] == "fixture_operation_workloads")
+        assert entry["operation_workloads"] == {
+            "image_edit": [
+                {"kind": "image", "aspect_ratios": ["4:3"]},
+                {"kind": "image", "aspect_ratios": ["1:1"]},
+            ],
+            "image_to_video": [{"kind": "video", **framed}],
+            "text_to_image": [{"kind": "image", "aspect_ratios": ["4:3"]}],
+            "text_to_video": [{"kind": "video", **text}],
+        }
+        assert entry["aspect_ratios"] == ["4:3"]
+        assert entry["image_edit_aspect_ratios"] == ["1:1", "4:3"]
+        assert len(entry["video"]) == 2 and framed in entry["video"] and text in entry["video"]
+        profiles = entry["operation_profiles"]
+        plain, masked = profiles["image_edit"]
+        assert plain["workload"] == {"kind": "image", "aspect_ratios": ["4:3"]}
+        assert set(plain["capability"]["inputs"]) == {"source_image"}
+        assert plain["capability"]["max_output_count"] == 4
+        assert masked["workload"] == {"kind": "image", "aspect_ratios": ["1:1"]}
+        assert set(masked["capability"]["inputs"]) == {"source_image", "mask"}
+        assert masked["capability"]["inputs"]["mask"]["min_count"] == 1
+        assert masked["capability"]["max_output_count"] == 1
+        assert profiles["image_to_video"][0]["workload"] == {"kind": "video", **framed}
+        assert profiles["image_to_video"][0]["capability"]["inputs"]["first_frame"]["media_types"] == ["image/png"]
+    print("PASS public and scoped catalogs pair each image or video preset with that offer's input and output limits")
 
 
 def verify_fal_media(port, directory, shared, other_client):
@@ -155,7 +265,7 @@ def query_fixture_database(directory, settings, statement):
 
 def verify_image_edit(port, directory, shared, other_client, session, account, settings, start_worker):
     path = "/v1/image/edits"
-    source = (directory / "edit-source.png").read_bytes()
+    source = (directory / "legacy-edit-source.png").read_bytes()
     # A valid JSON string can use six wire bytes for each escaped ASCII control character.
     prefix = "Synthetic color edit "
     prompt = prefix + "\x1f" * (IMAGE_PROMPT_LIMIT - len(prefix))
@@ -177,6 +287,16 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     accepted = {**intent, "quote_id": preview["id"], "source_image_base64": b64encode(source).decode()}
     assert len(json.dumps(accepted).encode()) > len(accepted["source_image_base64"]) + 8192
     submit_headers = {**headers, "Idempotency-Key": "studio-image-edit-test"}
+    scoped_source = (directory / "fixture.png").read_bytes()
+    scoped, _ = call(port, "/v1/assets", 201, method="POST", body=scoped_source, headers={
+        **headers, "Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(scoped_source).hexdigest(),
+    })
+    mixed = {**intent["input"], "operation": {"kind": "image_edit", "assets": [
+        {"kind": "source_image", "source": {"type": "upload", "id": scoped["id"]}},
+    ]}}
+    for body, auth in (({**intent, "dry_run": True}, headers), (accepted, submit_headers)):
+        rejected, _ = call(port, path, 400, method="POST", body={**body, "input": mixed}, headers=auth)
+        assert rejected["error"]["message"] == "use /v1/requests for typed image edit operations"
     call(port, path, 400, method="POST", body={**intent, "prompt": prompt + "x", "dry_run": True}, headers=headers)
     too_large = source + b"\0"
     call(port, path, 400, method="POST", headers=submit_headers, body={
@@ -246,6 +366,400 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     print("PASS maximum-size PNG and escaped prompt survive worker restart, scoped replay, and source cleanup")
 
 
+def verify_asset_chain(port, directory, shared, client_b, session, account, settings):
+    source = (directory / "edit-source.png").read_bytes()
+    checksum = sha256(source).hexdigest()
+    upload_headers = {
+        **shared, "Content-Type": "image/png", "X-TokenCraft-Content-Sha256": checksum,
+        "X-TokenCraft-Client-Ref": "studio_a",
+    }
+    upload, _ = call(port, "/v1/assets", 201, method="POST", body=source, headers=upload_headers)
+    assert re.fullmatch(r"asset_[0-9a-z]{26}", upload["id"]) and upload["sha256"] == checksum
+    assert upload["byte_length"] == len(source) and upload["content_type"] == "image/png"
+    assert (upload["image_width"], upload["image_height"]) == (
+        int.from_bytes(source[16:20], "big"), int.from_bytes(source[20:24], "big"),
+    )
+    repeated, _ = call(port, "/v1/assets", 201, method="POST", body=source, headers=upload_headers)
+    assert repeated == upload
+    metadata_path = f"/v1/assets/{upload['id']}"
+    scoped_headers = {**shared, "X-TokenCraft-Client-Ref": "studio_a"}
+    metadata, metadata_headers = call(port, metadata_path, 200, headers=scoped_headers)
+    assert metadata == upload and metadata_headers["Cache-Control"] == "private, no-store"
+    call(port, metadata_path, 401)
+    call(port, metadata_path, 403, headers=client_b)
+    call(port, metadata_path, 404, headers=shared)
+    wrong_client, wrong_client_headers = call(
+        port, metadata_path, 404, headers={**shared, "X-TokenCraft-Client-Ref": "studio_b"},
+    )
+    assert wrong_client_headers["Cache-Control"] == "private, no-store"
+    sibling, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST",
+                      body={"name": "Asset metadata scope fixture"}, headers=session)
+    wrong_project, _ = call(
+        port, f"{metadata_path}?account_id={account}&project_id={sibling['id']}", 404,
+        headers={**session, "X-TokenCraft-Client-Ref": "studio_a"},
+    )
+    assert wrong_project == wrong_client
+    call(port, "/v1/assets", 400, method="POST", body=source,
+         headers={**upload_headers, "X-TokenCraft-Content-Sha256": "f" * 64})
+
+    def quote(input, client="studio_a", status=200):
+        return call(port, f"/v1/quotes/scoped?client_ref={client}", status, method="POST",
+                    body=input, headers=shared)[0]
+
+    def submit(quoted, prompt, key, field, status=202):
+        return call(port, "/v1/requests", status, method="POST",
+                    headers={**shared, "Idempotency-Key": key},
+                    body={"quote_id": quoted["id"], "input": quoted["input"], "client_ref": "studio_a",
+                          field: prompt})[0]
+
+    edit = {"model": "flux_general_edit", "workload": {"kind": "image", "count": 1, "aspect_ratio": "1:1"},
+            "operation": {"kind": "image_edit", "assets": [
+                {"kind": "source_image", "source": {"type": "upload", "id": upload["id"]}}],
+                "output": {"dimensions": {"width": 1024, "height": 1024}}}}
+    quote(edit, "studio_b", status=404)
+    image_quote = quote(edit)
+    assert image_quote["selected_offer_id"] == "fal_image_edit_sample"
+    assert image_quote["candidates"][0]["applied_output"] == {
+        "format": "png", "dimensions": {"width": 1024, "height": 1024}}
+    image = submit(image_quote, "Edit the uploaded reference", "asset-chain-image", "image_prompt")
+    receipt_url = "/v1/requests/receipt"
+    receipt_headers = {**shared, "Idempotency-Key": "asset-chain-image"}
+    recovered, recovered_headers = call(port, receipt_url, 200, headers=receipt_headers)
+    assert recovered == image and recovered_headers["Location"] == image["status_url"]
+    assert "no-store" in recovered_headers["Cache-Control"]
+    call(port, receipt_url, 404, headers={**client_b, "Idempotency-Key": "asset-chain-image"})
+    _, missing_headers = call(port, receipt_url, 404,
+                              headers={**shared, "Idempotency-Key": "unknown-studio-request"})
+    assert datetime.fromisoformat(missing_headers["TokenCraft-Receipt-Checked-At"]).utcoffset() is not None
+    database = urlsplit(settings["DATABASE_URL"])
+    assert database.hostname == "127.0.0.1"
+    pg_env = {"PATH": settings["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),
+              "PGUSER": unquote(database.username), "PGPASSWORD": unquote(database.password)}
+    command(postgres_bin() / "psql", "-XqAtw", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+            f"UPDATE gateway_assets SET image_width = NULL, image_height = NULL WHERE id = '{upload['id']}'",
+            cwd=directory, env=pg_env)
+    legacy, _ = call(port, metadata_path, 200, headers=scoped_headers)
+    assert {"image_width", "image_height"}.isdisjoint(legacy)
+    repaired, _ = call(port, "/v1/assets", 201, method="POST", body=source, headers=upload_headers)
+    assert repaired == upload == call(port, metadata_path, 200, headers=scoped_headers)[0]
+    command(postgres_bin() / "psql", "-XqAtw", "-d", "postgres", "-v", "ON_ERROR_STOP=1", "-c",
+            f"UPDATE gateway_assets SET expires_at = now() - interval '1 second' WHERE id = '{upload['id']}'",
+            cwd=directory, env=pg_env)
+    quote(edit, status=404)
+    expired, expired_headers = call(port, metadata_path, 404, headers=scoped_headers)
+    assert expired == wrong_client and expired_headers["Cache-Control"] == "private, no-store"
+    print("PASS scoped upload metadata verifies image dimensions, repairs an existing receipt and denies other scopes")
+    wait_for_status(port, image, shared, "succeeded", 20)
+    assert image == submit(image_quote, "Edit the uploaded reference", "asset-chain-image", "image_prompt", status=200)
+    detail, _ = call(port, f"/v1/model-requests/{image['id']}", 200, headers=shared)
+    assert detail["requested_output"] == {"dimensions": {"width": 1024, "height": 1024}}
+    assert detail["applied_output"] == {"format": "png", **detail["requested_output"]}
+
+    video = {"model": "fixture_video", "workload": WORKLOAD,
+             "operation": {"kind": "image_to_video", "assets": [
+                 {"kind": "first_frame", "source": {"type": "artifact", "request_id": image["id"], "slot": 0}}],
+                 "output": {"style": "anime", "format": "mp4"}}}
+    quote(video, "studio_b", status=404)
+    video_quote = quote(video)
+    assert video_quote["selected_offer_id"] == "fal_pixverse_v6_image_to_video"
+    selected = video_quote["candidates"][0]
+    assert selected["applied_output"] == {"style": "anime", "format": "mp4"}
+    assert [row["offer_id"] for row in video_quote["other_supported_offers"]] == [STYLED_ALTERNATE]
+    assert all(candidate["reason"] == "operation_unsupported" for candidate in video_quote["candidates"][2:])
+    animated = submit(video_quote, "Animate the edited image", "asset-chain-video", "video_prompt")
+    wait_for_status(port, animated, shared, "succeeded", 20)
+    result, _ = call(port, animated["status_url"] + "/result", 200, headers=shared)
+    output = result["result"]["video"]
+    measured, _ = call(port, output["url"], 200, headers=shared)
+    assert measured == (directory / "fixture.mp4").read_bytes()
+    detail, _ = call(port, f"/v1/model-requests/{animated['id']}", 200, headers=shared)
+    assert detail["requested_output"] == detail["applied_output"] == {"style": "anime", "format": "mp4"}
+    print("PASS project upload and artifact reuse reached edit and animation under scoped quotes")
+    return animated
+
+
+def fixture_sql(directory, settings, sql, **bindings):
+    db = urlsplit(settings["DATABASE_URL"])
+    assert db.hostname == "127.0.0.1" and db.username == "tokencraft_runtime"
+    script = directory / "inference-fixture.sql"
+    script.write_text(sql, encoding="utf-8")
+    variables = [flag for key, value in bindings.items() for flag in ("-v", f"{key}={value}")]
+    return command(postgres_bin() / "psql", "-XAtw", "-d", db.path.lstrip("/"), "-v", "ON_ERROR_STOP=1",
+                   *variables, "-f", script, cwd=directory,
+                   env={"PATH": settings["PATH"], "LANG": "C", "PGHOST": db.hostname,
+                        "PGPORT": str(db.port), "PGUSER": db.username, "PGPASSWORD": unquote(db.password)})
+
+
+def verify_styled_fallback(port, directory, shared, settings, workers, start_worker):
+    source = (directory / "fixture.png").read_bytes()
+    headers = {**shared, "X-TokenCraft-Client-Ref": "studio_a"}
+    upload, _ = call(port, "/v1/assets", 201, method="POST", body=source, headers={
+        **headers, "Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(source).hexdigest(),
+    })
+    quote_path = "/v1/quotes/scoped?client_ref=studio_a"
+    intent = {
+        "model": "fixture_video", "workload": WORKLOAD, "fallback_offer_ids": [STYLED_ALTERNATE],
+        "operation": {
+            "kind": "image_to_video",
+            "assets": [{"kind": "first_frame", "source": {"type": "upload", "id": upload["id"]}}],
+            "output": {"style": "anime", "format": "mp4"},
+        },
+    }
+    quote, _ = call(port, quote_path, 200, method="POST", headers=shared, body=intent)
+    assert quote["selected_offer_id"] == "fal_pixverse_v6_image_to_video"
+    assert quote["fallback_max_estimated_usd_nanos"] == 5
+    assert quote["candidates"][0]["applied_output"] == {"style": "anime", "format": "mp4"}
+
+    workers.close()
+    path = "/v1/requests"
+    payload = {
+        "quote_id": quote["id"], "input": quote["input"], "client_ref": "studio_a",
+        "video_prompt": "Fall back on the styled source",
+    }
+    submit_headers = {**shared, "Idempotency-Key": "asset-approved-fallback"}
+    accepted, _ = call(port, path, 202, method="POST", headers=submit_headers, body=payload)
+
+    assert fixture_sql(directory, settings,
+                       "UPDATE gateway_assets SET expires_at = now() WHERE id = :'asset_id';",
+                       asset_id=upload["id"]) == "UPDATE 1"
+    call(port, quote_path, 404, method="POST", headers=shared, body=intent)
+    start_worker()
+
+    settled = wait_for_status(port, accepted, shared, "succeeded", 15)
+    assert settled["active_estimated_usd_nanos"] == 5
+    replay, _ = call(port, path, 200, method="POST", headers=submit_headers, body=payload)
+    assert replay["id"] == accepted["id"]
+    trace, _ = call(port, accepted["status_url"] + "/trace", 200, headers=shared)
+    routing = trace["evidence"]["routing"]
+    assert routing["admitted_offer_id"] == "fal_pixverse_v6_image_to_video"
+    assert [(row["offer_id"], row["state"]) for row in routing["attempts"]] == [
+        ("fal_pixverse_v6_image_to_video", "rate_limited"),
+        ("fal_pixverse_v6_image_to_video", "failed"),
+        (STYLED_ALTERNATE, "rate_limited"),
+        (STYLED_ALTERNATE, "succeeded"),
+    ]
+    result, _ = call(port, accepted["status_url"] + "/result", 200, headers=shared)
+    measured, _ = call(port, result["result"]["video"]["url"], 200, headers=shared)
+    assert measured == (directory / "fixture.mp4").read_bytes()
+    print("PASS the styled offers each retried once and reused the staged PNG after the original upload expired")
+    return accepted
+
+
+def verify_thresholded_fallback(port, directory, shared, settings, workers, start_worker, primary, alternate):
+    fixture_sql(directory, settings, """
+        WITH specimens AS MATERIALIZED (
+            SELECT 'req_' || substr(md5(r.id || n), 1, 26) AS id, r.account_id, r.project_id, r.actor_id,
+                   r.client_ref, r.model, r.provider, r.adapter, r.quote, p.binding_digest, p.upstream_model,
+                   CASE r.id WHEN :'primary' THEN 'fal_pixverse_v6_image_to_video' ELSE :'alternate_offer' END AS offer_id,
+                   statement_timestamp() - interval '1 day' + n * interval '1 second' AS created
+            FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+            CROSS JOIN generate_series(1, 20) AS n
+            WHERE r.id IN (:'primary', :'alternate')
+        ), saved AS (
+            INSERT INTO gateway_requests (
+                id, account_id, project_id, actor_id, client_ref, model, provider, offer_id, adapter, quote,
+                idempotency_digest, intent_digest, estimated_usd_nanos, created_at, dispatched_at, succeeded_at
+            )
+            SELECT id, account_id, project_id, actor_id, client_ref, model, provider, offer_id, adapter, quote,
+                   md5(id) || md5('key-' || id), repeat('a', 64), 5, created, created + interval '10 ms',
+                   created + interval '1100 ms'
+            FROM specimens RETURNING id
+        )
+        INSERT INTO gateway_provider_runs (request_id, binding_digest, upstream_model, accepted_at, upstream_handle)
+        SELECT s.id, s.binding_digest, s.upstream_model, s.created + interval '100 ms', 'seed-' || s.id
+        FROM specimens s JOIN saved USING (id);
+    """, primary=primary["id"], alternate=alternate["id"], alternate_offer=STYLED_ALTERNATE)
+    recorded, _ = call(port, primary["status_url"], 200, headers=shared)
+    intent = {**recorded["quote"]["input"], "fallback_offer_ids": [STYLED_ALTERNATE],
+              "offer_thresholds": {"max_median_latency_ms": 2_000}}
+    quote_path = "/v1/quotes/scoped?client_ref=studio_a"
+    quote, _ = call(port, quote_path, 200, method="POST", headers=shared, body=intent)
+    assert quote["selected_offer_id"] == "fal_pixverse_v6_image_to_video"
+    assert quote["fallback_max_estimated_usd_nanos"] == 5
+
+    workers.close()
+    accepted, _ = call(port, "/v1/requests", 202, method="POST",
+                       headers={**shared, "Idempotency-Key": "thresholded-asset-fallback"}, body={
+                           "quote_id": quote["id"], "input": quote["input"], "client_ref": "studio_a",
+                           "video_prompt": "Block the alternate by its threshold",
+                       })
+    assert fixture_sql(directory, settings, """
+        UPDATE gateway_requests SET succeeded_at = succeeded_at + interval '4 seconds'
+        WHERE offer_id = :'alternate_offer' AND created_at < now() - interval '23 hours';
+    """, alternate_offer=STYLED_ALTERNATE) == "UPDATE 20"
+    current, _ = call(port, quote_path, 200, method="POST", headers=shared, body=intent)
+    assert current["selected_offer_id"] is None
+    assert next(row for row in current["candidates"] if row["offer_id"] == STYLED_ALTERNATE)["reason"] == (
+        "above_offer_median_latency"
+    )
+    start_worker()
+    failed = wait_for_status(port, accepted, shared, "failed", 15)
+    assert failed["upstream"]["error_code"] == "connector_rejected"
+    trace, _ = call(port, accepted["status_url"] + "/trace", 200, headers=shared)
+    assert [(row["offer_id"], row["state"]) for row in trace["evidence"]["routing"]["attempts"]] == [
+        ("fal_pixverse_v6_image_to_video", "failed"),
+    ]
+    print("PASS the worker withheld a preapproved styled alternate after its measured latency crossed the cap")
+
+
+def verify_additional_media(port, directory, shared):
+    def upload(kind, bytes):
+        receipt, _ = call(port, "/v1/assets", 201, method="POST", body=bytes, headers={
+            **shared, "Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(bytes).hexdigest(),
+            "X-TokenCraft-Client-Ref": "studio_a",
+        })
+        return {"kind": kind, "source": {"type": "upload", "id": receipt["id"]}}
+
+    def quote(model, workload, kind, assets, output=None):
+        operation = {"kind": kind, "assets": assets}
+        if output:
+            operation["output"] = output
+        return call(port, "/v1/quotes/scoped?client_ref=studio_a", 200, method="POST", headers=shared,
+                    body={"model": model, "workload": workload, "operation": operation})[0]
+
+    def submit(quoted, prompt_field, key):
+        accepted, _ = call(port, "/v1/requests", 202, method="POST",
+                           headers={**shared, "Idempotency-Key": key},
+                           body={"quote_id": quoted["id"], "input": quoted["input"], "client_ref": "studio_a",
+                                 prompt_field: "Generate from two private assets"})
+        wait_for_status(port, accepted, shared, "succeeded", 20)
+        return accepted
+
+    source_bytes = (directory / "fixture.png").read_bytes()
+    mask_bytes = (directory / "mask.png").read_bytes()
+    source = upload("source_image", source_bytes)
+    mask = upload("mask", mask_bytes)
+    small_mask = upload("mask", fixture_png((255, 255, 255), 16, 16))
+    image_workload = {"kind": "image", "count": 1, "aspect_ratio": "1:1"}
+    landscape = {**image_workload, "aspect_ratio": "4:3"}
+    combined_model = "fixture_operation_workloads"
+    plain = quote(combined_model, landscape, "image_edit", [source])
+    assert plain["selected_offer_id"] == "fixture_workload_edit"
+    with_mask = quote(combined_model, image_workload, "image_edit", [source, mask])
+    assert with_mask["selected_offer_id"] == "fixture_workload_masked_edit"
+    incompatible = quote(combined_model, landscape, "image_edit", [source, mask])
+    assert not incompatible.get("selected_offer_id")
+    reasons = {candidate["offer_id"]: candidate["reason"] for candidate in incompatible["candidates"]}
+    assert reasons == {
+        "fixture_workload_edit": "operation_unsupported",
+        "fixture_workload_masked_edit": "aspect_ratio_unsupported",
+    }
+    for inputs in ([source], [source, small_mask]):
+        unsuitable = quote("flux_fill", image_workload, "image_edit", inputs)
+        assert not unsuitable.get("selected_offer_id")
+        assert unsuitable["candidates"][0]["reason"] == "operation_unsupported"
+    too_many = quote("flux_fill", {**image_workload, "count": 2}, "image_edit", [source, mask])
+    assert not too_many.get("selected_offer_id")
+    assert too_many["candidates"][0]["reason"] == "operation_unsupported"
+    masked = quote("flux_fill", image_workload, "image_edit", [source, mask])
+    assert masked["selected_offer_id"] == "fal_flux_fill_masked_edit"
+    assert masked["candidates"][0]["capability"]["max_output_count"] == 1
+    edited = submit(masked, "image_prompt", "asset-chain-masked")
+    first = {"kind": "first_frame", "source": {"type": "artifact", "request_id": edited["id"], "slot": 0}}
+    last = {"kind": "last_frame", "source": mask["source"]}
+    missing_end = quote("fixture_transition", WORKLOAD, "image_to_video", [first])
+    assert not missing_end.get("selected_offer_id")
+    assert missing_end["candidates"][0]["reason"] == "operation_unsupported"
+    transition = quote("fixture_transition", WORKLOAD, "image_to_video", [first, last], {"style": "comic"})
+    assert transition["selected_offer_id"] == "fal_pixverse_v6_transition"
+    submit(transition, "video_prompt", "asset-chain-transition")
+    print("PASS source and mask dimensions were enforced and the edited artifact animated with a distinct last frame")
+
+
+def verify_workflow_asset_chain(port, directory, session, account, project, supplier_port):
+    endpoint = f"/v1/projects/{project}/workflows"
+    scope = f"?account_id={account}"
+    project_scope = scope + f"&project_id={project}"
+    fixed = lambda value: {"source": "fixed", "value": value}
+    request = lambda field: {"source": "request", "field": field}
+    first_frame = {
+        "aspect_ratio": fixed("16:9"), "resolution": fixed("720p"),
+        "duration_seconds": fixed(5), "first_frame": {"source": "step", "step": "edit"},
+    }
+    graph = {
+        "schema": 1, "title": "Asset chaining fixture",
+        "max_usd_nanos": 0,
+        "inputs": {"source": {"title": "Source", "kind": "image"}, "mask": {"title": "Mask", "kind": "image"}},
+        "outputs": {"video": "animate", "single": "first_only"},
+        "nodes": [
+            {"id": "edit", "title": "Edit with mask", "kind": "image", "model": "flux_fill", "max_usd_nanos": 0,
+             "settings": {"prompt": fixed("Edit with a private mask"), "aspect_ratio": fixed("1:1"),
+                          "source_image": request("source"), "mask": request("mask")}},
+            {"id": "animate", "title": "Animate the edited image", "kind": "video", "model": "fixture_transition",
+             "max_usd_nanos": 0, "settings": {**first_frame, "prompt": fixed("Animate workflow result"),
+                                              "last_frame": request("mask")},
+             "output": {"style": "comic"}},
+            {"id": "first_only", "title": "Animate one private frame", "kind": "video",
+             "model": "fixture_workflow_sized_frame",
+             "max_usd_nanos": 0, "settings": {**first_frame, "prompt": fixed("Animate one workflow frame")},
+             "output": {"style": "anime"}},
+        ],
+    }
+    draft, _ = call(port, endpoint + scope, 201, method="POST", headers=session, body=graph)
+    assert "output" not in draft["draft"]["nodes"][0]
+    assert draft["draft"]["nodes"][1]["output"] == {"style": "comic"}
+    workflow_url = f"{endpoint}/{draft['id']}"
+
+    uploads = f"/v1/projects/{project}/workflow-endpoints/{draft['id']}/uploads" + scope
+    inputs = {}
+    for field, filename in (("source", "fixture.png"), ("mask", "mask.png")):
+        payload = (directory / filename).read_bytes()
+        receipt, _ = call(port, uploads, 201, method="POST", body=payload, headers={
+            **session, "Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(payload).hexdigest(),
+        })
+        inputs[field] = {"upload_id": receipt["upload_id"]}
+
+    test = workflow_url + "/test-runs" + scope
+    policy_url = "/v1/routing-policy" + project_scope
+    prior, _ = call(port, policy_url, 200, headers=session)
+    saved, _ = call(port, policy_url, 200, method="PUT", headers=session, body={
+        "expected_revision": prior["revision"],
+        "policy": {**prior["policy"], "output_defaults": {"image_to_video": {"style": "clay", "format": "mp4"}}},
+    })
+    invalid_graph = {**graph, "nodes": [
+        {**node, "output": {"style": "unavailable"}} if node["id"] == "animate" else node for node in graph["nodes"]
+    ]}
+    invalid, _ = call(port, workflow_url + scope, 200, method="PUT", headers=session,
+                      body={"revision": draft["revision"], "graph": invalid_graph})
+    initial_fal = call(supplier_port, "/counts", 200)[0]["fal"]
+    error, _ = call(port, test, 400, method="POST", headers={**session, "Idempotency-Key": "invalid-workflow-style"},
+                    body={"revision": invalid["revision"], "inputs": inputs})
+    assert error["error"]["message"] == "Animate the edited image has no offer for its output settings and workload."
+    assert call(supplier_port, "/counts", 200)[0]["fal"] == initial_fal
+
+    restored, _ = call(port, workflow_url + scope, 200, method="PUT", headers=session,
+                       body={"revision": invalid["revision"], "graph": graph})
+    body = {"revision": restored["revision"], "inputs": inputs}
+    headers = {**session, "Idempotency-Key": "workflow-asset-chain"}
+    receipt, _ = call(port, test, 202, method="POST", body=body, headers=headers)
+    state, _ = wait_for_run(port, receipt, session)
+    for name in ("video", "single"):
+        output, _ = call(port, state["outputs"][name]["download_url"], 200, headers=session)
+        assert output == (directory / "fixture.mp4").read_bytes()
+
+    children = {step["node"]: step["request"] for step in state["steps"]}
+    for node, style, offer_id in (
+        ("animate", "comic", "fal_pixverse_v6_transition"),
+        ("first_only", "anime", "fixture_workflow_sized_frame"),
+    ):
+        child, _ = call(port, f"/v1/requests/{children[node]}" + project_scope, 200, headers=session)
+        quote = child["quote"]
+        assert quote["selected_offer_id"] == offer_id
+        assert quote["input"]["operation"]["output"] == {"style": style}
+        selected = next(candidate for candidate in quote["candidates"] if candidate["offer_id"] == offer_id)
+        assert selected["applied_output"] == {"style": style, "format": "mp4"}
+
+    replay, _ = call(port, test, 200, method="POST", body=body, headers=headers)
+    assert replay["id"] == receipt["id"]
+    replayed_state, _ = wait_for_run(port, replay, session)
+    assert {step["node"]: step["request"] for step in replayed_state["steps"]} == children
+    assert call(supplier_port, "/counts", 200)[0]["fal"] == initial_fal + 3
+    call(port, policy_url, 200, method="PUT", headers=session, body={
+        "expected_revision": saved["revision"], "policy": prior["policy"],
+    })
+    print("PASS workflow style overrides survived both frame paths, inherited delivery format, and replayed the same receipts")
+
+
 def verify_escaped_inference(port, directory, shared, settings):
     def prompt_at_limit(prefix, limit, filename):
         value = prefix + "\x1f" * (limit - len(prefix))
@@ -288,8 +802,8 @@ def verify_escaped_inference(port, directory, shared, settings):
         **chat, "messages": [{"role": "user", "content": prompt + "x"}],
     }, headers={**shared, "Idempotency-Key": "chat-escaped-above-limit"})
 
-    # Still reject overlarge serialized bodies, even when the trailing bytes are JSON whitespace.
-    beyond_limit = json.dumps(chat).encode().ljust(48 * 1024 + 1)
+    # Authenticated compatibility requests allow a bounded media envelope of 1 MiB.
+    beyond_limit = json.dumps(chat).encode().ljust(1024 * 1024 + 1)
     call(port, "/v1/chat/completions", 413, method="POST", body=beyond_limit,
          headers={**shared, "Content-Type": "application/json"})
     print("PASS Chat Completions and Responses preserved the escaped input and rejected input and JSON overflow")
@@ -316,7 +830,124 @@ def verify_escaped_inference(port, directory, shared, settings):
     print("PASS the same large chat input and result were readable before and after archival")
 
 
-def verify(gateway, directory, settings, session, account, project):
+def verify_workflow_chat_assets(port, directory, session, account, project):
+    query = f"?account_id={account}"
+    project_path = f"/v1/projects/{project}"
+    endpoint = project_path + "/workflows"
+
+    def fixed(value):
+        return {"source": "fixed", "value": value}
+
+    def request(field):
+        return {"source": "request", "field": field}
+
+    def step(node):
+        return {"source": "step", "step": node}
+
+    tools, _ = call(port, project_path + "/workflow-tools" + query, 200, headers=session)
+    tool = next(binding for binding in tools if binding["name"] == "workflow-chat-audio")
+    graph = {
+        "schema": 1, "title": "Multimodal workflow fixture", "max_usd_nanos": 0,
+        "inputs": {field: {"kind": field, "title": field.title()} for field in ("audio", "document", "image")},
+        "outputs": {"text": "inspect", "audio": "normalize"},
+        "nodes": [
+            {"id": "render", "title": "Render reference video", "kind": "video", "model": "fixture_workflow_video",
+             "max_usd_nanos": 0, "settings": {
+                 "prompt": fixed("Render the workflow reference"), "aspect_ratio": fixed("16:9"),
+                 "duration_seconds": fixed(5), "resolution": fixed("720p"),
+             }},
+            {"id": "normalize", "title": "Set reference audio gain", "kind": "tool", "model": "audio.gain",
+             "max_usd_nanos": 0, "settings": {"audio": request("audio")},
+             "tool": {"binding_revision": tool["revision"], "revision": 1, "inputs": {"audio": "audio"},
+                      "output": "audio", "parameters": {"db": 0}}},
+            {"id": "inspect", "title": "Inspect references", "kind": "text", "model": "fixture_workflow_chat",
+             "max_usd_nanos": 0, "settings": {
+                 "prompt": fixed("Inspect the workflow media."), "max_output_tokens": fixed(128),
+                 "reference_image": request("image"), "reference_audio": step("normalize"),
+                 "reference_video": step("render"), "document": request("document"),
+             }},
+        ],
+    }
+    wrong = {**graph, "nodes": [*graph["nodes"][:-1], {**graph["nodes"][-1], "model": "openrouter_sample"}]}
+    unsuitable, _ = call(port, endpoint + query, 201, method="POST", headers=session, body=wrong)
+    rejected, _ = call(port, f"{endpoint}/{unsuitable['id']}/versions" + query, 400, method="POST",
+                       headers=session, body={"revision": unsuitable["revision"], "active_version": None})
+    assert "compatible" in rejected["error"]["message"] or "configured" in rejected["error"]["message"]
+    draft, _ = call(port, endpoint + query, 201, method="POST", headers=session, body=graph)
+    upload_path = project_path + f"/workflow-endpoints/{draft['id']}/uploads" + query
+    inputs = {}
+    for field, filename, mime in (
+        ("image", "fixture.png", "image/png"),
+        ("audio", "workflow-reference.wav", "audio/wav"),
+        ("document", "workflow.pdf", "application/pdf"),
+    ):
+        bytes = (directory / filename).read_bytes()
+        uploaded, _ = call(port, upload_path, 201, method="POST", body=bytes, headers={
+            **session, "Content-Type": mime, "X-TokenCraft-Content-Sha256": sha256(bytes).hexdigest(),
+        })
+        inputs[field] = {"upload_id": uploaded["upload_id"]}
+    path = f"{endpoint}/{draft['id']}/test-runs" + query
+    submission = {"revision": draft["revision"], "inputs": inputs}
+    headers = {**session, "Idempotency-Key": "workflow-chat-assets"}
+    receipt, _ = call(port, path, 202, method="POST", headers=headers, body=submission)
+    state, _ = wait_for_run(port, receipt, session)
+    assert state["outputs"]["text"] == {"type": "text", "text": "Inspected four workflow references."}
+    tool_audio, _ = call(port, state["outputs"]["audio"]["download_url"], 200, headers=session)
+    assert sha256(tool_audio).hexdigest() == (directory / "workflow-chat-audio.sha256").read_text()
+    children = {step["node"]: step["request"] for step in state["steps"]}
+    archived, _ = call(port, f"/v1/requests/{children['inspect']}/content{query}&project_id={project}",
+                       200, headers=session)
+    assert archived["input"]["messages"] == [{"role": "user", "content": "Inspect the workflow media."}]
+    assert archived["input"]["workflow_assets"] == [
+        {"kind": "reference_image", "source": {"type": "upload", **inputs["image"]}},
+        {"kind": "reference_audio", "source": {"type": "tool_output", "run_id": receipt["id"], "node": "normalize"}},
+        {"kind": "reference_video", "source": {"type": "artifact", "request_id": children["render"], "slot": 0}},
+        {"kind": "document", "source": {"type": "upload", **inputs["document"]}},
+    ]
+    replayed, _ = call(port, path, 200, method="POST", headers=headers, body=submission)
+    assert replayed["id"] == receipt["id"]
+    print("PASS workflow chat used private PDF/PNG uploads, a native video result, and a WAV tool result")
+
+
+def verify_compat_asset_reuse(port, directory, shared, video):
+    auth = {**shared, "X-TokenCraft-Client-Ref": "studio_a"}
+    sibling = {**shared, "X-TokenCraft-Client-Ref": "studio_b"}
+
+    def upload(filename, mime):
+        data = (directory / filename).read_bytes()
+        uploaded, _ = call(port, "/v1/assets", 201, method="POST", body=data, headers={
+            **auth, "Content-Type": mime, "X-TokenCraft-Content-Sha256": sha256(data).hexdigest(),
+        })
+        return {"type": "upload", "id": uploaded["id"]}
+
+    sources = {
+        "reference_image": upload("fixture.png", "image/png"),
+        "reference_audio": upload("fixture.wav", "audio/wav"),
+        "reference_video": {"type": "artifact", "request_id": video["id"], "slot": 0},
+        "document": upload("workflow.pdf", "application/pdf"),
+    }
+    parts = [{"type": "asset", "asset": {"kind": kind, "source": source}} for kind, source in sources.items()]
+    prompt = {"type": "text", "text": "Inspect the scoped compatibility media."}
+    model = {"model": "fixture_workflow_chat", "stream": True}
+    requests = [
+        ("/v1/responses", "compat-asset-responses", {**model, "input": [
+            {"role": "user", "content": [{**prompt, "type": "input_text"}, *parts]},
+        ]}, "response.completed"),
+        ("/v1/messages", "compat-asset-messages", {**model, "max_tokens": 128, "messages": [
+            {"role": "user", "content": [prompt, *parts]},
+        ]}, "message_stop"),
+    ]
+    for path, key, body, final_event in requests:
+        call(port, path, 404, method="POST", body=body, headers=sibling)
+        request, events = post_stream(port, auth, key, body, path)
+        assert events[-1]["type"] == final_event and "Synthetic chat result" in json.dumps(events)
+        assert post_stream(port, auth, key, body, path) == (request, events)
+        history, _ = call(port, f"/v1/requests/{request}/content", 200, headers=auth)
+        assert history["input"]["messages"] == [{"role": "user", "content": [prompt, *parts]}]
+    print("PASS Responses and Messages reused scoped uploads and a prior video slot with exact replay")
+
+
+def verify(gateway, directory, settings, session, account, project, *, asset_chain_sdk=None):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     plugin_env = {key: settings[key] for key in ("PATH", "LANG")}
     tokens = {name: token_hex(32) for name in (
@@ -324,8 +955,23 @@ def verify(gateway, directory, settings, session, account, project):
     )}
     make_media_fixtures(directory, plugin_env)
     video = (directory / "fixture.mp4").read_bytes()
+    (directory / "workflow.pdf").write_bytes(fixture_document())
     addresses = directory / "addresses.json"
     with ExitStack() as apps:
+        media_port, media_key = loopback_port(), token_hex(32)
+        apps.enter_context(service("workflow-chat-audio",
+            [sys.executable, "-B", MEDIA_TOOLS / "server.py", "--pack", "studio",
+             "--host", "127.0.0.1", "--port", str(media_port), "--state", directory / "workflow-chat-tools"],
+            directory, {**plugin_env, "TOKENCRAFT_MEDIA_SERVICE_TOKEN": media_key}, lambda: ready(media_port)))
+        tool_registry = directory / "workflow-chat-tools.json"
+        tool_registry.write_text(json.dumps({"version": 1, "bindings": [{
+            "name": "workflow-chat-audio", "revision": "v1", "origin": f"http://127.0.0.1:{media_port}/",
+            "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_WORKFLOW_CHAT", "manifest": str(MEDIA_TOOLS / "studio.manifest.json"),
+            "account": account, "projects": [project],
+        }]}))
+        settings = dict(settings, TOKENCRAFT_WORKFLOW_TOOL_BINDINGS=str(tool_registry),
+                        TOKENCRAFT_CONNECTOR_TOKEN_WORKFLOW_CHAT=media_key)
+
         apps.enter_context(service("plugins", ["node", ROOT / "scripts/inference_plugin_fixture.mjs"],
                                    directory, {**plugin_env, **tokens}, addresses.is_file))
         sites = json.loads(addresses.read_bytes())
@@ -353,6 +999,7 @@ def verify(gateway, directory, settings, session, account, project):
             return {"Authorization": "Bearer " + key["token"]}
 
         shared, client_b = create_key(), create_key("studio_b")
+        verify_operation_workloads(port, shared)
 
         def quote(client, providers=None):
             body = {"model": "fixture_video", "workload": WORKLOAD}
@@ -362,10 +1009,11 @@ def verify(gateway, directory, settings, session, account, project):
                         body=body, headers=shared)[0]
 
         def submit(quoted, client, key, *, prompt="Synthetic provider selection", expected=202):
+            pin = {"pinned_offer_id": quoted["pinned_offer_id"]} if "pinned_offer_id" in quoted else {}
             return call(port, "/v1/requests", expected, method="POST",
                         headers={**shared, **CALLER_CONTEXT, "Idempotency-Key": key},
                         body={"quote_id": quoted["id"], "input": quoted["input"],
-                              "client_ref": client, "video_prompt": prompt})[0]
+                              "client_ref": client, "video_prompt": prompt, **pin})[0]
 
         def read_routing(status_url):
             trace, _ = call(port, status_url + "/trace", 200, headers=shared)
@@ -433,6 +1081,58 @@ def verify(gateway, directory, settings, session, account, project):
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 1, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 0}
         print("PASS client-scoped usage, Kinovi credits, and validated OpenRouter provider lineage and chat usage")
 
+        alternatives = lowest["other_supported_offers"]
+        assert [(row["offer_id"], row["estimated_usd_nanos"]) for row in alternatives] == [
+            ("fal_pixverse_v6", 100_000_000),
+        ]
+        public_quote, _ = call(port, "/v1/catalog/quotes", 200, method="POST", body={
+            "model": "fixture_video", "workload": WORKLOAD,
+        })
+        assert len(public_quote["other_supported_offers"]) == 1
+        assert "offer_id" not in public_quote["other_supported_offers"][0]
+        assert "provider" not in public_quote["other_supported_offers"][0]
+        request_quote = "/v1/quotes/scoped?client_ref=studio_b&pinned_offer_id=kinovi_sample"
+        approvals = {"model": "fixture_video", "workload": WORKLOAD, "fallback_offer_ids": ["fal_pixverse_v6"]}
+        call(port, request_quote, 400, method="POST", headers=shared,
+             body={**approvals, "max_total_usd_nanos": 99_999_999})
+        approved, _ = call(port, request_quote, 200, method="POST", headers=shared, body=approvals)
+        assert approved["fallback_max_estimated_usd_nanos"] == 100_000_000
+        assert approved["selected_offer_id"] == approved["pinned_offer_id"] == "kinovi_sample"
+        assert approved["input"]["fallback_offer_ids"] == ["fal_pixverse_v6"]
+        rejected = submit(approved, "studio_b", "approved-fallback", prompt="Reject before acceptance")
+        settled = wait_for_status(port, rejected, shared, "succeeded", 15)
+        assert settled["provider"] == "fal" and settled["active_estimated_usd_nanos"] == 100_000_000
+        replay = submit(approved, "studio_b", "approved-fallback", prompt="Reject before acceptance", expected=200)
+        assert replay["id"] == rejected["id"]
+        routing = read_routing(rejected["status_url"])
+        assert routing["admitted_offer_id"] == "kinovi_sample"
+        assert [(row["offer_id"], row["state"]) for row in routing["attempts"]] == [
+            ("kinovi_sample", "failed"), ("fal_pixverse_v6", "succeeded"),
+        ]
+        fallback_events = json.loads(fixture_sql(directory, settings, """
+            SELECT json_agg(json_build_array(event_type, data->>'offer_id', data->>'provider',
+                                            data->>'estimated_usd_nanos', data->>'dispatch_evidence') ORDER BY sid)
+            FROM gateway_export_events
+            WHERE request_id = :'request' AND event_type IN (
+                'request.accepted', 'request.dispatched', 'request.requeued', 'request.succeeded'
+            )
+        """, request=rejected["id"]))
+        assert [event[0] for event in fallback_events] == [
+            "request.accepted", "request.dispatched", "request.requeued", "request.dispatched", "request.succeeded",
+        ]
+        assert {event[1] for event in fallback_events} == {"kinovi_sample"}
+        assert [event[2:] for event in fallback_events if event[0] == "request.dispatched"] == [
+            ["kinovi", "50000000", "submission_authorized"],
+            ["fal", "100000000", "submission_authorized"],
+        ]
+        uncertain = submit(approved, "studio_b", "uncertain-fallback", prompt="Uncertain acceptance")
+        wait_for_status(port, uncertain, shared, "awaiting_reconciliation", 15)
+        assert [(row["offer_id"], row["state"]) for row in read_routing(uncertain["status_url"])["attempts"]] == [
+            ("kinovi_sample", "outcome_unconfirmed"),
+        ]
+        assert call(supplier_port, "/counts", 200)[0]["fal"] == 2
+        print("PASS signed fallback preserved one receipt, exported each authorized attempt, and stopped on uncertain acceptance")
+
         throttled = submit(quote("studio_b"), "studio_b", "inference-throttle", prompt="Throttle fixture")
         failed = wait_for_status(port, throttled, shared, "failed", 15)
         assert failed["upstream"]["error_code"] == "provider_rate_limited"
@@ -448,24 +1148,69 @@ def verify(gateway, directory, settings, session, account, project):
             ("kinovi_sample", "rate_limited"), ("kinovi_sample", "failed"),
         ]
         check_video(submit(available, "studio_b", "inference-failover"), "fal", "fal_pixverse_v6")
-        assert call(supplier_port, "/counts", 200)[0] == {"fal": 2, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
-        print("PASS Kinovi waited for the submit hint, retried once, and a fresh quote used fal during the longer cooldown")
+        assert call(supplier_port, "/counts", 200)[0] == {"fal": 3, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
+        print("PASS Kinovi waited for the submit hint, retried once, and a fresh quote used fal during cooldown")
         verify_fal_media(port, directory, shared, client_b)
-        assert call(supplier_port, "/counts", 200)[0] == {"fal": 6, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
+        assert call(supplier_port, "/counts", 200)[0] == {"fal": 7, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
         workers.close()
         verify_image_edit(port, directory, shared, client_b, session, account, settings, start_worker)
-        assert call(supplier_port, "/counts", 200)[0] == {"fal": 7, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
+        assert call(supplier_port, "/counts", 200)[0] == {"fal": 8, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
+        primary_source = verify_asset_chain(port, directory, shared, client_b, session, account, settings)
+        assert call(supplier_port, "/counts", 200)[0] == {"fal": 10, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
+        if asset_chain_sdk is not None:
+            command(
+                asset_chain_sdk, cwd=directory,
+                env=dict(
+                    plugin_env,
+                    TOKENCRAFT_BASE_URL=f"http://127.0.0.1:{port}",
+                    TOKENCRAFT_API_KEY=shared["Authorization"].removeprefix("Bearer "),
+                    TOKENCRAFT_SOURCE_PNG=str(directory / "edit-source.png"),
+                    TOKENCRAFT_IMAGE_MODEL="flux_general_edit",
+                    TOKENCRAFT_VIDEO_MODEL="fixture_video",
+                    TOKENCRAFT_VIDEO_STYLE="anime",
+                    TOKENCRAFT_VERIFICATION_KEY="sdk-asset-chain",
+                    TOKENCRAFT_VERIFICATION_CLIENT_REF="studio_a",
+                ),
+            )
+            assert call(supplier_port, "/counts", 200)[0] == {
+                "fal": 12, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2,
+            }
+            print("PASS Rust SDK uploaded, quoted, replayed, and chained assets with two supplier submissions")
+        preceding_count = call(supplier_port, "/counts", 200)[0]["fal"]
+        alternate_source = verify_styled_fallback(port, directory, shared, settings, workers, start_worker)
+        verify_thresholded_fallback(port, directory, shared, settings, workers, start_worker,
+                                    primary_source, alternate_source)
+        assert call(supplier_port, "/counts", 200)[0]["fal"] == preceding_count + 1
+        before = call(supplier_port, "/counts", 200)[0]
+        verify_additional_media(port, directory, shared)
+        assert call(supplier_port, "/counts", 200)[0] == {**before, "fal": before["fal"] + 2}
+        verify_workflow_asset_chain(port, directory, session, account, project, supplier_port)
+        assert call(supplier_port, "/counts", 200)[0] == {**before, "fal": before["fal"] + 5}
+        before = call(supplier_port, "/counts", 200)[0]
         verify_escaped_inference(port, directory, shared, settings)
-        assert call(supplier_port, "/counts", 200)[0] == {"fal": 9, "kinovi": 1, "openrouter": 5, "kinovi_throttles": 2}
+        assert call(supplier_port, "/counts", 200)[0] == {**before, "fal": before["fal"] + 2,
+                                                          "openrouter": before["openrouter"] + 2}
+        before = call(supplier_port, "/counts", 200)[0]
+        verify_workflow_chat_assets(port, directory, session, account, project)
+        assert call(supplier_port, "/counts", 200)[0] == {**before, "fal": before["fal"] + 1,
+                                                          "openrouter": before["openrouter"] + 1}
+        before = call(supplier_port, "/counts", 200)[0]
+        verify_compat_asset_reuse(port, directory, shared, primary_source)
+        assert call(supplier_port, "/counts", 200)[0] == {**before, "openrouter": before["openrouter"] + 2}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
     parser.add_argument("admin", type=Path)
+    parser.add_argument("--asset-chain-sdk", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-inference-plugins-") as directory:
-        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory), verification=verify)
+        sdk = args.asset_chain_sdk.resolve(strict=True) if args.asset_chain_sdk else None
+        def verify_with_sdk(gateway, working, settings, session, account, project):
+            verify(gateway, working, settings, session, account, project, asset_chain_sdk=sdk)
+        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
+                 verification=verify_with_sdk)
 
 
 if __name__ == "__main__":

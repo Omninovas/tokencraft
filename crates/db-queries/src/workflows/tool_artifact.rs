@@ -28,3 +28,15 @@ pub async fn insert_tool_artifact<'e, E: sqlx::PgExecutor<'e>>(
         run.as_str(), node, artifact.content_type, artifact.sha256, artifact.ciphertext
     ).execute(exec).await.map(|_| ())
 }
+
+pub async fn tool_artifact_type<'e>(
+    exec: impl sqlx::PgExecutor<'e>, run: &WorkflowRunId, node: &str,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar!(
+        "SELECT artifact.content_type
+         FROM workflow_tool_artifacts artifact JOIN workflow_runs run ON run.id = artifact.run_id
+         WHERE artifact.run_id = $1 AND artifact.node = $2 AND run.status = 'succeeded'
+           AND run.content IS NOT NULL AND run.updated_at >= statement_timestamp() - interval '7 days'",
+        run.as_str(), node,
+    ).fetch_optional(exec).await
+}

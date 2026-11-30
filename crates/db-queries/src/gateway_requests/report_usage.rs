@@ -10,12 +10,15 @@ pub struct UsageFilter<'a> {
     pub model: Option<&'a str>,
     pub alternate_model: Option<&'a str>,
     pub app_ref: Option<&'a str>,
+    pub api_key_ref: Option<&'a str>,
+    pub credential_id: Option<&'a str>,
     pub group_by: &'a str,
     pub after: Option<&'a str>,
 }
 
 pub struct UsageRow {
     pub group_key: Option<String>,
+    pub key_label: Option<String>,
     pub is_total: bool,
     pub requests: i64,
     pub succeeded: i64,
@@ -63,6 +66,7 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
                    WHEN 'model' THEN r.model
                    WHEN 'client' THEN r.client_ref
                    WHEN 'app' THEN r.app_ref
+                   WHEN 'api_key' THEN CASE WHEN left(r.actor_id, 4) IN ('svc_', 'key_') THEN r.actor_id END
                    WHEN 'day' THEN to_char(r.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')
                  END AS group_key,
                  r.estimated_usd_nanos, r.succeeded_at, r.canceled_at, r.created_at, r.failed_at, r.uncertain_at,
@@ -96,6 +100,9 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
               AND ($6::text IS NULL OR r.provider = $6)
               AND ($7::text IS NULL OR r.model IN ($7, $12::text))
               AND ($11::text IS NULL OR r.app_ref = $11)
+              AND ($13::text IS NULL OR r.actor_id = $13)
+              AND ($14::text IS NULL OR CASE WHEN left($14, 4) = 'key_'
+                   THEN r.actor_id = $14 ELSE r.admitting_key_id = $14 END)
           ), totals AS (
             SELECT group_key, GROUPING(group_key) = 1 AS is_total,
               count(*) AS requests,
@@ -130,6 +137,10 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
             FROM charges_by_unit GROUP BY group_key, is_total
           )
           SELECT totals.group_key AS "group_key?", totals.is_total AS "is_total!", requests AS "requests!",
+            CASE WHEN $8 = 'api_key' THEN coalesce(
+              (SELECT name FROM gateway_service_principals WHERE account_id = $1 AND project_id = $2 AND id = totals.group_key),
+              (SELECT title FROM api_keys WHERE account_id = $1 AND id = totals.group_key)
+            ) END AS key_label,
             succeeded AS "succeeded!", canceled AS "canceled!", failed AS "failed!",
             awaiting_reconciliation AS "awaiting_reconciliation!", in_progress AS "in_progress!",
             provider_requests AS "provider_requests!",
@@ -157,6 +168,8 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
                 limit,
                 filter.app_ref,
                 filter.alternate_model,
+                filter.api_key_ref,
+                filter.credential_id,
             )
             .fetch_all(exec)
             .await

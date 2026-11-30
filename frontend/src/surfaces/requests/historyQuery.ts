@@ -1,8 +1,8 @@
 import type { HistoryFilters } from "@/surfaces/comparison/api";
 
 const historyKeys = [
-  "trace_id", "client_ref", "app_ref", "model", "provider", "status", "cost_state", "from", "to",
-  "client_unattributed", "app_unattributed", "exact_model",
+  "trace_id", "client_ref", "app_ref", "api_key_ref", "credential_id", "model", "provider", "status", "cost_state", "from", "to",
+  "client_unattributed", "app_unattributed", "api_key_unattributed", "exact_model",
 ] as const satisfies readonly (keyof HistoryFilters)[];
 
 export function historySearch(params: URLSearchParams) {

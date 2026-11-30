@@ -10,7 +10,7 @@ use db_queries::{
     gateway_requests::RequestScope,
 };
 use enums::MemberRole;
-use ids::{AccountId, GatewayProjectId, UserId};
+use ids::{AccountId, ApiKeyId, GatewayPrincipalId, GatewayProjectId, GatewayProjectKeyId, UserId};
 use serde::{Deserialize, Serialize};
 
 use super::requests::validate_client_ref;
@@ -89,6 +89,7 @@ pub struct Access {
     account: AccountId,
     project: GatewayProjectId,
     pub actor_id: String,
+    pub(super) admitting_key_id: Option<String>,
     client_ref: Option<String>,
     pub(super) can_read_requests: bool,
     pub(super) can_restore_content: bool,
@@ -100,6 +101,7 @@ impl Access {
             account: scope.account.clone(),
             project: scope.project.clone(),
             actor_id,
+            admitting_key_id: None,
             client_ref: scope.client_ref.map(str::to_owned),
             can_read_requests: true,
             can_restore_content: false,
@@ -125,6 +127,16 @@ impl Access {
         scope.client_ref = scope.client_ref.or(client_ref);
         Ok(scope)
     }
+}
+
+pub(super) fn validate_key_filters(api_key_ref: Option<&str>, credential_id: Option<&str>) -> ApiResult<()> {
+    if api_key_ref.is_some_and(|id| id.parse::<GatewayPrincipalId>().is_err() && id.parse::<ApiKeyId>().is_err()) {
+        return Err(ApiError::BadRequest("invalid api_key_ref".into()));
+    }
+    if credential_id.is_some_and(|id| id.parse::<GatewayProjectKeyId>().is_err() && id.parse::<ApiKeyId>().is_err()) {
+        return Err(ApiError::BadRequest("invalid credential_id".into()));
+    }
+    Ok(())
 }
 
 pub(super) struct ReadRecheck<'a> {
@@ -180,6 +192,7 @@ pub async fn resolve(
                 account: key.account_id,
                 project: key.project_id,
                 actor_id: key.principal_id.as_str().to_owned(),
+                admitting_key_id: Some(key.key_id.as_str().to_owned()),
                 client_ref: key.client_ref,
             })
         }
@@ -202,6 +215,7 @@ pub async fn resolve(
                 account,
                 project: entry.id,
                 actor_id: auth.user.id.as_str().to_owned(),
+                admitting_key_id: None,
                 client_ref: entry.client_ref,
                 can_read_requests: role_allows(&entry.role, Permission::ReadRequests),
                 can_restore_content: entry.role == "admin",
@@ -222,6 +236,7 @@ pub async fn resolve(
                 account: key.account_id,
                 project: entry.id,
                 actor_id: key.id.as_str().to_owned(),
+                admitting_key_id: Some(key.id.as_str().to_owned()),
                 client_ref: None,
                 can_read_requests: true,
                 can_restore_content: false,
@@ -284,6 +299,7 @@ pub(super) async fn delegated(
         account: grant.account_id.clone(),
         project: grant.project_id.clone(),
         actor_id: format!("mcp:{}:{}", grant.oauth_client_id, grant.user_id),
+        admitting_key_id: None,
         client_ref: grant.client_ref.clone().or(entry.client_ref),
         can_restore_content: false,
         can_read_requests: role_allows(&entry.role, Permission::ReadRequests)

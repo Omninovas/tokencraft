@@ -13,11 +13,12 @@ use super::artifacts::MediaResult;
 use super::availability::{AvailabilityInput, RouteAvailability};
 use super::catalog::{digest, valid_identifier, Adapter, Catalog};
 use super::catalog_refresh::CatalogStore;
-use super::chat_input::{validate_messages, ChatInput, ChatOptions, ChatResult, Message};
+use super::chat_input::{self, validate_messages, ChatInput, ChatOptions, ChatParameters, ChatResult, Message};
+use super::plugin_inference::{AdmissionInference, PluginInput};
 use super::providers::{
     connector::{MediaInput as ConnectorInput, StoredInput, WorkflowFrame},
     video,
-    ProviderRuntime,
+    DispatchInputKind, ProviderRuntime,
 };
 use super::quote::{Quote, QuoteInput, QuoteProfile, QuoteTarget, Reason, Workload};
 use super::routing_policy::Policies;
@@ -72,6 +73,9 @@ pub struct Submission {
     pub mesh_prompt: Option<String>,
     #[serde(default)]
     pub chat_options: ChatOptions,
+    #[serde(default)]
+    pub chat_parameters: ChatParameters,
+    pub inference: Option<PluginInput>,
 }
 
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -82,6 +86,7 @@ pub struct DeliveryInput {
 
 pub(super) enum QuoteSelection {
     Declared(String),
+    Consumer { quote_id: String, funding: super::consumer_funding::Selection },
     DeclaredMedia(String),
     ImageEdit { quote_id: Option<String>, source: super::image_edits::Source },
     Automatic,
@@ -94,7 +99,7 @@ pub(super) enum QuoteSelection {
 impl QuoteSelection {
     fn declared_quote(&self) -> Option<&String> {
         match self {
-            Self::Declared(id) | Self::DeclaredMedia(id) => Some(id),
+            Self::Declared(id) | Self::DeclaredMedia(id) | Self::Consumer { quote_id: id, .. } => Some(id),
             Self::ImageEdit { quote_id, .. } => quote_id.as_ref(),
             _ => None,
         }
@@ -114,6 +119,8 @@ pub(super) struct AdmissionInput {
     pub audio_prompt: Option<String>,
     pub mesh_prompt: Option<String>,
     pub chat_options: ChatOptions,
+    pub chat_parameters: ChatParameters,
+    pub inference: Option<AdmissionInference>,
     pub stream: bool,
 }
 
@@ -124,6 +131,26 @@ impl AdmissionInput {
         }
         if !self.chat_options.is_empty() && self.messages.is_none() {
             return Err(ApiError::BadRequest("chat options require messages".into()));
+        }
+        if !self.chat_parameters.is_empty() && self.messages.is_none() {
+            return Err(ApiError::BadRequest("chat parameters require messages".into()));
+        }
+        if let Some(parameter) = self.chat_parameters.invalid_parameter() {
+            return Err(ApiError::BadRequest(format!("invalid {parameter}")));
+        }
+        if let Some(inference) = &self.inference {
+            let terms = inference.terms()?;
+            if self.input.workload != terms.workload
+                || self.input.operation.as_ref().is_none_or(|operation| {
+                    operation.kind != terms.operation.kind || operation.assets != terms.operation.assets
+                })
+                || self.messages.is_some() || self.image_prompt.is_some() || self.video_prompt.is_some()
+                || self.audio_prompt.is_some() || self.mesh_prompt.is_some()
+            {
+                return Err(ApiError::BadRequest("inference input does not match the quoted operation".into()));
+            }
+        } else if matches!(self.input.workload, Workload::Inference { .. }) {
+            return Err(ApiError::BadRequest("inference workload requires operation input".into()));
         }
         if self.image_prompt.as_ref().is_some_and(|prompt| {
             self.messages.is_some() || prompt.trim().is_empty() || prompt.len() > 4000
@@ -194,6 +221,8 @@ impl From<Submission> for AdmissionInput {
             audio_prompt: value.audio_prompt,
             mesh_prompt: value.mesh_prompt,
             chat_options: value.chat_options,
+            chat_parameters: value.chat_parameters,
+            inference: value.inference.map(Into::into),
             stream: false,
         }
     }
@@ -227,12 +256,19 @@ pub(super) fn media_quote(
     availability: &RouteAvailability,
     editing: bool,
 ) -> ApiResult<Quote> {
+    let needs_frame = input.operation.as_ref().is_some_and(|operation| {
+        operation.kind == super::capabilities::OperationKind::ImageToVideo
+    });
+    let editing = editing || input.operation.as_ref().is_some_and(|operation| {
+        operation.kind == super::capabilities::OperationKind::ImageEdit
+    });
     catalog.scoped_media_quote(input, scope, policies, availability, |offer| {
         providers.is_some_and(|runtime| {
             if editing {
                 runtime.accepts_image_edit(offer)
             } else {
                 !offer.image_edit && runtime.queue_offer_binding(offer).is_some()
+                    && (!needs_frame || runtime.accepts_workflow_frame(offer))
             }
         })
     })
@@ -248,7 +284,7 @@ pub(super) async fn submit(
     idempotency_key: &str,
     request: AdmissionInput,
 ) -> ApiResult<(AcceptedRequest, bool)> {
-    submit_inner(pool, catalog, webhooks, providers, seals, access, idempotency_key, request, None).await
+    submit_inner(pool, catalog, webhooks, providers, seals, access, idempotency_key, request, None, Vec::new()).await
 }
 
 pub(super) struct WorkflowAdmission<'a> {
@@ -260,15 +296,16 @@ pub(super) struct WorkflowAdmission<'a> {
     pub run: &'a ids::WorkflowRunId,
     pub lease: i64,
     pub first_frame: Option<Vec<u8>>,
+    pub assets: Vec<super::operation_assets::WorkflowAsset>,
 }
 
 pub(super) async fn submit_workflow(
     context: WorkflowAdmission<'_>,
     request: AdmissionInput,
 ) -> ApiResult<(AcceptedRequest, bool)> {
-    let WorkflowAdmission { pool, catalog, providers, access, idempotency_key, run, lease, first_frame } = context;
+    let WorkflowAdmission { pool, catalog, providers, access, idempotency_key, run, lease, first_frame, assets } = context;
     submit_inner(pool, catalog, None, providers, None, access, idempotency_key, request,
-        Some((run, lease, first_frame))).await
+        Some((run, lease, first_frame)), assets).await
 }
 
 async fn submit_inner(
@@ -281,6 +318,7 @@ async fn submit_inner(
     idempotency_key: &str,
     mut request: AdmissionInput,
     workflow: Option<(&ids::WorkflowRunId, i64, Option<Vec<u8>>)>,
+    workflow_assets: Vec<super::operation_assets::WorkflowAsset>,
 ) -> ApiResult<(AcceptedRequest, bool)> {
     if !valid_idempotency_key(idempotency_key) {
         return Err(ApiError::BadRequest(
@@ -296,8 +334,22 @@ async fn submit_inner(
         }
     }
     let pinned_offer = request.pinned_offer_id.as_deref();
+    if !request.input.fallback_offer_ids.is_empty()
+        && !matches!(&request.selection, QuoteSelection::Declared(id) if super::quote_seals::is_sealed(id))
+    {
+        return Err(ApiError::BadRequest("fallback offers require a signed native quote".into()));
+    }
+    if request.input.offer_thresholds.is_some() {
+        super::route_performance::require_evidence_access(access.can_read_requests)?;
+        if !matches!(&request.selection, QuoteSelection::Declared(id) if super::quote_seals::is_sealed(id)) {
+            return Err(ApiError::BadRequest("offer thresholds require a signed native quote".into()));
+        }
+    }
     let workflow_pinned = matches!(request.selection, QuoteSelection::WorkflowPinned);
-    let editing = matches!(request.selection, QuoteSelection::ImageEdit { .. });
+    let editing = matches!(request.selection, QuoteSelection::ImageEdit { .. })
+        || request.input.operation.as_ref().is_some_and(|operation| {
+            operation.kind == super::capabilities::OperationKind::ImageEdit
+        });
     let first_frame = workflow.as_ref().and_then(|(_, _, frame)| frame.as_ref());
     if workflow_pinned && (workflow.is_none() || pinned_offer.is_none()) {
         return Err(ApiError::BadRequest("workflow execution requires a selected offer".into()));
@@ -311,6 +363,9 @@ async fn submit_inner(
         return Err(ApiError::BadRequest("supply a valid pinned_offer_id with a native quote".into()));
     }
     request.validate_prompts()?;
+    if let Some(messages) = &request.messages {
+        chat_input::bind_operation(&mut request.input.operation, messages, &request.chat_parameters)?;
+    }
     request.input.normalize()?;
     let subscription: Option<GatewayWebhookSubscriptionId> = request
         .webhook_subscription_id
@@ -323,7 +378,15 @@ async fn submit_inner(
         .map(|messages| {
             let runtime = providers
                 .ok_or_else(|| ApiError::BadRequest("chat execution is not enabled".into()))?;
-            let bytes = if request.stream {
+            let bytes = if !request.chat_parameters.is_empty() {
+                serde_json::to_vec(&(
+                    "chat_parameters_v1",
+                    request.stream,
+                    messages,
+                    request.chat_options,
+                    &request.chat_parameters,
+                ))
+            } else if request.stream {
                 serde_json::to_vec(&("openrouter_stream_v1", messages, request.chat_options))
             } else if request.chat_options.is_empty() {
                 serde_json::to_vec(messages)
@@ -348,11 +411,25 @@ async fn submit_inner(
             fingerprint = Some(runtime.payloads.fingerprint(&encoded));
         }
     }
+    if let Some(inference) = &request.inference {
+        let runtime = providers
+            .ok_or_else(|| ApiError::BadRequest("connector inference is not enabled".into()))?;
+        let bytes = inference.intent()
+            .map_err(|_| ApiError::Internal("could not encode inference intent".into()))?;
+        fingerprint = Some(runtime.payloads.fingerprint(&bytes));
+    }
     if let Some(frame) = first_frame {
         let runtime = providers.ok_or_else(|| ApiError::BadRequest("workflow frames require a connector".into()))?;
         let identity = serde_json::to_vec(&(fingerprint.as_deref(), WorkflowFrame::png(frame)))
             .map_err(|_| ApiError::Internal("could not encode workflow frame intent".into()))?;
         fingerprint = Some(runtime.payloads.fingerprint(&identity));
+    }
+    if !workflow_assets.is_empty() {
+        let runtime = providers.ok_or_else(|| ApiError::BadRequest("workflow inputs require a connector".into()))?;
+        let asset_identities: Vec<_> = workflow_assets.iter().map(|asset| (asset.role, &asset.sha256)).collect();
+        let encoded = serde_json::to_vec(&("workflow-media-v1", &fingerprint, asset_identities))
+            .map_err(|_| ApiError::Internal("could not encode workflow media intent".into()))?;
+        fingerprint = Some(runtime.payloads.fingerprint(&encoded));
     }
     if let QuoteSelection::ImageEdit { source, .. } = &request.selection {
         if source.png.is_none() || request.image_prompt.is_none() {
@@ -382,6 +459,9 @@ async fn submit_inner(
                     (None, None) => serde_json::to_vec(&(quote_id, &request.input, &client)),
                 }
             }
+            QuoteSelection::Consumer { quote_id, funding } => serde_json::to_vec(&(
+                "consumer_funding_v1", quote_id, funding, &request.input, &client, &fingerprint,
+            )),
             QuoteSelection::ImageEdit { quote_id: None, .. } => {
                 return Err(ApiError::BadRequest("image edit admission requires a quote".into()));
             }
@@ -433,6 +513,115 @@ async fn submit_inner(
         }
         source.validate_png().await?;
     }
+    let mut attachments = Ok(super::operation_assets::Attachments::default());
+    let mut chat_asset_archive = Ok(None);
+    let mut inferred_payload = Ok(None);
+    if !workflow_assets.is_empty() && request.messages.is_some() {
+        if let Some(accepted) = replay(pool, key, &intent).await? {
+            return Ok((accepted, true));
+        }
+        chat_asset_archive = async {
+            let (Some(messages), Workload::Text { max_input_tokens, max_output_tokens }) =
+                (&mut request.messages, &mut request.input.workload)
+            else {
+                return Err(ApiError::Internal("workflow chat requires a text workload".into()));
+            };
+            let archived = if providers.is_some_and(|runtime| runtime.content_archive.is_some()) {
+                let references: Vec<_> = workflow_assets.iter().map(|asset| {
+                    serde_json::json!({ "kind": asset.role, "source": asset.origin })
+                }).collect();
+                Some(serde_json::to_vec(&serde_json::json!({
+                    "messages": &messages,
+                    "max_tokens": max_output_tokens,
+                    "options": request.chat_options,
+                    "parameters": &request.chat_parameters,
+                    "stream": request.stream,
+                    "workflow_assets": references,
+                })).map_err(|_| ApiError::Internal("could not record workflow chat references".into()))?)
+            } else {
+                None
+            };
+            let operation = chat_input::attach_workflow_assets(messages, workflow_assets).await?;
+            *max_input_tokens = chat_input::message_input_bound(messages)
+                .ok_or_else(|| ApiError::BadRequest("workflow chat assets exceed the input limit".into()))?;
+            request.input.operation = Some(operation);
+            Ok(archived)
+        }.await;
+    } else if !matches!(request.selection, QuoteSelection::WorkflowFrame)
+        && request.input.operation.as_ref().is_some_and(|operation| {
+            matches!(operation.kind, super::capabilities::OperationKind::ImageToVideo | super::capabilities::OperationKind::ImageEdit)
+                || !operation.assets.is_empty()
+        })
+    {
+        // An accepted replay does not depend on an input that may now be expired.
+        if let Some(accepted) = replay(pool, key, &intent).await? {
+            return Ok((accepted, true));
+        }
+        let scope = RequestScope { client_ref: client, ..key.scope };
+        if !workflow_assets.is_empty() {
+            attachments = async {
+                let operation = request.input.operation.as_mut().ok_or_else(|| {
+                    ApiError::Internal("missing workflow operation".into())
+                })?;
+                super::operation_assets::workflow_attachments(operation, workflow_assets).await
+            }.await;
+        } else if let Some(messages) = &mut request.messages {
+            chat_asset_archive = async {
+                super::operation_assets::verify(pool, scope, access, request.input.operation.as_mut()).await?;
+                let Workload::Text { max_input_tokens, max_output_tokens } = &mut request.input.workload else {
+                    return Err(ApiError::BadRequest("chat assets require a chat workload".into()));
+                };
+                let archived = if providers.is_some_and(|runtime| runtime.content_archive.is_some()) {
+                    // Preserve scoped references in content history rather than extending asset retention.
+                    Some(serde_json::to_vec(&serde_json::json!({
+                        "messages": &messages,
+                        "max_tokens": max_output_tokens,
+                        "options": request.chat_options,
+                        "parameters": &request.chat_parameters,
+                        "stream": request.stream,
+                    })).map_err(|_| ApiError::Internal("could not record chat asset references".into()))?)
+                } else {
+                    None
+                };
+                chat_input::materialize_assets(
+                    pool, scope, access, providers, request.input.operation.as_ref(), messages,
+                ).await?;
+                if matches!(request.selection, QuoteSelection::Chat) {
+                    let bound = chat_input::message_input_bound(messages)
+                        .ok_or_else(|| ApiError::BadRequest("chat assets exceed the input limit".into()))?;
+                    *max_input_tokens = bound + request.chat_parameters.input_bound().unwrap_or(0);
+                }
+                Ok(archived)
+            }.await;
+        } else if let Some(inference) = &request.inference {
+            inferred_payload = async {
+                super::operation_assets::verify(pool, scope, access, request.input.operation.as_mut()).await?;
+                inference.materialize(pool, scope, access, providers).await.map(Some)
+            }.await;
+        } else {
+            attachments = async {
+                super::operation_assets::verify(pool, scope, access, request.input.operation.as_mut()).await?;
+                super::operation_assets::load_attachments(pool, scope, access, providers, request.input.operation.as_ref()).await
+            }.await;
+        }
+    }
+    if inferred_payload.as_ref().is_ok_and(Option::is_none) {
+        if let Some(inference) = &request.inference {
+            let scope = RequestScope { client_ref: client, ..key.scope };
+            inferred_payload = inference.materialize(pool, scope, access, providers).await.map(Some);
+        }
+    }
+    // Explicit workflow overrides need the same verified geometry as other typed frame inputs.
+    let frame_dimensions = match first_frame.filter(|_| {
+        matches!(request.selection, QuoteSelection::WorkflowFrame) && request.input.operation.is_some()
+    }) {
+        Some(frame) => crate::image_input::process(
+            axum::body::Bytes::copy_from_slice(frame),
+            Some(super::artifacts::PNG.into()),
+            |_, image| Ok(super::capabilities::Dimensions { width: image.width(), height: image.height() }),
+        ).await.map(Some),
+        None => Ok(None),
+    };
     // Admission limits use fresh reads after acquiring their locks.
     let mut tx = pool
         .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
@@ -460,6 +649,10 @@ async fn submit_inner(
     if let Some(accepted) = replay(&mut *tx, key, &intent).await? {
         return Ok((accepted, true));
     }
+    let attachments = attachments?;
+    let frame_dimensions = frame_dimensions?;
+    let chat_asset_archive = chat_asset_archive?;
+    let infer_with_scope = inferred_payload?;
     if workflow.is_none() && db::admission_control::lock_and_read_pause(&mut tx).await? {
         // The pause can wait behind an earlier admission of this same intent.
         return replay(&mut *tx, key, &intent).await?
@@ -477,14 +670,32 @@ async fn submit_inner(
         QuoteSelection::Chat => QuoteProfile::Chat,
         QuoteSelection::Automatic | QuoteSelection::DeclaredMedia(_) | QuoteSelection::Advised(_)
         | QuoteSelection::ImageEdit { .. } => QuoteProfile::QueueMedia,
-        QuoteSelection::Declared(_) | QuoteSelection::WorkflowPinned | QuoteSelection::WorkflowFrame => QuoteProfile::Native,
+        QuoteSelection::Declared(_) | QuoteSelection::Consumer { .. }
+        | QuoteSelection::WorkflowPinned | QuoteSelection::WorkflowFrame => QuoteProfile::Native,
     };
     let chat = profile == QuoteProfile::Chat;
+    let evidence_scope = RequestScope { client_ref: client, ..key.scope };
     let availability = RouteAvailability::load(&mut *tx, AvailabilityInput {
-        scope: key.scope, catalog, providers, quote: &request.input, policies: &policies,
+        scope: evidence_scope, catalog, providers, quote: &request.input, policies: &policies,
     }).await?;
-    let quote = if matches!(request.selection, QuoteSelection::WorkflowFrame) {
-        catalog.scoped_media_quote(request.input, key.scope, &policies, &availability, |offer| {
+    let quote = if let QuoteSelection::Consumer { funding, .. } = &request.selection {
+        super::consumer_funding::quote(
+            &mut tx, catalog, providers, access, evidence_scope, &policies, &availability, request.input, funding,
+        ).await?
+    } else if matches!(request.selection, QuoteSelection::WorkflowFrame) {
+        let mut input = request.input;
+        let mut operation = super::capabilities::OperationInput::new(super::capabilities::OperationKind::ImageToVideo);
+        if let Some(requested) = input.operation.take() {
+            operation.output = requested.output;
+        }
+        operation.verified_inputs.push(super::capabilities::InputMetadata {
+            kind: super::capabilities::InputKind::FirstFrame, media_type: super::artifacts::PNG.to_owned(),
+            dimensions: frame_dimensions,
+            byte_length: first_frame.and_then(|frame| u32::try_from(frame.len()).ok())
+                .ok_or_else(|| ApiError::BadRequest("invalid workflow frame length".into()))?,
+        });
+        input.operation = Some(operation);
+        catalog.scoped_workflow_frame_quote(input, evidence_scope, &policies, &availability, |offer| {
             !offer.image_edit && providers.is_some_and(|runtime| runtime.accepts_workflow_frame(offer))
         })?
     } else if profile == QuoteProfile::QueueMedia {
@@ -494,6 +705,7 @@ async fn submit_inner(
             Workload::Audio { .. } => request.audio_prompt.is_some(),
             Workload::Mesh { .. } => request.mesh_prompt.is_some(),
             Workload::Text { .. } => false,
+            Workload::Inference { .. } => request.inference.is_some(),
         };
         if !has_prompt {
             return Err(ApiError::BadRequest(
@@ -509,7 +721,6 @@ async fn submit_inner(
         };
         catalog.scoped_quote(request.input, key.scope, &policies, &availability, target)?
     };
-    let evidence_scope = RequestScope { client_ref: client, ..key.scope };
     let ranked =
         super::route_performance::rank(&mut *tx, evidence_scope, catalog, providers, quote).await?;
     let mut quote = match &request.selection {
@@ -541,6 +752,7 @@ async fn submit_inner(
     }
     quote.chat_options = request.chat_options;
     quote.profile = Some(profile);
+    quote.fallback_max_estimated_usd_nanos = quote.fallback_reservation();
     if quote.input.provider.as_ref().is_some_and(|provider| !policies.allows_provider(provider)) {
         return Err(ApiError::Forbidden("the requested provider is blocked by routing policy".into()));
     }
@@ -565,6 +777,9 @@ async fn submit_inner(
             )) {
                 return ApiError::BadRequest("no eligible model meets the community thresholds".into());
             }
+            if quote.input.offer_thresholds.is_some() {
+                return ApiError::BadRequest("no eligible route meets the requested offer thresholds".into());
+            }
             if quote.candidates.iter().any(|candidate| matches!(
                 candidate.reason, Reason::ProviderRegionUnmet | Reason::ProviderRetentionUnmet
             )) {
@@ -584,6 +799,7 @@ async fn submit_inner(
     let estimate = selected
         .estimated_usd_nanos
         .ok_or_else(|| ApiError::Internal("selected offer is missing a price".into()))?;
+    let reservation = quote.fallback_reservation().unwrap_or(estimate);
     let offer = catalog
         .offers
         .iter()
@@ -600,17 +816,37 @@ async fn submit_inner(
         .into_iter()
         .chain(selected.rate_evidence.as_ref().map(|rate| rate.valid_until))
         .min();
-    if first_frame.is_some() && !providers.is_some_and(|runtime| runtime.accepts_workflow_frame(offer)) {
+    if (first_frame.is_some() || attachments.primary.as_ref().is_some_and(|(purpose, _)| *purpose == "workflow-frame"))
+        && !providers.is_some_and(|runtime| runtime.accepts_workflow_frame(offer))
+    {
         return Err(ApiError::Conflict("the selected connector cannot use a workflow frame".into()));
     }
     let attachment = match &mut request.selection {
         QuoteSelection::ImageEdit { source, .. } => source.png.take().map(|png| ("source-image", png.into())),
-        _ => workflow.and_then(|(_, _, frame)| frame).map(|png| ("workflow-frame", png)),
+        _ => attachments.primary.or_else(|| workflow.and_then(|(_, _, frame)| frame).map(|png| ("workflow-frame", png))),
     };
-    let staged_image = attachment.map(|(purpose, png)| {
-        providers.and_then(|runtime| runtime.payloads.seal(id.as_str(), purpose, png))
-            .ok_or_else(|| ApiError::Internal("could not seal the request image".into()))
+    let has_additional = !attachments.additional.is_empty();
+    let staged_attachment = if has_additional {
+        use super::providers::connector::{StagedAttachments, STAGED_ATTACHMENTS_FIELD};
+        let encoded = serde_json::to_vec(&StagedAttachments {
+            primary: attachment.as_ref().map(|(_, png)| WorkflowFrame::png(png)),
+            additional: attachments.additional,
+        }).map_err(|_| ApiError::Internal("could not encode the operation assets".into()))?;
+        Some((STAGED_ATTACHMENTS_FIELD, encoded))
+    } else {
+        attachment
+    };
+    let mut staged_assets = staged_attachment.map(|(purpose, bytes)| {
+        providers.and_then(|runtime| runtime.payloads.seal(id.as_str(), purpose, bytes))
+            .ok_or_else(|| ApiError::Internal("could not seal the request assets".into()))
     }).transpose()?;
+    let verified_for_fallback = || {
+        if quote.input.fallback_offer_ids.is_empty() {
+            Vec::new()
+        } else {
+            quote.input.operation.as_ref().map(|operation| operation.verified_inputs.clone()).unwrap_or_default()
+        }
+    };
     let mut archived_input = None;
     let provider_payload = match offer.adapter {
         Adapter::Mock
@@ -618,7 +854,8 @@ async fn submit_inner(
                 && request.image_prompt.is_none()
                 && request.video_prompt.is_none()
                 && request.audio_prompt.is_none()
-                && request.mesh_prompt.is_none() =>
+                && request.mesh_prompt.is_none()
+                && request.inference.is_none() =>
         {
             None
         }
@@ -645,24 +882,32 @@ async fn submit_inner(
                     "chat offer has an incompatible workload".into(),
                 ));
             };
-            if !validate_messages(&messages, max_input_tokens) {
-                return Err(ApiError::BadRequest("supply up to 16 non-empty text messages including a user role, within the quoted input limit".into()));
+            let remaining_input_budget = max_input_tokens.saturating_sub(
+                request.chat_parameters.input_bound().expect("validated chat parameters"),
+            );
+            if !validate_messages(&messages, remaining_input_budget) {
+                return Err(ApiError::BadRequest("supply valid messages within the quoted input limit".into()));
             }
             let body = serde_json::to_vec(&ChatInput {
                 messages,
                 max_tokens: max_output_tokens,
                 options: request.chat_options,
+                parameters: request.chat_parameters,
                 stream: request.stream,
             })
             .map_err(|_| ApiError::Internal("could not encode provider payload".into()))?;
-            let encrypted = runtime
-                .payloads
-                .seal(id.as_str(), "input", body)
-                .ok_or_else(|| ApiError::Internal("could not seal provider payload".into()))?;
+            let dispatch = runtime.payloads.seal_dispatch(
+                id.as_str(), DispatchInputKind::Chat, body, verified_for_fallback(),
+            )?;
+            staged_assets = dispatch.staged;
+            if let Some(archive) = chat_asset_archive {
+                archived_input = Some(runtime.payloads.seal(id.as_str(), "input", archive)
+                    .ok_or_else(|| ApiError::Internal("could not seal archived chat references".into()))?);
+            }
             let model = offer.upstream_model.as_deref().ok_or_else(|| {
                 ApiError::Internal("chat offer is missing a model mapping".into())
             })?;
-            Some((binding, model, encrypted))
+            Some((binding, model, dispatch.inline))
         }
         Adapter::ConnectorQueue => {
             let (runtime, binding) = providers
@@ -675,36 +920,68 @@ async fn submit_inner(
             let input = match &quote.input.workload {
                 Workload::Image { count, .. } if editing => ConnectorInput::ImageEdit {
                     prompt: prompt(request.image_prompt)?, count: *count, aspect_ratio: ratio()?, source_image: None,
+                    output: selected.applied_output.clone(), assets: Vec::new(),
                 },
                 Workload::Image { count, .. } => ConnectorInput::Image {
                     prompt: prompt(request.image_prompt)?, count: *count, aspect_ratio: ratio()?,
+                    output: selected.applied_output.clone(), assets: Vec::new(),
                 },
                 Workload::Video { duration_seconds, resolution, .. } => ConnectorInput::Video {
                     prompt: prompt(request.video_prompt)?, duration_seconds: *duration_seconds,
                     aspect_ratio: ratio()?, resolution: resolution.clone(), first_frame: None,
+                    output: selected.applied_output.clone(), assets: Vec::new(),
                 },
                 Workload::Audio { duration_seconds, format } => ConnectorInput::Audio {
                     prompt: prompt(request.audio_prompt)?, duration_seconds: *duration_seconds,
-                    format: format.clone(),
+                    format: format.clone(), assets: Vec::new(),
                 },
                 Workload::Mesh { format } => ConnectorInput::Mesh {
-                    prompt: prompt(request.mesh_prompt)?, format: format.clone(),
+                    prompt: prompt(request.mesh_prompt)?, format: format.clone(), assets: Vec::new(),
                 },
+                Workload::Inference { .. } => {
+                    let input = request.inference.as_ref()
+                        .ok_or_else(|| ApiError::BadRequest("inference input is required".into()))?;
+                    let payload = infer_with_scope
+                        .ok_or_else(|| ApiError::Internal("missing staged inference input".into()))?;
+                    if runtime.content_archive.as_ref().is_some_and(|store| store.retain_media) {
+                        if let Some(metadata) = input.retained_reference()
+                            .map_err(|_| ApiError::Internal("could not archive inference asset reference".into()))?
+                        {
+                            archived_input = Some(runtime.payloads.seal(id.as_str(), "input", metadata)
+                                .ok_or_else(|| ApiError::Internal("could not seal inference asset reference".into()))?);
+                        }
+                    }
+                    ConnectorInput::Inference { operation: payload }
+                }
                 Workload::Text { .. } => return Err(ApiError::Internal("connector offer has an incompatible workload".into())),
             };
             let invalid = || ApiError::Internal("could not encode connector payload".into());
-            let body = if staged_image.is_some() {
+            let body = if staged_assets.is_some() {
                 if runtime.content_archive.as_ref().is_some_and(|store| store.retain_media) {
                     let metadata = serde_json::to_vec(&input).map_err(|_| invalid())?;
                     archived_input = Some(runtime.payloads.seal(id.as_str(), "input", metadata)
                         .ok_or_else(invalid)?);
                 }
-                serde_json::to_vec(&StoredInput::StagedFrame { frame_input: input }).map_err(|_| invalid())?
+                let verified_inputs = verified_for_fallback();
+                let stored = if has_additional {
+                    StoredInput::StagedAssets { operation_input: input, verified_inputs }
+                } else {
+                    StoredInput::StagedFrame { frame_input: input, verified_inputs }
+                };
+                serde_json::to_vec(&stored).map_err(|_| invalid())?
             } else {
                 serde_json::to_vec(&input).map_err(|_| invalid())?
             };
-            let encrypted = runtime.payloads.seal(id.as_str(), "input", body)
-                .ok_or_else(|| ApiError::Internal("could not seal connector payload".into()))?;
+            let encrypted = if matches!(quote.input.workload, Workload::Inference { .. }) {
+                let dispatch = runtime.payloads.seal_dispatch(
+                    id.as_str(), DispatchInputKind::ConnectorInference, body, verified_for_fallback(),
+                )?;
+                staged_assets = dispatch.staged;
+                dispatch.inline
+            } else {
+                runtime.payloads.seal(id.as_str(), "input", body)
+                    .ok_or_else(|| ApiError::Internal("could not seal connector payload".into()))?
+            };
             let model = offer.upstream_model.as_deref().ok_or_else(|| {
                 ApiError::Internal("connector offer is missing a model mapping".into())
             })?;
@@ -717,6 +994,7 @@ async fn submit_inner(
         id: &id,
         key,
         intent_digest: &intent,
+        admitting_key_id: access.admitting_key_id.as_deref(),
         client_ref: client,
         app_ref: app,
         webhook_subscription: subscription.as_ref(),
@@ -727,7 +1005,7 @@ async fn submit_inner(
         adapter: offer.adapter.as_str(),
         mock_latency_ms: offer.mock_latency_ms,
         estimated_usd_nanos: estimate,
-        budget_reserved_usd_nanos: estimate,
+        budget_reserved_usd_nanos: reservation,
         workflow_budget_month_start: workflow_budget.map(|(_, month)| month),
         workflow_app_id: workflow_app.as_deref(),
         client_budget: limits.evidence,
@@ -771,10 +1049,20 @@ async fn submit_inner(
         {
             return Err(ApiError::BudgetExceeded);
         }
+        if matches!(quote.funding, Some(super::consumer_funding::Funding::ManagedCredits { .. })) {
+            use db_queries::gateway_credits::{Reservation, reserve};
+            match reserve(&mut tx, &id).await? {
+                Reservation::Reserved => {}
+                Reservation::Paused => return Err(ApiError::ManagedCreditsPaused),
+                Reservation::Insufficient => return Err(ApiError::InsufficientCredits),
+            }
+        }
     }
     if let Some((binding_digest, upstream_model, payload)) =
         provider_payload.as_ref().filter(|_| inserted)
     {
+        let approved_fallback_targets =
+            super::providers::approved_targets(catalog, providers, &quote.input.fallback_offer_ids)?;
         gateway_requests::create_provider_run(
             &mut *tx,
             NewProviderRun {
@@ -782,19 +1070,22 @@ async fn submit_inner(
                 binding_digest,
                 upstream_model,
                 payload,
+                approved_fallback_targets: approved_fallback_targets.as_ref(),
             },
         )
         .await?;
-        if let Some(image) = staged_image.as_deref() {
-            gateway_requests::workflow_frames::insert(&mut *tx, &id, image).await?;
+        if let Some(assets) = staged_assets.as_deref() {
+            gateway_requests::workflow_frames::insert(&mut *tx, &id, assets).await?;
         }
         if let Some(store) = providers.and_then(|runtime| runtime.content_archive.as_ref()) {
             if offer.adapter == Adapter::OpenAiCompatibleChat
                 || (offer.adapter == Adapter::ConnectorQueue && store.retain_media)
             {
-                gateway_requests::content_history::enroll(
-                    &mut tx, &id, store.target(), archived_input.as_deref().unwrap_or(payload),
-                ).await?;
+                let retained = archived_input.as_deref().unwrap_or(payload);
+                if retained.len() > super::content_history::MAX_INPUT || (staged_assets.is_some() && archived_input.is_none()) {
+                    return Err(ApiError::BadRequest("input exceeds the configured content retention limit".into()));
+                }
+                gateway_requests::content_history::enroll(&mut tx, &id, store.target(), retained).await?;
             }
         }
     }
@@ -833,6 +1124,31 @@ fn accepted(id: GatewayRequestId, project_id: &GatewayProjectId, trace_id: Optio
         id,
         trace_id,
     }
+}
+
+pub(super) async fn recover_receipt(
+    pool: &db::PgPool,
+    access: &Access,
+    idempotency_key: &str,
+) -> ApiResult<(Option<AcceptedRequest>, DateTime<Utc>)> {
+    if !valid_idempotency_key(idempotency_key) {
+        return Err(ApiError::BadRequest("invalid Idempotency-Key".into()));
+    }
+    let idempotency_digest = digest(idempotency_key);
+    let key = AdmissionKey {
+        scope: access.scope(),
+        actor_id: &access.actor_id,
+        idempotency_digest: &idempotency_digest,
+    };
+    // A lookup must observe any submission already holding this key's admission
+    // lock before reporting it missing. Clients can then recover safely after expiry.
+    let mut transaction = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    gateway_requests::lock_admission_key(&mut transaction, key).await?;
+    let checked_at = Utc::now();
+    let admission = gateway_requests::find_admission(&mut *transaction, key).await?;
+    transaction.commit().await?;
+    let receipt = admission.map(|row| accepted(row.id, key.scope.project, row.trace_id));
+    Ok((receipt, checked_at))
 }
 
 async fn replay<'e>(
@@ -962,9 +1278,16 @@ pub struct RequestView {
     project_id: GatewayProjectId,
     pub(super) client_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    api_key_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) app_ref: Option<String>,
     #[schema(value_type = super::catalog::Provider)]
     provider: String,
+    /// Current route estimate when an approved fallback was scheduled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active_estimated_usd_nanos: Option<i64>,
     #[schema(schema_with = request_cost_state_schema)]
     pub(super) cost_state: CostState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -999,6 +1322,10 @@ pub(super) struct ModelRequestView {
     created_at: DateTime<Utc>,
     client_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    api_key_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) app_ref: Option<String>,
     provider: String,
     pub(super) cost_state: CostState,
@@ -1015,8 +1342,14 @@ pub(super) struct ModelRequestView {
     client_budget: Option<AppliedClientBudget>,
     model: String,
     estimated_usd_nanos: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    funding: Option<super::consumer_funding::Funding>,
     routing: Option<super::routing_policy::Resolution>,
     chat_options: ChatOptions,
+    #[serde(skip_serializing_if = "super::capabilities::OutputOptions::is_empty")]
+    requested_output: super::capabilities::OutputOptions,
+    #[serde(skip_serializing_if = "super::capabilities::OutputOptions::is_empty")]
+    applied_output: super::capabilities::OutputOptions,
     mock_reported_usd_nanos: Option<i64>,
     mock_result: Option<MockResult>,
     supplier_settlement: Option<SupplierSettlement>,
@@ -1036,6 +1369,8 @@ struct ModelProcessing {
     finish_reason: Option<String>,
     queue_state: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     result_observed_at: Option<DateTime<Utc>>,
 }
 
@@ -1043,12 +1378,18 @@ impl From<RequestView> for ModelRequestView {
     fn from(request: RequestView) -> Self {
         let created_at = request.accepted_at();
         let quote = request.quote;
-        let estimate = quote.selected_candidate()
-            .and_then(|candidate| candidate.estimated_usd_nanos);
+        let estimate = request.active_estimated_usd_nanos.or_else(|| quote.selected_candidate()
+            .and_then(|candidate| candidate.estimated_usd_nanos));
+        let requested_output = quote.input.operation.as_ref().map(|operation| operation.output.clone())
+            .unwrap_or_default();
+        let applied_output = quote.selected_candidate().map(|candidate| candidate.applied_output.clone())
+            .unwrap_or_default();
         Self {
             id: request.id,
             created_at,
             client_ref: request.client_ref,
+            api_key_ref: request.api_key_ref,
+            credential_id: request.credential_id,
             app_ref: request.app_ref,
             provider: request.provider,
             cost_state: request.cost_state,
@@ -1061,8 +1402,11 @@ impl From<RequestView> for ModelRequestView {
             client_budget: request.client_budget,
             model: quote.selected_model().to_owned(),
             estimated_usd_nanos: estimate,
+            funding: quote.funding,
             routing: quote.routing,
             chat_options: quote.chat_options,
+            requested_output,
+            applied_output,
             mock_reported_usd_nanos: request.mock_reported_usd_nanos,
             mock_result: request.mock_result,
             supplier_settlement: request.supplier_settlement,
@@ -1075,6 +1419,7 @@ impl From<RequestView> for ModelRequestView {
                 output_tokens: upstream.output_tokens,
                 finish_reason: upstream.finish_reason,
                 queue_state: upstream.queue_state,
+                error_code: upstream.error_code,
                 result_observed_at: upstream.result_observed_at,
             }),
         }
@@ -1198,7 +1543,7 @@ pub async fn native_provider_result(
     let invalid = || ApiError::Internal("could not read stored provider result".into());
     let decoded = runtime
         .payloads
-        .open(id.as_str(), "result", &stored.payload)
+        .open_result(id.as_str(), &stored.payload)
         .ok_or_else(invalid)?;
     let expires_at = stored.expires_at;
     if matches!(stored.adapter.as_str(), "fal_queue" | "kinovi_queue" | "connector_queue") {
@@ -1345,7 +1690,7 @@ impl TryFrom<RequestRow> for RequestView {
             .and_then(|candidate| candidate.applied_aspect_ratio.as_ref());
         let mock_result = row
             .completed_at
-            .filter(|_| mock)
+            .filter(|_| mock && !matches!(quote.input.workload, Workload::Inference { .. }))
             .map(|_| match &quote.input.workload {
                 Workload::Image {
                     count,
@@ -1378,13 +1723,17 @@ impl TryFrom<RequestRow> for RequestView {
                 Workload::Text { .. } => MockResult::Text {
                     text: "Simulated model output.",
                 },
+                Workload::Inference { .. } => unreachable!("inference is not a simulated workload"),
             });
         Ok(Self {
             id: row.id,
             project_id: row.project_id,
             client_ref: row.client_ref,
+            api_key_ref: row.api_key_ref,
+            credential_id: row.credential_id,
             app_ref: row.app_ref,
             provider: row.provider,
+            active_estimated_usd_nanos: row.fallback_estimate,
             cost_state: row.cost_state,
             webhook_subscription_id: row.webhook_subscription_id,
             status: row.status,

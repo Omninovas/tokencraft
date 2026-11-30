@@ -42,6 +42,8 @@ pub enum ApiError {
   ArchiveRetrievalRequired(String),
   QuoteStale,
   BudgetExceeded,
+  ManagedCreditsPaused,
+  InsufficientCredits,
   ActiveRequestLimit { retry_after_seconds: Option<u8> },
   SubmissionRateLimit(i64),
   TooManyRequests { code: &'static str, message: String, retry_after_seconds: i64 },
@@ -57,7 +59,7 @@ pub enum ApiError {
 }
 
 impl ApiError {
-  fn status(&self) -> StatusCode {
+  pub(crate) fn status(&self) -> StatusCode {
     match self {
       Self::BadRequest(_) => StatusCode::BAD_REQUEST,
       Self::Unauthorized(_) => StatusCode::UNAUTHORIZED,
@@ -66,6 +68,8 @@ impl ApiError {
       Self::Conflict(_) => StatusCode::CONFLICT,
       Self::ArchiveRetrievalRequired(_) => StatusCode::CONFLICT,
       Self::QuoteStale | Self::BudgetExceeded => StatusCode::CONFLICT,
+      Self::ManagedCreditsPaused => StatusCode::CONFLICT,
+      Self::InsufficientCredits => StatusCode::PAYMENT_REQUIRED,
       Self::ActiveRequestLimit { .. } | Self::SubmissionRateLimit(_)
       | Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
@@ -76,7 +80,7 @@ impl ApiError {
     }
   }
 
-  fn code(&self) -> &'static str {
+  pub(crate) fn code(&self) -> &'static str {
     match self {
       Self::BadRequest(_) => "bad_request",
       Self::Unauthorized(_) => "unauthorized",
@@ -86,6 +90,8 @@ impl ApiError {
       Self::ArchiveRetrievalRequired(_) => "archive_retrieval_required",
       Self::QuoteStale => "quote_stale",
       Self::BudgetExceeded => "monthly_budget_exceeded",
+      Self::ManagedCreditsPaused => "managed_credits_paused",
+      Self::InsufficientCredits => "insufficient_managed_credits",
       Self::ActiveRequestLimit { .. } => "active_request_limit",
       Self::SubmissionRateLimit(_) => "submission_rate_limit",
       Self::TooManyRequests { code, .. } => code,
@@ -101,10 +107,12 @@ impl ApiError {
     }
   }
 
-  fn message(&self) -> &str {
+  pub(crate) fn message(&self) -> &str {
     match self {
       Self::QuoteStale => QUOTE_STALE_MESSAGE,
       Self::BudgetExceeded => MONTHLY_BUDGET_MESSAGE,
+      Self::ManagedCreditsPaused => "New runs using TokenCraft credits are paused.",
+      Self::InsufficientCredits => "There are insufficient available TokenCraft credits for this run.",
       Self::ActiveRequestLimit { .. } => ACTIVE_REQUEST_LIMIT_MESSAGE,
       Self::SubmissionRateLimit(_) => SUBMISSION_RATE_MESSAGE,
       Self::TooManyRequests { message, .. } => message,

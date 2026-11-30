@@ -1,23 +1,27 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Position } from "./canvasLayout";
 import type { Graph } from "./types";
-import { inputPort, outputPort, sourcePort, wireSources } from "./wiring";
+import { inputPort, outputPort, sourcePort, stepWires, wiredFields } from "./wiring";
 
-type Edge = { from: string; to: string; selected: boolean };
+type Edge = { from: string; to: string; selected: boolean; outcome?: boolean };
 
 export function Connections({ graph, selected, layout }: {
   graph: Graph; selected?: string; layout: Record<string, Position>;
 }) {
   const drawing = useRef<SVGSVGElement>(null);
-  const [paths, setPaths] = useState<{ id: string; d: string; selected: boolean }[]>([]);
+  const [paths, setPaths] = useState<{ id: string; d: string; selected: boolean; outcome?: boolean }[]>([]);
   useLayoutEffect(() => {
     const canvas = drawing.current?.parentElement;
     if (!canvas) return;
     const edges: Edge[] = graph.nodes.flatMap((step) =>
-      Object.entries(step.settings).flatMap(([field, binding]) =>
-        [...new Set(wireSources(binding).map(sourcePort))].map((from) => ({
-          from, to: inputPort(step.id, field), selected: step.id === selected || from === `step:${selected}`,
-        }))));
+      wiredFields(step).flatMap((field) => {
+        const sources = new Map(stepWires(step, field).map((source) => [sourcePort(source), source]));
+        return [...sources].map(([from, source]) => ({
+          from, to: inputPort(step.id, field),
+          selected: step.id === selected || (source.source === "step" && source.step === selected),
+          outcome: source.source === "step" ? source.outcome : undefined,
+        }));
+      }));
     for (const [name, id] of Object.entries(graph.outputs)) {
       edges.push({ from: `step:${id}`, to: outputPort(name), selected: id === selected });
     }
@@ -31,7 +35,7 @@ export function Connections({ graph, selected, layout }: {
         const visible = dot?.width && (!area || (dot.top >= area.top && dot.bottom <= area.bottom));
         return [element.dataset.wirePort, visible ? dot : undefined];
       }));
-      setPaths(edges.flatMap(({ from, to, selected }) => {
+      setPaths(edges.flatMap(({ from, to, selected, outcome }) => {
         const start = ports.get(from);
         const end = ports.get(to);
         if (!start || !end) return [];
@@ -40,7 +44,7 @@ export function Connections({ graph, selected, layout }: {
         const y1 = start.top + start.height / 2 - origin.top;
         const y2 = end.top + end.height / 2 - origin.top;
         const reach = Math.max(26, Math.abs(x2 - x1) * .44);
-        return [{ id: `${from}-${to}`, d: `M${x1} ${y1} C${x1 + reach} ${y1} ${x2 - reach} ${y2} ${x2} ${y2}`, selected }];
+        return [{ id: `${from}-${to}`, d: `M${x1} ${y1} C${x1 + reach} ${y1} ${x2 - reach} ${y2} ${x2} ${y2}`, selected, outcome }];
       }));
     }
 
@@ -55,6 +59,6 @@ export function Connections({ graph, selected, layout }: {
     };
   }, [graph, selected, layout]);
 
-  return <svg ref={drawing} className="wf-connections" aria-hidden="true">{paths.map(({ id, d, selected }) =>
-    <path d={d} key={id} className={selected ? "wf-path-selected" : undefined} />)}</svg>;
+  return <svg ref={drawing} className="wf-connections" aria-hidden="true">{paths.map(({ id, d, selected, outcome }) =>
+    <path d={d} key={id} data-outcome={outcome} className={selected ? "wf-path-selected" : undefined} />)}</svg>;
 }

@@ -59,20 +59,23 @@ OPERATIONS_FILES = (
 )
 SUPPORT_FILES = (
     "LICENSE", "SECURITY.md", REFERENCE_CATALOG, "contracts/openapi.json", PRIMITIVE_SOURCE,
-    "docs/README.md", "docs/api-contracts.md", "docs/api-schema.md", "docs/capacity.md",
-    "docs/setup.md", "docs/deployment.md", "docs/workflows.md", "docs/media-tools.md",
-    "docs/provider-connectors.md", "docs/customer-data.md", "docs/event-archives.md",
+    "docs/README.md", "docs/api-contracts.md", "docs/api-schema.md", "docs/capacity.md", "docs/cost-reconciliation.md",
+    "docs/setup.md", "docs/quickstart.md", "docs/deployment.md", "docs/commerce.md", "docs/workflows.md", "docs/media-tools.md",
+    "docs/provider-connectors.md", "docs/consumer-provider-connections.md", "docs/customer-data.md", "docs/event-archives.md",
     "docs/chat-history.md", "docs/request-diagnostics.md", "docs/provider-mapping.md",
     "examples/connector/catalog.json", "examples/connector/bindings.json", "examples/connector/smoke.sh",
+    "examples/connector/quickstart.sh", "sdk/rust/examples/first_image.rs", "sdk/typescript/examples/first-image.mts",
     "examples/mapping/example-image.map.json", "examples/mapping/request.json", "examples/mapping/response.json",
     "examples/mapping/custom-chat.map.json", "examples/mapping/chat-request.json", "examples/mapping/chat-response.json",
     "examples/postgres/export_to_postgres.py", "examples/postgres/postgres_usage_views.sql",
     "examples/postgres/grant_sync_role.sql", "examples/postgres/smoke.py",
     "frontend/public/design/index.html", "sdk/rust/README.md", "sdk/typescript/README.md",
-    "scripts/smoke_hosted_console.sh", "scripts/smoke_authenticated_gateway.py",
-    "deploy/postgres/grant-runtime.sql", "deploy/postgres/grant-example-connector.sql", "deploy/haproxy/cell-api.cfg",
+    "scripts/smoke_hosted_console.sh", "scripts/smoke_authenticated_gateway.py", "scripts/console_security_headers.mjs",
+    "deploy/postgres/grant-runtime.sql", "deploy/postgres/grant-checkout.sql",
+    "deploy/postgres/grant-example-connector.sql", "deploy/haproxy/cell-api.cfg",
     "deploy/autoscaling/collect.py", "deploy/autoscaling/controller.py", "deploy/autoscaling/signals.sql",
     "plugins/providers/README.md", f"{INFERENCE}/README.md", "plugins/providers/compute/README.md",
+    "plugins/providers/payment/README.md",
     "plugins/providers/compute/examples/two-target-chat/catalog.json",
     "plugins/providers/compute/examples/two-target-chat/chat-bindings.json",
     *(f"{INFERENCE}/{provider}/{name}" for provider, files in PLUGIN_FILES.items() for name in (*PLUGIN_COMMON, *files)),
@@ -297,7 +300,55 @@ def verify_gateway_revision(headers, route, revision):
         raise RuntimeError(f"The packaged gateway source revision on {route} differs from VERSION.json.")
 
 
-def smoke_package(archive, name, pg_bin):
+def prepare_sdk_quickstarts(work, offline):
+    """Build the Rust example and install the packed TS SDK in a clean consumer."""
+    node = shutil.which("node")
+    if node is None:
+        raise SystemExit("Install Node.js 22 to run the SDK quickstarts.")
+    rust_dir, ts_dir = work / "rust-consumer", work / "typescript-consumer"
+    rust_dir.mkdir()
+    ts_dir.mkdir()
+    sdk = ROOT / "sdk/typescript"
+    run(["npm", "run", "build"], cwd=sdk, timeout=90)
+    run(["npm", "pack", "--ignore-scripts", "--pack-destination", ts_dir], cwd=sdk, timeout=90)
+    archive, = ts_dir.glob("tokencraft-sdk-*.tgz")
+    (ts_dir / "package.json").write_text('{"private":true}\n', encoding="utf-8")
+    run(["npm", "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund", archive],
+        cwd=ts_dir, timeout=90)
+    shutil.copyfile(sdk / "examples/first-image.mts", ts_dir / "first-image.mts")
+
+    command = ["cargo", "build", "--locked", "-p", "tokencraft_sdk",
+               "--example", "first_image", "--message-format=json"]
+    if offline:
+        command.append("--offline")
+    output = run(command, cwd=ROOT, stdout=subprocess.PIPE, text=True, timeout=600).stdout
+    artifacts = [event["executable"] for event in map(json.loads, output.splitlines())
+                 if event.get("reason") == "compiler-artifact" and event.get("executable")
+                 and event["target"]["name"] == "first_image" and "example" in event["target"]["kind"]]
+    rust_example, = artifacts
+    return [(rust_dir, [rust_example]), (ts_dir, [node, "--experimental-strip-types", "first-image.mts"])]
+
+
+def verify_quickstart(package, api, revision, env, consumers):
+    example = [shutil.which("bash", path=env["PATH"]), package / "examples/connector/quickstart.sh"]
+    fixture_env = {**env, "TOKENCRAFT_BASE_URL": api, "TOKENCRAFT_EXPECTED_REVISION": revision or ""}
+    run(example, cwd=package, env=fixture_env, timeout=90)
+    if consumers:
+        token = run([*example, "--key-only"], cwd=package, env=fixture_env, stdout=subprocess.PIPE,
+                    text=True, timeout=30).stdout.strip()
+        for cwd, command in consumers:
+            run(command, cwd=cwd, env={
+                **fixture_env, "TOKENCRAFT_API_KEY": token,
+                "TOKENCRAFT_REQUEST_KEY": f"package-quickstart-{cwd.name}",
+                "TOKENCRAFT_OUTPUT_DIR": str(cwd), "TOKENCRAFT_QUICKSTART_DROP_RECEIPT": "1",
+            }, timeout=90)
+            with (cwd / "image.png").open("rb") as image:
+                if image.read(8) != b"\x89PNG\r\n\x1a\n":
+                    raise RuntimeError(f"{cwd.name} did not save a PNG.")
+    print("PASS packaged synthetic image quickstart")
+
+
+def smoke_package(archive, name, pg_bin, *, sdk_quickstarts=False, offline=False):
     """Run the extracted launcher with an explicit tool PATH and disposable state."""
     with TemporaryDirectory(prefix="tc-package-") as temp, ExitStack() as fixtures:
         work = Path(temp)
@@ -318,7 +369,8 @@ def smoke_package(archive, name, pg_bin):
                 cwd=package, env={"LC_ALL": "C"}, stdout=subprocess.DEVNULL, timeout=10)
         tool_dir = work / "tools"
         tool_dir.mkdir()
-        required = ["bash", "curl", "jq", "openssl", "mktemp", "rm", "rmdir", "cmp", "cut", "od", "tr", "sleep"]
+        required = ["bash", "curl", "jq", "openssl", "mktemp", "rm", "rmdir", "cmp", "cut", "od", "tr", "sleep",
+                    "awk", "dirname", "mv"]
         required.append("shasum" if shutil.which("shasum") else "sha256sum")
         # macOS shasum uses Perl through /usr/bin/env.
         if required[-1] == "shasum":
@@ -329,6 +381,7 @@ def smoke_package(archive, name, pg_bin):
                 raise SystemExit(f"Install {tool} to verify the native package.")
             (tool_dir / tool).symlink_to(Path(path).resolve())
         env = {"PATH": os.pathsep.join(map(str, (tool_dir, pg_bin))), "LC_ALL": "C", "TMPDIR": temp}
+        consumers = prepare_sdk_quickstarts(work, offline) if sdk_quickstarts else []
         verify_mapping_example(package, env)
         receiver = fixtures.enter_context(webhook_receiver())
         with ExitStack() as ports:
@@ -338,9 +391,21 @@ def smoke_package(archive, name, pg_bin):
             api_port, db_port, connector_port, web_port = [sock.getsockname()[1] for sock in listeners]
         api = f"http://localhost:{api_port}"
         launcher, state = package / "bin/tokencraft", work / "state"
-        command = [launcher, "dev",
-                   "--api-port", str(api_port), "--db-port", str(db_port),
-                   "--connector-port", str(connector_port), "--web-port", str(web_port)]
+        ports = ["--api-port", str(api_port), "--db-port", str(db_port),
+                 "--connector-port", str(connector_port), "--web-port", str(web_port)]
+        opener = build_opener(ProxyHandler({}))
+        fixture_state = work / "quickstart-state"
+        fixture = ["--fixture", "--state-dir", fixture_state, *ports]
+        run([launcher, "doctor", *fixture], cwd=work, env=env, timeout=30)
+        if fixture_state.exists():
+            raise RuntimeError("The doctor opened a state directory before startup.")
+        with packaged_gateway([launcher, "dev", *fixture], fixture_state, env, opener, api, cwd=work):
+            verify_quickstart(package, api, revision, env, consumers)
+            jobs = list((fixture_state / "connector-jobs").iterdir())
+            if len(jobs) != 1 + len(consumers) or not all(job.is_file() for job in jobs):
+                raise RuntimeError("Expected one synthetic connector job per quickstart client.")
+
+        command = [launcher, "dev", *ports]
         webhook_config = work / "webhooks.json"
         webhook_config.write_text(json.dumps({
             "destinations": {"native": f"http://127.0.0.1:{receiver.server_port}/events"},
@@ -349,7 +414,6 @@ def smoke_package(archive, name, pg_bin):
         console = package / "console"
         if console.is_dir():
             command += ["--console-dir", console]
-        opener = build_opener(ProxyHandler({}))
         tool_registry = None
         tool_env = {}
 
@@ -438,6 +502,8 @@ def main():
     parser.add_argument("--console-dir", type=Path, help="Add a compiled TokenCraft frontend to the package")
     parser.add_argument("--profile", choices=("dev", "release"), default="release")
     parser.add_argument("--offline", action="store_true", help="Use cached Rust dependencies")
+    parser.add_argument("--sdk-quickstarts", action="store_true",
+                        help="Also verify SDK examples against the extracted gateway (requires Node and SDK dependencies)")
     args = parser.parse_args()
     if args.source_revision is not None and not re.fullmatch(r"[0-9a-f]{40}", args.source_revision):
         parser.error("--source-revision must be a full Git commit SHA")
@@ -466,7 +532,7 @@ def main():
     with TemporaryDirectory(prefix=".package-", dir=args.output) as temp:
         stage = Path(temp)
         archive = archive_package(binary_dir, stage, name, meta, args.console_dir)
-        smoke_package(archive, name, pg_bin)
+        smoke_package(archive, name, pg_bin, sdk_quickstarts=args.sdk_quickstarts, offline=args.offline)
         with archive.open("rb") as file:
             digest = file_digest(file, "sha256").hexdigest()
         checksum = archive.with_name(archive.name + ".sha256")

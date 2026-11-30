@@ -119,6 +119,7 @@ async fn call(client: &ChatClient, request_id: &str) -> SubmitOutcome {
             temperature: Some(0.5),
             top_p: Some(0.9),
         },
+        parameters: Default::default(),
         stream: false,
     };
     client
@@ -174,7 +175,7 @@ async fn compute_does_not_retry_ambiguous_results_and_uses_capacity_contracts() 
         if status == StatusCode::TOO_MANY_REQUESTS {
             assert!(matches!(
                 outcome,
-                SubmitOutcome::Rejected("provider_rejected_request")
+                SubmitOutcome::Rejected("provider_rate_limited")
             ));
         } else {
             assert!(matches!(outcome, SubmitOutcome::Uncertain(_)));

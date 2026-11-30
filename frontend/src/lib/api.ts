@@ -1,8 +1,8 @@
 /**
  * The real API client (replaces mock-api for auth/account surfaces).
  *
- * Development defaults to http://localhost:4000. Set VITE_API_BASE_URL to
- * connect to a specific gateway or "/" to use the console's same-origin proxy.
+ * Vite development uses http://localhost:4000. Static builds use the console
+ * origin. VITE_API_BASE_URL can point the console at a separate gateway.
  *
  * All requests send credentials (the `foundation_session` HttpOnly cookie);
  * the gateway's CORS layer allows the dev origins.
@@ -21,7 +21,7 @@ function resolveApiBaseUrl(): string {
     }
     return `http://localhost:${port}`;
   }
-  return LOCAL_API_URL;
+  return import.meta.env.DEV ? LOCAL_API_URL : window.location.origin;
 }
 
 export const API_BASE_URL = resolveApiBaseUrl();
@@ -91,6 +91,73 @@ async function request<T>(method: string, path: string, body?: unknown, signal?:
       : { signal },
   );
 }
+
+export type CatalogRateVerification = {
+  revision: number;
+  reviewer_id: string;
+  evidence_ref: string;
+  note: string;
+  verified_at: string;
+  valid_until: string;
+  active: boolean;
+};
+export type CatalogRateVerificationView = {
+  verification: CatalogRateVerification | null;
+  can_verify: boolean;
+  evidence_revision: number;
+};
+export type VerifyCatalogRateInput = {
+  evidence_revision: number;
+  expected_verification_revision: number;
+  evidence_ref: string;
+  note: string;
+  valid_days: number;
+};
+
+export type AdminCostView = "open" | "pending" | "all";
+export type AdminCostDecision = "open" | "acknowledged" | "price_review" | "closed";
+export type AdminCostReviewInput = {
+  evidence_revision: number;
+  review_version: number;
+  decision: AdminCostDecision;
+  note: string;
+};
+export type AdminCostReview = AdminCostReviewInput & { actor_id: string; recorded_at: string };
+export type AdminCostEvidence = {
+  revision: number;
+  state: string;
+  amount_usd_nanos: string | null;
+  evidence: Record<string, unknown> | null;
+  recorded_at: string;
+};
+export type AdminCostCase = Omit<AdminCostEvidence, "recorded_at"> & {
+  request_id: string;
+  provider: string;
+  model: string;
+  offer_id: string;
+  upstream_model: string | null;
+  catalog_revision: string | null;
+  estimated_usd_nanos: string;
+  review_status: AdminCostDecision;
+  review_version: number;
+  checked_at: string | null;
+  created_at: string;
+  workload: Record<string, unknown> | null;
+  output_size: { width: number; height: number } | null;
+  applied_aspect_ratio: string | null;
+};
+export type AdminCostPage = {
+  cases: AdminCostCase[];
+  next_after: string | null;
+  worker: {
+    worker_seen_at: string | null;
+    backfill_complete: boolean;
+    fal_checked_at: string | null;
+    fal_healthy: boolean | null;
+  };
+  as_of: string;
+};
+export type AdminCostHistory = { evidence: AdminCostEvidence[]; reviews: AdminCostReview[] };
 
 /* ── Types (mirror the gateway's JSON) ── */
 
@@ -366,7 +433,27 @@ export type ApiJob = {
   completed_at: string | null;
 };
 
-export type AdminJob = ApiJob & { account_id: string };
+export type AdminUsageRow = {
+  id: string;
+  requests: number;
+  estimated_usd_nanos: string;
+  supplier_settled_usd_nanos: string | null;
+};
+
+export type AdminAccountUsage = AdminUsageRow & { name: string; status: string };
+export type AdminProjectUsage = AdminUsageRow & { name: string; historical_project_key_requests: number };
+export type AdminKeyUsage = AdminUsageRow & {
+  label: string;
+  api_key_ref: string;
+  created_by_user_id: string | null;
+  status: string;
+  last_used_at: string | null;
+};
+
+export type AdminUsagePage = {
+  rows: (AdminAccountUsage | AdminProjectUsage | AdminKeyUsage)[];
+  next_after: string | null;
+};
 
 function pageQuery(before?: string, limit = 25): string {
   const params = new URLSearchParams({ limit: String(limit) });
@@ -599,15 +686,34 @@ export const api = {
     return request<{ jobs: ApiJob[]; next_after: string | null }>("GET", `/v1/jobs?${q}`);
   },
 
-  /** Staff only: recent jobs across every account. */
-  /** Staff only: the originating request behind any account's job. */
-  adminGetJobRequest: (jobId: string) => request<ApiJobRequest>("GET", `/v1/admin/jobs/${jobId}/request`),
+  adminUsage: (scope: { account?: string; project?: string }, window: { from: string; to: string },
+    after: string | null, signal: AbortSignal) => {
+    let path = "/v1/admin/accounts";
+    if (scope.account) path += `/${encodeURIComponent(scope.account)}/projects`;
+    if (scope.project) path += `/${encodeURIComponent(scope.project)}/keys`;
+    const query = new URLSearchParams(window);
+    if (after) query.set("after", after);
+    return request<AdminUsagePage>("GET", `${path}?${query}`, undefined, signal);
+  },
 
-  adminListJobs: (after?: string) =>
-    request<{ jobs: AdminJob[]; next_after: string | null }>(
-      "GET",
-      `/v1/admin/jobs${after ? `?after=${encodeURIComponent(after)}` : ""}`,
-    ),
+  adminCostCases: (view: AdminCostView, after?: string | null, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ view });
+    if (after) params.set("after", after);
+    return request<AdminCostPage>("GET", `/v1/admin/cost-reconciliation?${params}`, undefined, signal);
+  },
+
+  adminCostHistory: (id: string, signal?: AbortSignal) =>
+    request<AdminCostHistory>("GET", `/v1/admin/cost-reconciliation/${encodeURIComponent(id)}/reviews`, undefined, signal),
+
+  adminCatalogRateVerification: (id: string, signal?: AbortSignal) =>
+    request<CatalogRateVerificationView>("GET", `/v1/admin/cost-reconciliation/${encodeURIComponent(id)}/rate-verification`,
+      undefined, signal),
+
+  adminVerifyCatalogRate: (id: string, input: VerifyCatalogRateInput) =>
+    request<CatalogRateVerificationView>("POST", `/v1/admin/cost-reconciliation/${encodeURIComponent(id)}/rate-verification`, input),
+
+  adminReviewCost: (id: string, input: AdminCostReviewInput) =>
+    request<AdminCostReview>("POST", `/v1/admin/cost-reconciliation/${encodeURIComponent(id)}/reviews`, input),
 
   /* ── Sessions ── */
 

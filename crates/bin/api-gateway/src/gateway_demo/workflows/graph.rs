@@ -1,8 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use ids::WorkflowUploadId;
+use ids::{GatewayRequestId, WorkflowRunId, WorkflowUploadId};
 use serde::{Deserialize, Serialize};
 
+use super::super::capabilities::OutputOptions;
+use super::logic::{self, ConditionOperator, Gate};
 use super::parameters::Constraint;
 
 pub(super) const MAX_NODES: usize = 20;
@@ -16,7 +18,11 @@ pub(super) enum Kind {
     Text,
     Image,
     Video,
+    SpeechSynthesis,
+    Transcription,
     Tool,
+    Condition,
+    Select,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -24,6 +30,7 @@ pub(super) enum Kind {
 pub(super) enum ValueType {
     Text,
     Integer,
+    Boolean,
     Parameter,
     Image,
     Video,
@@ -40,8 +47,17 @@ pub(super) enum ValueType {
 pub(super) enum Value {
     Text(String),
     Integer(i64),
+    Boolean(bool),
     Number(serde_json::Number),
     Upload(UploadReference),
+    MediaReference(MediaReference),
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum MediaReference {
+    Artifact { request_id: GatewayRequestId, slot: i16 },
+    WorkflowOutput { run_id: WorkflowRunId, output: String },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -56,7 +72,7 @@ impl Value {
             Self::Text(text) => Some(serde_json::Value::String(text.clone())),
             Self::Integer(number) => Some(serde_json::Value::Number((*number).into())),
             Self::Number(number) => Some(serde_json::Value::Number(number.clone())),
-            Self::Upload(_) => None,
+            Self::Boolean(_) | Self::Upload(_) | Self::MediaReference(_) => None,
         }
     }
 
@@ -65,8 +81,9 @@ impl Value {
             (Self::Text(text), ValueType::Text) => {
                 !text.trim().is_empty() && text.len() <= MAX_INPUT_BYTES
             }
+            (Self::Boolean(_), ValueType::Boolean) => true,
             (Self::Integer(number), ValueType::Integer) => (1..=32000).contains(number),
-            (Self::Upload(_), kind) => kind.file() || kind == ValueType::Media,
+            (Self::Upload(_) | Self::MediaReference(_), kind) => kind.file() || kind == ValueType::Media,
             _ => false,
         }
     }
@@ -108,7 +125,7 @@ impl InputField {
             _ => self.parameter.is_none(),
         };
         schema_valid && self.default.as_ref().is_none_or(|value| {
-            matches!(self.kind, ValueType::Text | ValueType::Integer | ValueType::Parameter)
+            matches!(self.kind, ValueType::Text | ValueType::Integer | ValueType::Boolean | ValueType::Parameter)
                 && self.matches(value)
         })
     }
@@ -124,7 +141,15 @@ pub(super) struct Node {
     pub max_usd_nanos: i64,
     pub settings: BTreeMap<String, Binding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<OutputOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<ToolStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<Gate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<ConditionOperator>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub select_type: Option<ValueType>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -164,8 +189,10 @@ pub(super) struct Graph {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Output {
     Text { text: String },
+    Boolean { value: bool },
     Image { request_id: ids::GatewayRequestId },
     Video { request_id: ids::GatewayRequestId },
+    Audio { request_id: ids::GatewayRequestId },
     Fixture { kind: ValueType },
     Tool { node: String, kind: ValueType },
 }
@@ -174,7 +201,8 @@ impl Output {
     pub fn value(&self) -> Option<Value> {
         match self {
             Self::Text { text } => Some(Value::Text(text.clone())),
-            Self::Image { .. } | Self::Video { .. } | Self::Fixture { .. } | Self::Tool { .. } => None,
+            Self::Boolean { value } => Some(Value::Boolean(*value)),
+            Self::Image { .. } | Self::Video { .. } | Self::Audio { .. } | Self::Fixture { .. } | Self::Tool { .. } => None,
         }
     }
 }
@@ -230,22 +258,95 @@ const FRAME: Setting = Setting {
     required: false,
 };
 
+const LAST_FRAME: Setting = Setting {
+    name: "last_frame",
+    label: "Last frame",
+    kind: ValueType::Image,
+    required: false,
+};
+const SOURCE_IMAGE: Setting = Setting {
+    name: "source_image",
+    label: "Source image",
+    kind: ValueType::Image,
+    required: false,
+};
+const MASK: Setting = Setting {
+    name: "mask",
+    label: "Mask image",
+    kind: ValueType::Image,
+    required: false,
+};
+
+const REFERENCE_IMAGE: Setting = Setting {
+    name: "reference_image",
+    label: "Reference image",
+    kind: ValueType::Image,
+    required: false,
+};
+const REFERENCE_AUDIO: Setting = Setting {
+    name: "reference_audio",
+    label: "Reference audio",
+    kind: ValueType::Audio,
+    required: false,
+};
+const REFERENCE_VIDEO: Setting = Setting {
+    name: "reference_video",
+    label: "Reference video",
+    kind: ValueType::Video,
+    required: false,
+};
+const DOCUMENT: Setting = Setting {
+    name: "document",
+    label: "Document",
+    kind: ValueType::Document,
+    required: false,
+};
+
+const VOICE: Setting = Setting {
+    name: "voice",
+    label: "Voice",
+    kind: ValueType::Text,
+    required: true,
+};
+const SPEECH_AUDIO: Setting = Setting {
+    name: "reference_audio",
+    label: "Audio source",
+    kind: ValueType::Audio,
+    required: true,
+};
+const LANGUAGE: Setting = Setting {
+    name: "language",
+    label: "Language",
+    kind: ValueType::Text,
+    required: false,
+};
+
 impl Kind {
+    pub fn is_logic(self) -> bool {
+        matches!(self, Self::Condition | Self::Select)
+    }
+
     pub fn settings(self) -> &'static [Setting] {
         match self {
-            Self::Text => &[PROMPT, SYSTEM, MAX_OUTPUT],
-            Self::Image => &[PROMPT, ASPECT],
-            Self::Video => &[PROMPT, ASPECT, DURATION, RESOLUTION, FRAME],
-            Self::Tool => &[],
+            Self::Text => &[
+                PROMPT, SYSTEM, MAX_OUTPUT, REFERENCE_IMAGE, REFERENCE_AUDIO, REFERENCE_VIDEO, DOCUMENT,
+            ],
+            Self::Image => &[PROMPT, ASPECT, SOURCE_IMAGE, MASK],
+            Self::Video => &[PROMPT, ASPECT, DURATION, RESOLUTION, FRAME, LAST_FRAME],
+            Self::SpeechSynthesis => &[PROMPT, VOICE],
+            Self::Transcription => &[SPEECH_AUDIO, LANGUAGE],
+            Self::Tool | Self::Condition | Self::Select => &[],
         }
     }
 
     pub fn output(self) -> ValueType {
         match self {
-            Self::Text => ValueType::Text,
+            Self::Text | Self::Transcription => ValueType::Text,
+            Self::SpeechSynthesis => ValueType::Audio,
             Self::Image => ValueType::Image,
             Self::Video => ValueType::Video,
-            Self::Tool => ValueType::Media,
+            Self::Condition => ValueType::Boolean,
+            Self::Tool | Self::Select => ValueType::Media,
         }
     }
 }
@@ -293,6 +394,18 @@ impl Graph {
             {
                 return Err("Every step needs a unique ID, model, title, and spending cap.".into());
             }
+            if let Some(output) = &node.output {
+                if !matches!(node.kind, Kind::Image | Kind::Video) {
+                    return Err(format!("{} cannot override output settings.", node.title));
+                }
+                output.validate().map_err(|_| format!("{} has invalid output settings.", node.title))?;
+            }
+            if (node.kind == Kind::Condition) != node.condition.is_some()
+                || (node.kind == Kind::Select) != node.select_type.is_some()
+                || node.select_type.is_some_and(|kind| !logic::selectable(kind))
+            {
+                return Err(format!("{} needs valid logic settings.", node.title));
+            }
             cost += node.max_usd_nanos;
         }
         if cost > self.max_usd_nanos {
@@ -307,6 +420,15 @@ impl Graph {
         let mut dependencies = BTreeMap::new();
         for node in &self.nodes {
             let mut required = BTreeSet::new();
+            if let Some(gate) = &node.when {
+                logic::require_condition(&gate.condition, &nodes).map_err(|error| format!("{}: {error}", node.title))?;
+                required.insert(gate.condition.as_str());
+            }
+            if node.kind.is_logic() {
+                self.validate_logic(node, &nodes, &mut required)?;
+                dependencies.insert(node.id.as_str(), required);
+                continue;
+            }
             if let Some(tool) = &node.tool {
                 for (slot, kind) in &tool.inputs {
                     let Some(binding @ (Binding::Step { .. } | Binding::Request { .. })) =
@@ -342,6 +464,16 @@ impl Graph {
                     }
                     None => {}
                 }
+            }
+            if node.kind == Kind::Transcription
+                && !matches!(node.settings.get("reference_audio"), Some(Binding::Step { .. } | Binding::Request { .. }))
+            {
+                return Err(format!("{} needs a connected audio step or workflow upload.", node.title));
+            }
+            if (node.settings.contains_key("mask") && !node.settings.contains_key("source_image"))
+                || (node.settings.contains_key("last_frame") && !node.settings.contains_key("first_frame"))
+            {
+                return Err(format!("{} needs a source image for a mask or a first frame for a last frame.", node.title));
             }
             if node.settings.keys().any(|name| {
                 !node
@@ -381,7 +513,41 @@ impl Graph {
                 node.title
             ));
         }
+        logic::validate_paths(&plan, &dependencies, &self.outputs)?;
         Ok(Plan { nodes: plan, budget_reserved_usd_nanos: cost })
+    }
+
+    fn validate_logic<'a>(
+        &'a self,
+        node: &'a Node,
+        nodes: &BTreeMap<&str, &Node>,
+        dependencies: &mut BTreeSet<&'a str>,
+    ) -> Result<(), String> {
+        let inputs = if let Some(operator) = node.condition {
+            operator.inputs()
+        } else if let Some(kind) = node.select_type {
+            let condition = node.select_condition().ok_or_else(|| format!("{} needs a Condition step.", node.title))?;
+            logic::require_condition(condition, nodes).map_err(|error| format!("{}: {error}", node.title))?;
+            vec![("condition", ValueType::Boolean), ("on_true", kind), ("on_false", kind)]
+        } else {
+            return Err(format!("{} needs valid logic settings.", node.title));
+        };
+        let expected = inputs.len();
+        for (name, kind) in inputs {
+            let binding = node.settings.get(name)
+                .ok_or_else(|| format!("{} requires {name}.", node.title))?;
+            if node.kind == Kind::Select && kind != ValueType::Text && kind != ValueType::Boolean
+                && !matches!(binding, Binding::Step { .. })
+            {
+                return Err(format!("{} requires a connected step for {name}.", node.title));
+            }
+            self.validate_binding(binding, kind, nodes, dependencies)
+                .map_err(|error| format!("{} · {name}. {error}", node.title))?;
+        }
+        if node.settings.len() != expected {
+            return Err(format!("{} has an unsupported logic input.", node.title));
+        }
+        Ok(())
     }
 
     fn validate_binding<'a>(
@@ -412,7 +578,8 @@ impl Graph {
         match binding {
             Binding::Request { field } => request(field),
             Binding::Step { step: source } => step(source, required),
-            Binding::Fixed { value } if !matches!(value, Value::Upload(_)) && value.matches(kind) => Ok(()),
+            Binding::Fixed { value } if !matches!(value, Value::Upload(_) | Value::MediaReference(_))
+                && value.matches(kind) => Ok(()),
             Binding::Template { text } if kind == ValueType::Text => {
                 template(text, |source| match source {
                     Reference::Input(field) => request(field).map(|_| String::new()),
@@ -524,6 +691,25 @@ fn template<'a>(
     Ok(output)
 }
 
+impl Binding {
+    pub(super) fn step_sources(&self) -> BTreeSet<&str> {
+        let mut sources = BTreeSet::new();
+        match self {
+            Self::Step { step } => { sources.insert(step.as_str()); }
+            Self::Template { text } => {
+                let _ = template(text, |reference| {
+                    if let Reference::Step(step) = reference {
+                        sources.insert(step);
+                    }
+                    Ok(String::new())
+                });
+            }
+            _ => {}
+        }
+        sources
+    }
+}
+
 impl Node {
     fn valid_model(&self) -> bool {
         let identifier = super::super::catalog::valid_identifier;
@@ -540,33 +726,29 @@ impl Node {
                     && (tool.output.file() || matches!(tool.output, ValueType::Metadata | ValueType::Archive))
             }
             (None, Kind::Tool) | (Some(_), _) => false,
+            (None, kind) if kind.is_logic() => self.max_usd_nanos == 0 && self.model.is_empty(),
             (None, _) => identifier(&self.model) && self.model != "auto",
         }
     }
 
     pub(super) fn output(&self) -> ValueType {
-        self.tool.as_ref().map_or_else(|| self.kind.output(), |tool| tool.output)
+        self.select_type.or_else(|| self.tool.as_ref().map(|tool| tool.output))
+            .unwrap_or_else(|| self.kind.output())
     }
 
     pub(super) fn dependencies(&self) -> Vec<String> {
-        let mut sources = BTreeSet::new();
-        for binding in self.settings.values() {
-            match binding {
-                Binding::Step { step } => {
-                    sources.insert(step.as_str());
-                }
-                Binding::Template { text } => {
-                    let _ = template(text, |reference| {
-                        if let Reference::Step(step) = reference {
-                            sources.insert(step);
-                        }
-                        Ok(String::new())
-                    });
-                }
-                _ => {}
-            }
+        let mut sources: BTreeSet<_> = self.settings.values().flat_map(Binding::step_sources).collect();
+        if let Some(gate) = &self.when {
+            sources.insert(gate.condition.as_str());
         }
         sources.into_iter().map(str::to_owned).collect()
+    }
+
+    pub(super) fn select_condition(&self) -> Option<&str> {
+        match self.settings.get("condition") {
+            Some(Binding::Step { step }) => Some(step),
+            _ => None,
+        }
     }
 
     pub(super) fn request_inputs(&self) -> BTreeSet<&str> {
@@ -614,7 +796,7 @@ impl Node {
                 }
                 .and_then(|value| match value {
                     Value::Text(text) => Some(text),
-                    Value::Integer(_) | Value::Number(_) | Value::Upload(_) => None,
+                    Value::Integer(_) | Value::Number(_) | Value::Boolean(_) | Value::Upload(_) | Value::MediaReference(_) => None,
                 })
                 .ok_or("A template value is unavailable.")
             })?)),

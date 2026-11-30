@@ -10,6 +10,7 @@ use crate::state::AppState;
 
 mod access;
 mod adaptive;
+mod admin_usage;
 mod archive_blobs;
 mod archive_bucket;
 mod archive_events;
@@ -19,6 +20,7 @@ mod artifact_files;
 mod artifact_storage;
 pub(crate) mod artifacts;
 mod availability;
+pub(crate) mod capabilities;
 mod image_edits;
 mod catalog;
 pub(crate) mod catalog_import;
@@ -29,6 +31,7 @@ pub(crate) mod content_history;
 mod chat_input;
 mod client_budgets;
 mod compute_evidence;
+mod cost_reconciliation;
 mod compute_providers;
 mod data_handling;
 mod debug_trace;
@@ -38,14 +41,19 @@ mod handlers;
 mod local_files;
 mod mcp;
 mod operations;
+mod operation_assets;
 pub(crate) mod media;
 mod project_keys;
 mod projects;
+pub(crate) mod plugin_inference;
+pub(crate) mod plugin_batches;
 mod polling;
 mod process;
 mod provider_access;
 mod provider_onboarding;
 mod provider_credentials;
+mod consumer_funding;
+mod commerce;
 mod provider_recheck;
 mod providers;
 pub(crate) use providers::completion as connector_completion;
@@ -90,6 +98,11 @@ pub(crate) use process::ProcessRole;
 #[openapi(
     paths(
         readiness::ready,
+        cost_reconciliation::admin::list,
+        cost_reconciliation::admin::history,
+        cost_reconciliation::admin::review,
+        cost_reconciliation::rate_verification::get,
+        cost_reconciliation::rate_verification::verify,
         submission_limits::get,
         submission_limits::increase,
         dispatch_control::get,
@@ -98,6 +111,7 @@ pub(crate) use process::ProcessRole;
         handlers::catalog,
         handlers::models,
         handlers::scoped_models,
+        handlers::compatible_models,
         handlers::model_quote,
         routing_settings::scoped_model_quote,
         handlers::quote,
@@ -106,7 +120,11 @@ pub(crate) use process::ProcessRole;
         client_budgets::get,
         client_budgets::update,
         handlers::submit,
+        handlers::recover_receipt,
         image_edits::submit,
+        operation_assets::upload,
+        operation_assets::metadata,
+        operation_assets::artifact_metadata,
         handlers::list,
         handlers::detail,
         handlers::events,
@@ -117,10 +135,24 @@ pub(crate) use process::ProcessRole;
         provider_credentials::list,
         provider_credentials::save,
         provider_credentials::revoke,
+        consumer_funding::list,
+        consumer_funding::credits,
+        consumer_funding::connect,
+        consumer_funding::disconnect,
+        consumer_funding::preview,
+        consumer_funding::submit,
+        commerce::capabilities,
+        commerce::history,
+        commerce::create,
+        commerce::status,
+        commerce::refund,
         handlers::result,
         artifacts::download,
         handlers::cancel,
         usage::report,
+        admin_usage::accounts,
+        admin_usage::projects,
+        admin_usage::keys,
         exports::feed,
         exports::create,
         exports::list,
@@ -141,6 +173,7 @@ pub(crate) use process::ProcessRole;
     tags(
         (name = "native", description = "Quote, execute, and inspect requests with the configured local provider catalog."),
         (name = "webhooks", description = "Manage project webhooks with an organization administrator session. Available when the operator has configured webhook destinations."),
+        (name = "billing", description = "Discover commerce settings and manage prepaid funding where enabled."),
     ),
 )]
 pub(crate) struct NativeApiDoc;
@@ -159,6 +192,10 @@ pub(crate) struct DemoConfig {
     readiness: Arc<readiness::Readiness>,
     capacity_access: Option<Arc<capacity::Access>>,
     legacy_operations: bool,
+    fal_billing: Option<Arc<cost_reconciliation::FalBilling>>,
+    commerce: commerce::Commerce,
+    checkout: Option<Arc<commerce::Checkout>>,
+    test_checkout: bool,
     catalog: Arc<CatalogStore>,
     webhooks: Option<Arc<webhooks::WebhookConfig>>,
     providers: Option<Arc<providers::ProviderRuntime>>,
@@ -172,10 +209,7 @@ pub(crate) struct ScopedModels(Arc<CatalogStore>);
 
 impl ScopedModels {
     pub(crate) fn contains_public(&self, slug: &str) -> bool {
-        let catalog = self.0.current();
-        catalog.offers.iter().any(|offer| {
-            catalog::public_model_id(&offer.model) == slug && catalog.visible_to(offer, None)
-        })
+        self.0.current().contains_public_model(slug)
     }
 }
 
@@ -186,6 +220,16 @@ impl DemoConfig {
 
     pub(crate) fn scoped_models(&self) -> ScopedModels {
         ScopedModels(Arc::clone(&self.catalog))
+    }
+
+    pub(crate) async fn verify_funding_database(&self, pool: &db::PgPool, hosted: bool) -> anyhow::Result<()> {
+        if hosted || self.commerce.managed_credits() && !self.test_checkout {
+            anyhow::ensure!(
+                !db_queries::gateway_checkout::contains_test_funding(pool).await?,
+                "a database containing test checkout funding cannot serve real managed inference"
+            );
+        }
+        Ok(())
     }
 }
 
@@ -218,6 +262,7 @@ pub(crate) fn startup_config(
     environment: &config::Environment,
     database_url: &str,
     session_secret: &str,
+    console_origin: &str,
     role: ProcessRole,
 ) -> anyhow::Result<Option<DemoConfig>> {
     let Some(path) = std::env::var_os("TOKENCRAFT_CORE_CATALOG") else {
@@ -244,9 +289,21 @@ pub(crate) fn startup_config(
         !hosted || catalog.offers.iter().all(|offer| offer.adapter != catalog::Adapter::Mock),
         "the hosted catalog requires connector-backed offers"
     );
-    let providers = providers::ProviderRuntime::load(&catalog, session_secret)?.map(Arc::new);
+    let commerce = commerce::Commerce::from_env();
+    let checkout_processors = commerce::Checkout::configured_processors(commerce, environment)?;
+    let test_checkout = !checkout_processors.is_empty();
+    let checkout = if role.serves_api() {
+        commerce::Checkout::load(&checkout_processors, database_url, console_origin)?
+    } else {
+        None
+    };
+    let commerce = commerce.with_checkout(checkout.is_some());
+    let providers = providers::ProviderRuntime::load(&catalog, session_secret, commerce.managed_credits())?.map(Arc::new);
     if let Some(runtime) = &providers {
         runtime.pin_catalog(&mut catalog)?;
+        if test_checkout {
+            consumer_funding::validate_test_checkout_bindings(&catalog, runtime)?;
+        }
     }
     let readiness = Arc::new(readiness::Readiness::new(
         role,
@@ -258,8 +315,16 @@ pub(crate) fn startup_config(
         role,
         quote_seals: Arc::new(quote_seals::QuoteSeals::new(session_secret)),
         readiness,
+        fal_billing: if role.runs_workers() {
+            cost_reconciliation::FalBilling::load(environment, providers.as_deref())?.map(Arc::new)
+        } else {
+            None
+        },
         capacity_access: capacity::Access::load()?,
         legacy_operations: matches!(std::env::var("TOKENCRAFT_ENABLE_LEGACY_OPERATIONS").as_deref(), Ok("true")),
+        commerce,
+        checkout,
+        test_checkout,
         providers,
         catalog: Arc::new(CatalogStore::load(Arc::new(catalog))?),
         webhooks: webhooks::WebhookConfig::load(hosted)?.map(Arc::new),
@@ -291,11 +356,14 @@ fn router(config: DemoConfig) -> Router<AppState> {
         .route("/v1/rate-limits/increase", post(submission_limits::increase).layer(DefaultBodyLimit::max(1024)))
         .route("/v1/provider-credentials/:binding", get(provider_credentials::list).put(provider_credentials::save))
         .route("/v1/provider-credentials/:binding/:version", delete(provider_credentials::revoke))
+        .route("/v1/commerce", get(commerce::capabilities))
+        .merge(consumer_funding::routes(config.commerce.managed_credits()))
         .route("/v1/operations/dispatch", get(dispatch_control::get).put(dispatch_control::set))
         .route("/v1/projects/:project/requests/:request/recheck", post(provider_recheck::schedule))
         .route("/v1/catalog/offers", get(handlers::catalog))
         .route("/v1/catalog/models", get(handlers::models))
         .route("/v1/catalog/models/scoped", get(handlers::scoped_models))
+        .route("/v1/models", get(handlers::compatible_models))
         .route("/v1/catalog/quotes", post(handlers::model_quote))
         .route("/v1/catalog/quotes/scoped", post(routing_settings::scoped_model_quote))
         .route("/v1/quotes", post(handlers::quote))
@@ -308,10 +376,14 @@ fn router(config: DemoConfig) -> Router<AppState> {
             "/v1/routing-policy/preview",
             post(routing_settings::preview),
         )
-        .route("/v1/chat/completions", post(chat::complete)
-            .layer(DefaultBodyLimit::max(requests::INLINE_JSON_BYTES)))
-        .route("/v1/responses", post(chat::responses::create)
-            .layer(DefaultBodyLimit::max(requests::INLINE_JSON_BYTES)))
+        .route("/v1/chat/completions", post(chat::complete).layer(DefaultBodyLimit::max(chat::MAX_CHAT_BODY)))
+        .route("/v1/responses", post(chat::responses::create).layer(DefaultBodyLimit::max(chat::MAX_CHAT_BODY)))
+        .route("/v1/messages", post(chat::anthropic::create).layer(DefaultBodyLimit::max(chat::MAX_CHAT_BODY)))
+        .route("/v1/inference", post(plugin_inference::create).layer(DefaultBodyLimit::max(256 * 1024)))
+        .route("/v1/inference/batches", post(plugin_batches::create).layer(DefaultBodyLimit::max(256 * 1024)))
+        .route("/v1/inference/batches/:id", get(plugin_batches::detail))
+        .route("/v1/assets", post(operation_assets::upload))
+        .route("/v1/assets/:asset_id", get(operation_assets::metadata))
         .route("/v1/requests", get(handlers::list).post(handlers::submit)
             .layer(DefaultBodyLimit::max(requests::INLINE_JSON_BYTES)))
         .route("/v1/model-requests", get(handlers::model_list).post(handlers::submit)
@@ -320,6 +392,7 @@ fn router(config: DemoConfig) -> Router<AppState> {
         .route("/v1/model-requests/:id/cancel", post(handlers::model_cancel))
         .route("/v1/model-requests/:id/result", get(handlers::result))
         .route("/v1/model-requests/:id/artifacts/:slot", get(artifacts::download))
+        .route("/v1/requests/receipt", get(handlers::recover_receipt))
         .route("/v1/requests/:id", get(handlers::detail))
         .route("/v1/requests/:id/location", get(request_location::get))
         .route("/v1/requests/:id/events", get(handlers::events))
@@ -334,13 +407,30 @@ fn router(config: DemoConfig) -> Router<AppState> {
         .route("/v1/requests/:id/content/retrieve", post(content_history::retrieve))
         .route("/v1/requests/:id/content/artifacts/:slot", get(artifacts::download_archived))
         .route("/v1/requests/:id/artifacts/:slot", get(artifacts::download))
+        .route("/v1/requests/:id/artifacts/:slot/metadata", get(operation_assets::artifact_metadata))
         .route("/v1/requests/:id/cancel", post(handlers::cancel))
         .route("/v1/usage", get(usage::report))
+        .route("/v1/admin/accounts", get(admin_usage::accounts))
+        .route("/v1/admin/accounts/:account/projects", get(admin_usage::projects))
+        .route("/v1/admin/accounts/:account/projects/:project/keys", get(admin_usage::keys))
         .route("/v1/exports", get(exports::list).post(exports::create))
         .route("/v1/exports/events", get(exports::feed))
         .route("/v1/exports/:id", get(exports::detail))
         .route("/v1/exports/:id/data", get(exports::data))
         .route("/v1/projects", get(projects::list).post(projects::create))
+        .route("/v1/admin/cost-reconciliation", get(cost_reconciliation::admin::list))
+        .route(
+            "/v1/admin/cost-reconciliation/:request/rate-verification",
+            get(cost_reconciliation::rate_verification::get)
+                .post(cost_reconciliation::rate_verification::verify)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/v1/admin/cost-reconciliation/:request/reviews",
+            get(cost_reconciliation::admin::history)
+                .post(cost_reconciliation::admin::review)
+                .layer(DefaultBodyLimit::max(4096)),
+        )
         .route(
             "/v1/projects/:project/requests/:request/settlements",
             get(settlements::list).post(settlements::record),
@@ -395,6 +485,7 @@ fn router(config: DemoConfig) -> Router<AppState> {
         router
     };
     let router = router
+        .layer(Extension(config.commerce))
         .layer(Extension(config.readiness))
         .layer(Extension(config.catalog))
         .layer(Extension(config.quote_seals))
@@ -402,6 +493,10 @@ fn router(config: DemoConfig) -> Router<AppState> {
         .layer(Extension(config.webhooks.clone()));
     let router = match config.webhooks {
         Some(config) => router.merge(webhooks::router(config)),
+        None => router,
+    };
+    let router = match config.checkout {
+        Some(checkout) => router.merge(commerce::routes(checkout)),
         None => router,
     };
     let archive_storage = config.archives.clone();
@@ -443,6 +538,9 @@ pub(crate) fn spawn_background_tasks(pool: db::PgPool, config: &DemoConfig) {
     Arc::clone(&config.readiness).observe_database(pool.clone());
     // Worker replicas also evaluate rates when admitting workflow steps.
     config.catalog.spawn();
+    if let Some(checkout) = &config.checkout {
+        Arc::clone(checkout).spawn(config.readiness.shutdown().cancellation_token());
+    }
     if let Some(storage) = config.providers.as_ref().and_then(|runtime| runtime.artifact_storage.as_ref()) {
         Arc::clone(storage).spawn(pool.clone(), Arc::clone(&config.readiness), config.role.runs_workers());
     }
@@ -451,6 +549,9 @@ pub(crate) fn spawn_background_tasks(pool: db::PgPool, config: &DemoConfig) {
         return;
     }
     workflows::spawn(pool.clone(), config);
+    cost_reconciliation::spawn(
+        pool.clone(), config.fal_billing.clone(), config.providers.clone(), Arc::clone(&config.readiness),
+    );
     if let Some(webhooks) = &config.webhooks {
         webhooks::spawn(pool.clone(), Arc::clone(webhooks), Arc::clone(&config.readiness));
     }
@@ -501,6 +602,7 @@ async fn maintain(pool: &db::PgPool) -> sqlx::Result<()> {
     db_queries::gateway_requests::queue_cooldowns::purge_expired(pool).await?;
     db_queries::gateway_webhooks::cooldowns::purge_expired(pool).await?;
     db_queries::gateway_requests::artifacts::purge_expired(pool).await?;
+    db_queries::gateway_requests::assets::purge_expired(pool).await?;
     db_queries::gateway_requests::chat_streams::purge_expired(pool).await?;
     Ok(())
 }

@@ -9,6 +9,8 @@ export function usageRequestsLink(scope: ProjectScope, report: UsageReport, grou
   });
   if (report.client_ref) params.set("client_ref", report.client_ref);
   if (report.app_ref) params.set("app_ref", report.app_ref);
+  if (report.api_key_ref) params.set("api_key_ref", report.api_key_ref);
+  if (report.credential_id) params.set("credential_id", report.credential_id);
   if (report.provider) params.set("provider", report.provider);
   if (report.model) params.set("model", report.model);
 
@@ -24,6 +26,10 @@ export function usageRequestsLink(scope: ProjectScope, report: UsageReport, grou
         } else params.set(reference, key);
         break;
       }
+      case "api_key":
+        if (key === null) params.set("api_key_unattributed", "true");
+        else params.set("api_key_ref", key);
+        break;
       case "provider":
         if (key !== null) params.set("provider", key);
         break;

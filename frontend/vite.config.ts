@@ -8,6 +8,7 @@ const releaseAssets = [
   { fileName: "docs/openapi.json", source: path.resolve(__dirname, "../contracts/openapi.json") },
   { fileName: "catalog/artcraft-v1.json", source: path.resolve(__dirname, "../catalog/artcraft-v1.json") },
 ];
+const sourceRevision = process.env.TOKENCRAFT_SOURCE_REVISION;
 
 function releaseAssetPlugin(): Plugin {
   let launcherApi = false;
@@ -22,14 +23,9 @@ function releaseAssetPlugin(): Plugin {
       }
     },
     buildStart() {
-      const configuredRevision = process.env.TOKENCRAFT_SOURCE_REVISION;
-      const deploymentRevision = process.env.VERCEL_GIT_COMMIT_SHA;
-      revision = configuredRevision || deploymentRevision;
-      if (configuredRevision && deploymentRevision && configuredRevision !== deploymentRevision) {
-        this.error("TOKENCRAFT_SOURCE_REVISION and VERCEL_GIT_COMMIT_SHA must match.");
-      }
+      revision = sourceRevision;
       if (!revision && process.env.TOKENCRAFT_REQUIRE_SOURCE_REVISION === "1") {
-        this.error("A hosted console build needs a source revision. Expose Vercel system variables or set TOKENCRAFT_SOURCE_REVISION.");
+        this.error("Set TOKENCRAFT_SOURCE_REVISION for a revision-verified console build.");
       }
       if (revision && (revision.length !== 40 || !/^[a-f0-9]{40}$/.test(revision))) {
         this.error("Use a full lowercase Git SHA for the source revision.");
@@ -47,10 +43,10 @@ function releaseAssetPlugin(): Plugin {
         let assetsSha256: Record<string, string> | undefined;
         if (!launcherApi) {
           const index = bundle["index.html"];
-          if (index?.type !== "asset") this.error("The hosted console build is missing index.html.");
+          if (index?.type !== "asset") this.error("The console build is missing index.html.");
           indexSha256 = createHash("sha256").update(index.source).digest("hex");
           const files = Object.keys(bundle).filter((name) => /\.(js|css)$/.test(name)).sort();
-          if (!files.length) this.error("The hosted console build is missing its JavaScript and CSS.");
+          if (!files.length) this.error("The console build is missing its JavaScript and CSS.");
           assetsSha256 = Object.fromEntries(files.map((name) => {
             const file = bundle[name];
             return [name, createHash("sha256").update(file.type === "chunk" ? file.code : file.source).digest("hex")];
@@ -72,6 +68,9 @@ function releaseAssetPlugin(): Plugin {
 }
 
 export default defineConfig({
+  define: {
+    __TOKENCRAFT_SOURCE_REVISION__: JSON.stringify(sourceRevision || null),
+  },
   plugins: [
     react(),
     releaseAssetPlugin(),

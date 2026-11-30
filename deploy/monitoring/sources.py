@@ -17,6 +17,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from plugin_traffic import parse_sample as plugin_sample
 
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
+REQUEST_ID = re.compile(r"req_[a-zA-Z0-9]{26}")
 SECRET = re.compile(r"[A-Za-z0-9_-]{32,128}")
 DIGEST = re.compile(r"[0-9a-f]{64}")
 INSTANCE_ID = re.compile(r"[0-9a-f]{32}")
@@ -26,7 +27,7 @@ REPLICA_ROLES = {"gateway": "api", "worker": "worker", "combined": "combined"}
 CHECKS = {"database", "migrations", "worker", "provider_worker", "artifact_storage"}
 CHECK_STATES = {"checking", "ready", "unavailable", "not_configured", "external"}
 DRAIN_COUNTS = ("unresolved_requests", "active_workflows", "pending_webhooks")
-DRAIN_LIMIT = 5001
+QUEUE_SAMPLE_LIMIT = 5001
 GPU_FIELDS = {
     "DCGM_FI_DEV_GPU_UTIL": ("gpu_utilization_percent", max, 0, 100),
     "DCGM_FI_DEV_GPU_TEMP": ("gpu_temperature_celsius", max, 0, 150),
@@ -40,6 +41,13 @@ BEGIN READ ONLY;
 SET LOCAL statement_timeout = '2500ms';
 SELECT tokencraft_monitor.sample(:'providers'::jsonb, :'targets'::jsonb, :'bindings'::jsonb,
        :'reserve'::integer, nullif(:'account',''), nullif(:'project',''));
+COMMIT;
+"""
+PSQL_INSPECT_REQUEST = """
+BEGIN READ ONLY;
+SET LOCAL statement_timeout = '2500ms';
+SELECT coalesce(tokencraft_monitor.inspect_request(:'request_id', nullif(:'account',''),
+       nullif(:'project','')), 'null'::jsonb);
 COMMIT;
 """
 
@@ -427,6 +435,32 @@ def observe_target(target, read=read_probe):
     return result, bindings
 
 
+def database_json(psql, cell, settings, query, max_bytes):
+    cmd = [psql, "-XqAtw", "-d", "service=" + cell["pg_service"], "-v", "ON_ERROR_STOP=1"]
+    for name, value in settings.items():
+        cmd.extend(("-v", f"{name}={value}"))
+    libpq_environment = {key: value for key, value in os.environ.items()
+                          if key.startswith("PG") or key in {"PATH", "LANG", "LC_ALL"}}
+    result = subprocess.run(cmd, input=query, capture_output=True, text=True, timeout=5, env=libpq_environment)
+    if result.returncode or len(result.stdout) > max_bytes:
+        raise ValueError("database observation unavailable")
+    return json.loads(result.stdout)
+
+
+def inspect_request(psql, cell, scope, request_id):
+    if not REQUEST_ID.fullmatch(request_id):
+        raise ValueError("invalid request id")
+    record = database_json(psql, cell, {
+        "request_id": request_id,
+        "account": scope.get("account", ""),
+        "project": scope.get("project", ""),
+    }, PSQL_INSPECT_REQUEST, 16384)
+    if record is not None and (not isinstance(record, dict) or record.get("version") != 1
+                               or record.get("request_id") != request_id):
+        raise ValueError("unexpected request observation")
+    return record
+
+
 def sample_database(psql, cell, targets, bindings, scope):
     settings = {
         "providers": json.dumps(cell["providers"]),
@@ -437,16 +471,8 @@ def sample_database(psql, cell, targets, bindings, scope):
         "account": scope.get("account", ""),
         "project": scope.get("project", ""),
     }
-    cmd = [psql, "-XqAtw", "-d", "service=" + cell["pg_service"], "-v", "ON_ERROR_STOP=1"]
-    for name, value in settings.items():
-        cmd.extend(("-v", f"{name}={value}"))
     started = time.monotonic()
-    libpq_environment = {key: value for key, value in os.environ.items()
-                          if key.startswith("PG") or key in {"PATH", "LANG", "LC_ALL"}}
-    result = subprocess.run(cmd, input=PSQL_SAMPLE, capture_output=True, text=True, timeout=5, env=libpq_environment)
-    if result.returncode or len(result.stdout) > 524288:
-        raise ValueError("database sample unavailable")
-    sample = json.loads(result.stdout)
+    sample = database_json(psql, cell, settings, PSQL_SAMPLE, 524288)
     if not isinstance(sample, dict) or sample.get("window_seconds") != 900:
         raise ValueError("unexpected database sampler response")
     maintenance = sample.get("maintenance")
@@ -456,7 +482,7 @@ def sample_database(psql, cell, targets, bindings, scope):
         drain = maintenance.get("drain")
         if maintenance["paused"]:
             if not isinstance(drain, dict) or any(type(drain.get(key)) is not int
-                    or not 0 <= drain[key] <= DRAIN_LIMIT for key in DRAIN_COUNTS):
+                    or not 0 <= drain[key] <= QUEUE_SAMPLE_LIMIT for key in DRAIN_COUNTS):
                 raise ValueError("invalid cell drain counts")
         elif drain is not None:
             raise ValueError("unexpected cell drain counts")

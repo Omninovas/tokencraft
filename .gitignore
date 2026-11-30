@@ -1,5 +1,7 @@
 /target/
 /.tokencraft-dev/
+/.tokencraft-hosted/
+/.tokencraft-fixture/
 .env
 .env.*
 *.log

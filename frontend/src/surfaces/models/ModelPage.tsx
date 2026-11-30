@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { ArrowLeft, BarChart3, Bot, FileText, LayoutGrid, Play } from "lucide-react";
 import { Badge, Button, Card, Container } from "@/components/ui";
@@ -16,6 +16,9 @@ import { examplesForModel } from "@/lib/gallery";
 import { suiteForModel } from "@/lib/model-examples";
 import { cn } from "@/lib/cn";
 import { apiReferencePath } from "@/surfaces/marketing/api-reference-path";
+import { comparisonApi, type ModelCatalog, type OperationProfile } from "@/surfaces/comparison/api";
+import { CapabilityDetails } from "@/surfaces/comparison/CapabilityDetails";
+import { operationLabels, type OperationCapability, type OperationKind } from "@/lib/operation";
 
 const TABS = ["Overview", "Examples", "Playground", "API", "Changelog"] as const;
 type Tab = (typeof TABS)[number];
@@ -133,6 +136,7 @@ export default function ModelPage() {
                 </dl>
               </Card>
             </div>
+            <GatewayCapabilities key={model.slug} slug={model.slug} />
           </div>
         )}
 
@@ -174,6 +178,60 @@ export default function ModelPage() {
       )}
     </Container>
   );
+}
+
+type CapabilityShape = { capability: OperationCapability; presets: Set<string> };
+
+function GatewayCapabilities({ slug }: { slug: string }) {
+  const [model, setModel] = useState<ModelCatalog["models"][number]>();
+  const alias = slug.replaceAll("-", "_");
+  useEffect(() => {
+    const controller = new AbortController();
+    void comparisonApi.models(controller.signal).then(({ models }) => {
+      if (controller.signal.aborted) return;
+      setModel(models.find(({ id }) => id === slug || id === alias));
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [slug, alias]);
+  if (!model || (model.id !== slug && model.id !== alias)) return null;
+  const byOperation = new Map<OperationKind, Map<string, CapabilityShape>>();
+  function record(capability: OperationCapability, preset?: OperationProfile["workload"]) {
+    const shapes = byOperation.get(capability.kind) ?? new Map<string, CapabilityShape>();
+    const key = JSON.stringify(capability);
+    const shape = shapes.get(key) ?? { capability, presets: new Set<string>() };
+    if (preset) {
+      const values = preset.kind === "video"
+        ? [preset.resolution, preset.durations_seconds.map((seconds) => `${seconds}s`).join(", "), preset.aspect_ratios.join(", ")]
+        : [preset.aspect_ratios.join(", ")];
+      const label = values.filter(Boolean).join(" · ");
+      if (label) shape.presets.add(label);
+    }
+    shapes.set(key, shape);
+    byOperation.set(capability.kind, shapes);
+  }
+  for (const capability of model.capabilities ?? []) record(capability);
+  for (const profiles of Object.values(model.operation_profiles ?? {})) {
+    for (const { capability, workload } of profiles) record(capability, workload);
+  }
+  if (!byOperation.size) return null;
+  return <section>
+    <h2 className="font-display text-xl font-semibold">Gateway capabilities</h2>
+    <div className="mt-3 divide-y divide-border rounded-xl border border-border bg-surface">
+      {[...byOperation].map(([kind, shapes]) => (
+        <section key={kind} className="grid gap-2 px-4 py-3 sm:grid-cols-[10rem_minmax(0,1fr)]">
+          <h3 className="text-sm font-semibold">{operationLabels[kind] ?? kind.replaceAll("_", " ")}</h3>
+          <ul className="min-w-0 space-y-2 text-sm text-muted">
+            {[...shapes].map(([key, { capability, presets }]) => (
+              <li key={key} className="space-y-0.5">
+                <CapabilityDetails capability={capability} />
+                {[...presets].map((preset) => <p key={preset} className="break-words text-xs">{preset}</p>)}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  </section>;
 }
 
 function ModelExamples({ model, onRemix }: { model: Model; onRemix: (values: RemixValues) => void }) {

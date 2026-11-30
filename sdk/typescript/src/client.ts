@@ -11,8 +11,8 @@ import {
 } from "./workflows.js";
 import type { WorkflowEndpoint, WorkflowReceipt, WorkflowRun, WorkflowUpload } from "./workflows.js";
 import type {
-  ArtifactRef, AudioProviderResult, CallOptions, Catalog, ClientOptions, ImageProviderResult, ListOptions, MeshProviderResult, ModelCatalog, ModelListOptions, ProviderPath, ProviderResult, Quote, QuoteInput, QuoteOptions,
-  Receipt, RequestEvents, RequestPage, RequestTrace, RoutePreview, RoutePreviewOptions, SubmitOptions,
+  ArtifactRef, AudioProviderResult, CallOptions, Catalog, ClientOptions, GenerationAsset, ImageProviderResult, ListOptions, MeshProviderResult, ModelCatalog, ModelListOptions, ProviderPath, ProviderResult, Quote, QuoteInput, QuoteOptions,
+  InferenceBatch, InferenceOptions, InferenceProviderResult, InferenceRequest, Receipt, RequestEvents, RequestPage, RequestTrace, RoutePreview, RoutePreviewOptions, SubmitOptions,
   UsageOptions, UsageReport, VideoProviderResult, WaitOptions,
 } from "./types.js";
 
@@ -31,6 +31,9 @@ interface WireOptions extends CallOptions {
   accept?: string;
   retry?: RetryOperation;
   traceparent?: string;
+  clientRef?: string;
+  appRef?: string;
+  webhookSubscriptionId?: string;
 }
 
 export class TokenCraft {
@@ -71,6 +74,29 @@ export class TokenCraft {
     return this.#call("GET", path, { signal: options.signal, auth: scoped, cache: scoped ? "no-store" : undefined });
   }
 
+  /** Store bytes as a private project and client-scoped input for a subsequent quote. */
+  async uploadAsset(contentType: string, bytes: Uint8Array, options: CallOptions & { clientRef?: string } = {}): Promise<GenerationAsset> {
+    if (!validContentType(contentType) || !(bytes instanceof Uint8Array)
+        || bytes.byteLength === 0 || bytes.byteLength > 16 * 1024 * 1024) {
+      throw new TypeError("Supply a media type and 1 byte to 16 MiB of asset content.");
+    }
+    if (options.clientRef !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}$/.test(options.clientRef)) {
+      throw new TypeError("Supply a valid asset client reference.");
+    }
+    options.signal?.throwIfAborted();
+    const copy = Uint8Array.from(bytes);
+    const checksum = await sha256(copy);
+    const asset = await this.#call<GenerationAsset>("POST", "v1/assets", {
+      ...options, auth: true, cache: "no-store", binary: { bytes: copy.buffer, contentType, checksum },
+    });
+    if (!hasIdPrefix(asset.id, "asset_") || asset.content_type !== contentType
+        || asset.byte_length !== copy.byteLength || asset.sha256 !== checksum
+        || typeof asset.expires_at !== "string" || !Number.isFinite(Date.parse(asset.expires_at))) {
+      throw new TokenCraftError(201, "invalid_response", "The asset acknowledgement does not match the upload.");
+    }
+    return asset;
+  }
+
   quote(input: QuoteInput, options: QuoteOptions = {}): Promise<Quote> {
     const scoped = options.scope === "project" || (options.scope !== "public" && this.#apiKey !== undefined);
     if (!scoped && (options.clientRef !== undefined || options.offerId !== undefined)) {
@@ -104,17 +130,29 @@ export class TokenCraft {
         mesh_prompt: options.meshPrompt,
         chat_options: options.chatOptions,
       },
-    }).then(({ value: receipt, headers, status }) => {
-      const headerId = headers.get("TokenCraft-Request-Id");
-      if ((status !== 200 && status !== 202)
-        || !isRequestId(receipt.id)
-        || !hasIdPrefix(receipt.project_id, "proj_")
-        || receipt.status_url !== `/v1/requests/${receipt.id}`
-        || (headerId !== null && headerId !== receipt.id)) {
-        throw new TokenCraftError(status, "invalid_response", "The gateway returned an inconsistent native request receipt.");
-      }
-      return receipt;
-    });
+    }).then(nativeReceipt);
+  }
+
+  infer(body: InferenceRequest, options: InferenceOptions): Promise<Receipt> {
+    return this.#read<Receipt>("POST", "v1/inference", inferenceOptions(body, options)).then(nativeReceipt);
+  }
+
+  submitInferenceBatch(requests: InferenceRequest[], options: InferenceOptions): Promise<InferenceBatch> {
+    if (!Array.isArray(requests) || requests.length < 1 || requests.length > 32) {
+      throw new TypeError("Supply 1 to 32 inference requests.");
+    }
+    return this.#call<InferenceBatch>("POST", "v1/inference/batches", inferenceOptions({ requests }, options))
+      .then((batch) => checkedBatch(batch));
+  }
+
+  inferenceBatch(id: string, options: CallOptions & { clientRef?: string } = {}): Promise<InferenceBatch> {
+    if (!hasIdPrefix(id, "batch_")) throw new TypeError("Supply a valid TokenCraft batch ID.");
+    return this.#call<InferenceBatch>("GET", `v1/inference/batches/${id}`, { ...options, auth: true, cache: "no-store" })
+      .then((batch) => checkedBatch(batch, id));
+  }
+
+  inferenceResult(requestId: string, options: CallOptions = {}): Promise<InferenceProviderResult> {
+    return this.#call("GET", `${requestPath(requestId)}/result`, { ...options, auth: true, requestId });
   }
 
   get(requestId: string, options: CallOptions = {}): Promise<RequestTrace> {
@@ -349,7 +387,7 @@ export class TokenCraft {
     consume: (response: Response, id?: string) => Promise<T>, validator: string | null | undefined): Promise<GatewayRead<T | null>>;
   async #exchange<T>(method: string, path: string, options: WireOptions,
     consume: (response: Response, id?: string) => Promise<T>, validator?: string | null): Promise<GatewayRead<T | null>> {
-    const { auth, body, binary, key, requestId, signal, cache, accept, retry, traceparent } = options;
+    const { auth, body, binary, key, requestId, signal, cache, accept, retry, traceparent, clientRef, appRef, webhookSubscriptionId } = options;
     const headers = new Headers({ Accept: accept ?? "application/json" });
     if (auth) {
       if (!this.#apiKey) throw new TokenCraftError(0, "missing_key", "This operation requires a TokenCraft API key.", requestId);
@@ -362,6 +400,9 @@ export class TokenCraft {
       headers.set("Content-Type", "application/json");
     }
     if (key) headers.set("Idempotency-Key", key);
+    if (clientRef !== undefined) headers.set("X-TokenCraft-Client-Ref", clientRef);
+    if (appRef !== undefined) headers.set("X-TokenCraft-App-Ref", appRef);
+    if (webhookSubscriptionId !== undefined) headers.set("X-TokenCraft-Webhook-Subscription-Id", webhookSubscriptionId);
     if (traceparent !== undefined) headers.set("traceparent", traceparent);
     if (typeof validator === "string") headers.set("If-None-Match", validator);
     const encoded = binary?.bytes ?? (body === undefined ? undefined : JSON.stringify(body));
@@ -419,6 +460,34 @@ export class TokenCraft {
       request.close();
     }
   }
+}
+
+function inferenceOptions(body: object, options: InferenceOptions): WireOptions {
+  validateIdempotencyKey(options.idempotencyKey);
+  return {
+    ...options, body, auth: true, cache: "no-store", key: options.idempotencyKey, retry: "submission",
+    traceparent: options.traceparent === undefined ? undefined : validateTraceparent(options.traceparent),
+  };
+}
+
+function checkedBatch(batch: InferenceBatch, expectedId?: string): InferenceBatch {
+  if (!hasIdPrefix(batch.id, "batch_") || (expectedId !== undefined && batch.id !== expectedId)
+    || batch.status_url !== `/v1/inference/batches/${batch.id}`) {
+    throw new TokenCraftError(200, "invalid_response", "The gateway returned an inconsistent inference batch.");
+  }
+  return batch;
+}
+
+function nativeReceipt({ value: receipt, headers, status }: GatewayRead<Receipt>): Receipt {
+  const headerId = headers.get("TokenCraft-Request-Id");
+  if ((status !== 200 && status !== 202)
+    || !isRequestId(receipt.id)
+    || !hasIdPrefix(receipt.project_id, "proj_")
+    || receipt.status_url !== `/v1/requests/${receipt.id}`
+    || (headerId !== null && headerId !== receipt.id)) {
+    throw new TokenCraftError(status, "invalid_response", "The gateway returned an inconsistent native request receipt.");
+  }
+  return receipt;
 }
 
 function attemptLimit(attempts: number, option: string): number {

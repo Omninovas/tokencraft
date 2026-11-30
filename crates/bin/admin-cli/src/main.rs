@@ -74,6 +74,20 @@ async fn main() -> Result<()> {
             }
             ensure!(report.state.is_compatible(), "database schema requires operator review");
         }
+        "staff" => {
+            const USAGE: &str = "Usage: admin-cli staff <grant|revoke> USER_ID";
+            let granted = match args.next().as_deref() {
+                Some("grant") => true,
+                Some("revoke") => false,
+                _ => bail!("{USAGE}"),
+            };
+            let user_id = args.next().context(USAGE)?;
+            ensure!(args.next().is_none(), "{USAGE}");
+            let pool = connect(&cfg).await?;
+            ensure!(db::set_instance_staff(&pool, &user_id, granted).await?, "active user not found");
+            let action = if granted { "granted" } else { "revoked" };
+            println!("operator access {action} for {user_id}");
+        }
         "db-info" => {
             let pool = connect(&cfg).await?;
             let up = db::ping(&pool).await;
@@ -119,7 +133,7 @@ async fn main() -> Result<()> {
         }
         "" | "help" | "-h" | "--help" => {
             eprintln!(
-                "admin-cli <command>\n  --version        show the version and source revision\n  migrate [--pause-admissions]  apply pending migrations and optionally pause admissions\n  schema-status    inspect the database migration ledger without changing it\n  initialize-demo  initialize an empty demo or verify its existing schema\n  db-info          show db name, reachability, table count\n  admissions       inspect or change the cell admission state\n{ADMISSIONS_USAGE}"
+                "admin-cli <command>\n  --version        show the version and source revision\n  migrate [--pause-admissions]  apply pending migrations and optionally pause admissions\n  schema-status    inspect the database migration ledger without changing it\n  initialize-demo  initialize an empty demo or verify its existing schema\n  db-info          show db name, reachability, table count\n  admissions       inspect or change the cell admission state\n  staff <grant|revoke> USER_ID  manage instance operator access\n{ADMISSIONS_USAGE}"
             );
         }
         other => bail!("unknown command: {other} (try `help`)"),

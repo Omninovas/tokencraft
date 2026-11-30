@@ -60,7 +60,8 @@ impl Generation {
             Workload::Video { .. } => self.prompt.len() <= video::MAX_PROMPT_BYTES,
             Workload::Audio { .. } => self.prompt.len() <= 2048,
             Workload::Mesh { .. } => self.prompt.chars().count() <= 600,
-            Workload::Text { .. } => return Err(ApiError::BadRequest("use a media workload".into())),
+            Workload::Text { .. } | Workload::Inference { .. } =>
+                return Err(ApiError::BadRequest("use a media workload".into())),
         };
         if self.prompt.trim().is_empty() || !fits {
             return Err(ApiError::BadRequest("prompt is empty or exceeds the workload limit".into()));
@@ -68,12 +69,15 @@ impl Generation {
         self.model = public_model_id(&self.model).to_owned();
         let mut input = QuoteInput {
             data_requirements: None,
+            operation: None,
             min_quality: None,
             min_usage_accounts: None,
             model: self.model.clone(),
             workload: self.media.clone(),
             provider: None,
             preferred_providers: self.preferred_providers.clone(),
+            fallback_offer_ids: Vec::new(),
+            offer_thresholds: None,
             max_total_usd_nanos: Some(self.max_total_usd_nanos),
         };
         input.normalize()?;
@@ -198,7 +202,7 @@ impl Gateway {
                 }
                 Pricing::Audio { durations_seconds, format, .. } => Capability::Audio { durations_seconds, format },
                 Pricing::Mesh { format, .. } => Capability::Mesh { format },
-                Pricing::Text { .. } => continue,
+                Pricing::Text { .. } | Pricing::Inference { .. } => continue,
             };
             let choices = models.entry(public_model_id(&offer.model)).or_default();
             if !choices.contains(&capability) {
@@ -271,6 +275,8 @@ impl Gateway {
             audio_prompt: None,
             mesh_prompt: None,
             chat_options: Default::default(),
+            chat_parameters: Default::default(),
+            inference: None,
             stream: false,
         };
         let prompt = Some(input.intent.prompt);
@@ -279,7 +285,8 @@ impl Gateway {
             Workload::Video { .. } => admitted.video_prompt = prompt,
             Workload::Audio { .. } => admitted.audio_prompt = prompt,
             Workload::Mesh { .. } => admitted.mesh_prompt = prompt,
-            Workload::Text { .. } => return Err(ApiError::BadRequest("use a media workload".into())),
+            Workload::Text { .. } | Workload::Inference { .. } =>
+                return Err(ApiError::BadRequest("use a media workload".into())),
         }
         let (receipt, duplicate) = requests::submit(
             &self.state.pool, &self.catalog, None, self.providers.as_deref(), Some(&self.quote_seals), &access,

@@ -3,11 +3,12 @@ import type { DragEvent, ReactNode } from "react";
 
 import { modelName, primitiveIcons } from "./ComponentLibrary";
 import type { Graph, Primitive, Step, ValueKind } from "./types";
-import { canWire, inputPort, outputPort, readWire, sourceKind, sourceName, sourcePort, stepOutput, stepSettings, wireSources,
+import { canWire, guardSetting, inputPort, outputPort, readWire, sourceKind, sourceName, sourcePort, stepOutput, stepSettings, stepWires, wireSources,
   MOVE_TRANSFER, WIRE_TRANSFER, type WireSource, type WireTarget } from "./wiring";
 
 type Wiring = {
   graph: Graph;
+  logic: boolean;
   source?: WireSource;
   choose: (source: WireSource, activate?: boolean) => void;
   connect: (source: WireSource, target: WireTarget) => void;
@@ -16,17 +17,18 @@ type Wiring = {
 };
 
 const kindLabel: Record<ValueKind, string> = {
-  text: "Text", integer: "Integer", parameter: "Tool parameter",
+  text: "Text", boolean: "Boolean", integer: "Integer", parameter: "Tool parameter",
   image: "Image", video: "Video", audio: "Audio", media: "Media",
   metadata: "Metadata", mesh: "Mesh", document: "Document", archive: "Archive",
 };
 
-function SourcePort({ wire, source, kind, label, details }: {
-  wire: Wiring; source: WireSource; kind: ValueKind; label: string; details?: string;
+function SourcePort({ wire, source, kind, label, details, ariaLabel = label }: {
+  wire: Wiring; source: WireSource; kind: ValueKind; label: string; details?: string; ariaLabel?: string;
 }) {
   const id = sourcePort(source);
-  return <button className="wf-port wf-port-out" data-kind={kind} data-wire-port={id} type="button"
-    aria-label={`Wire from ${label}`} aria-pressed={!!wire.source && sourcePort(wire.source) === id}
+  return <button className="wf-port wf-port-out" data-kind={kind} data-wire-port={id}
+    data-outcome={source.source === "step" ? source.outcome : undefined} type="button"
+    aria-label={`Wire from ${ariaLabel}`} aria-pressed={!!wire.source && sourcePort(wire.source) === id}
     draggable onDragStart={(event) => {
       event.dataTransfer.setData(WIRE_TRANSFER, id);
       event.dataTransfer.effectAllowed = "link";
@@ -53,10 +55,11 @@ function acceptWire(event: DragEvent<HTMLButtonElement>) {
 function TargetPort({ wire, target }: { wire: Wiring; target: WireTarget }) {
   const { step, setting } = target;
   const binding = step.settings[setting.name];
-  const sources = wireSources(binding).flatMap((source) => sourceName(wire.graph, source) ?? []);
+  const sources = stepWires(step, setting.name).flatMap((source) => sourceName(wire.graph, source) ?? []);
   const connected = sources.length > 0;
+  const guard = setting.name === guardSetting.name ? step.when : undefined;
   const ready = wire.source && canWire(wire.graph, wire.source, target);
-  const needsValue = !binding || (binding.source === "fixed" && typeof binding.value === "string" && !binding.value.trim())
+  const needsValue = (!binding && !guard) || (binding.source === "fixed" && typeof binding.value === "string" && !binding.value.trim())
     || (binding.source === "template" && !binding.text.trim())
     || ((binding.source === "step" || binding.source === "request") && !connected);
   return <button className="wf-port wf-port-in" data-kind={setting.kind} data-wire-port={inputPort(step.id, setting.name)}
@@ -66,7 +69,7 @@ function TargetPort({ wire, target }: { wire: Wiring; target: WireTarget }) {
     onClick={() => wire.source ? wire.connect(wire.source, target) : wire.inspect(step.id, setting.name)}
     onDragOver={acceptWire} onDrop={(event) => wireDrop(event, (source) => wire.connect(source, target))}>
     <i aria-hidden="true" /><span>{setting.label}</span>
-    <small>{needsValue ? (setting.required ? "Required" : "Optional") : connected ? "Wired" : binding?.source === "fixed" ? "Fixed" : "Set"}</small>
+    <small>{needsValue ? (setting.required ? "Required" : "Optional") : connected ? (guard ? (guard.outcome ? "True" : "False") : "Wired") : binding?.source === "fixed" ? "Fixed" : "Set"}</small>
   </button>;
 }
 
@@ -115,15 +118,19 @@ export function StepCard({ step, primitive, wire, selected, spatial }: {
   step: Step; primitive?: Primitive; wire: Wiring; selected: boolean; spatial: boolean;
 }) {
   const Icon = primitiveIcons[step.kind];
-  const settings = stepSettings(step, primitive?.settings);
+  const inputs = stepSettings(step, primitive?.settings);
+  const settings = wire.logic ? [...inputs, guardSetting] : inputs;
   const output = stepOutput(step);
+  const choosingBranch = wire.source?.source === "step" && wire.source.outcome !== undefined;
   const shown = (setting: Primitive["settings"][number]) => setting.required
-    || wireSources(step.settings[setting.name]).length > 0;
+    || stepWires(step, setting.name).length > 0
+    || (setting.name === guardSetting.name && choosingBranch && wire.source?.source === "step" && wire.source.step !== step.id);
   const visible = settings.filter(shown);
   const optional = settings.filter((setting) => !shown(setting));
   return <>
     <Header icon={<span className={`wf-node-icon wf-node-${step.kind}`}><Icon size={16} /></span>}
-      title={step.title} subtitle={step.kind === "tool" ? step.model : modelName(step.model)} selected={selected} onClick={() => wire.inspect(step.id)}
+      title={step.title} subtitle={step.kind === "tool" ? step.model
+        : step.kind === "condition" ? "Decision" : step.kind === "select" ? "Branch result" : modelName(step.model)} selected={selected} onClick={() => wire.inspect(step.id)}
       move={spatial ? (event) => {
         const bounds = event.currentTarget.getBoundingClientRect();
         event.dataTransfer.setData(MOVE_TRANSFER, JSON.stringify({
@@ -139,8 +146,13 @@ export function StepCard({ step, primitive, wire, selected, spatial }: {
       </details>}
     </div>
     <footer className="wf-node-result">
+      {step.kind === "condition" && <div className="wf-branch-ports">
+        {([true, false] as const).map((outcome) => <SourcePort key={String(outcome)} wire={wire}
+          source={{ source: "step", step: step.id, outcome }} kind="boolean" label={outcome ? "True" : "False"}
+          ariaLabel={`${step.title} · ${outcome ? "True" : "False"} branch`} />)}
+      </div>}
       {output && <SourcePort wire={wire} source={{ source: "step", step: step.id }}
-        kind={output} label={`${step.title} output`} details={kindLabel[output]} />}
+        kind={output} label={step.kind === "condition" ? "Result" : `${step.title} output`} ariaLabel={`${step.title} output`} details={kindLabel[output]} />}
     </footer>
   </>;
 }
@@ -155,7 +167,7 @@ export function OutputCard({ wire, selected }: { wire: Wiring; selected: boolean
       {outputs.map(([name, id]) => {
         const kind = sourceKind(wire.graph, { source: "step", step: id });
         return <button className="wf-port wf-port-in" key={name} type="button" data-kind={kind}
-          data-wire-port={outputPort(name)} data-connected={!!kind} data-ready={wire.source?.source === "step" || undefined}
+          data-wire-port={outputPort(name)} data-connected={!!kind} data-ready={(wire.source?.source === "step" && wire.source.outcome === undefined) || undefined}
           aria-label={`Wire to response · ${name}`}
           onClick={() => wire.source ? wire.expose(wire.source, name) : wire.inspect()}
           onDragOver={acceptWire} onDrop={(event) => wireDrop(event, (source) => wire.expose(source, name))}>

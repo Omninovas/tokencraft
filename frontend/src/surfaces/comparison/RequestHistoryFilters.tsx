@@ -81,6 +81,22 @@ export function RequestHistoryFilters({ applied, boundClient, providers = [], on
           Unattributed apps only
         </label>
       </div>
+      <div className="space-y-2 text-xs font-medium">
+        <label className="block space-y-1">API key reference
+          <Input value={draft.api_key_ref ?? ""} maxLength={64} disabled={Boolean(draft.api_key_unattributed)}
+            spellCheck={false} onChange={(event) => update("api_key_ref", event.target.value.trim())} />
+        </label>
+        <label className="flex items-center gap-2">
+          <input type="checkbox" checked={Boolean(draft.api_key_unattributed)} className="accent-brand"
+            onChange={(event) => setDraft({ ...draft, api_key_ref: undefined, credential_id: undefined,
+              api_key_unattributed: event.target.checked ? "true" : undefined })} />
+          Requests without an API key
+        </label>
+      </div>
+      <label className="space-y-1 text-xs font-medium">Credential ID
+        <Input value={draft.credential_id ?? ""} maxLength={64} disabled={Boolean(draft.api_key_unattributed)}
+          spellCheck={false} onChange={(event) => update("credential_id", event.target.value.trim())} />
+      </label>
       <label className="space-y-1 text-xs font-medium">Trace ID
         <Input value={draft.trace_id ?? ""} maxLength={32} pattern="[0-9a-f]{32}" spellCheck={false}
           placeholder="Gateway or caller trace ID" className="font-mono"

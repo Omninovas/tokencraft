@@ -1,4 +1,5 @@
 import type { Provider } from "./gateway";
+import type { OperationKind, OutputOptions } from "./operation";
 
 export const policyRequestTimeoutMs = 10_000;
 
@@ -69,6 +70,7 @@ export type ActiveRequests = {
 export type RoutingPolicy = {
   advisor_enabled?: boolean;
   data_requirements?: DataRequirements;
+  output_defaults?: Partial<Record<OperationKind, OutputOptions>>;
   defaults: Bounds;
   limits: Bounds;
   offer_overrides: Record<string, { max_relative_error_bps: number }>;

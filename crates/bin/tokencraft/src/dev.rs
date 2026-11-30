@@ -1,4 +1,5 @@
 mod console;
+mod doctor;
 mod packaged;
 mod profile;
 mod workflow_tools;
@@ -35,11 +36,13 @@ const BINDINGS: &[u8] = include_bytes!("../../../../examples/connector/bindings.
 const HELP: &str = "Usage: tokencraft dev [OPTIONS]
 
 Start a local TokenCraft gateway, PostgreSQL cluster, and bundled example connector.
+Use tokencraft doctor [OPTIONS] to check the same configuration before starting.
 Use tokencraft mapping --help to manage provider field mappings.
 Use tokencraft backup --help to back up or restore stopped dev state.
 Use tokencraft --version to inspect the launcher build.
 
 Options:
+  --fixture             Use only the synthetic connector and default to .tokencraft-fixture
   --state-dir PATH      Private state directory (default: .tokencraft-dev)
   --profile DIR         Use a reviewed catalog, bindings and rate feed from DIR
   --api-port PORT       Gateway API port (default: 4000)
@@ -55,6 +58,7 @@ Options:
 ";
 
 struct Options {
+    fixture: bool,
     state_dir: PathBuf,
     api_port: u16,
     connector_port: u16,
@@ -71,6 +75,7 @@ struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            fixture: false,
             state_dir: PathBuf::from(".tokencraft-dev"),
             api_port: 4000,
             connector_port: 4019,
@@ -100,6 +105,14 @@ pub(crate) fn main() -> Result<()> {
         Some("restore") => crate::backup::run(args, crate::backup::Action::Restore)?,
         Some("checkpoint") => crate::backup::run(args, crate::backup::Action::Checkpoint)?,
         Some("example-connector") => connector::serve_example(args)?,
+        Some("doctor") => {
+            if let Some(options) = parse(args)? {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(doctor::check(&options))?;
+            }
+        }
         Some("dev") => {
             if let Some(options) = parse(args)? {
                 tokio::runtime::Builder::new_multi_thread()
@@ -124,6 +137,7 @@ pub(crate) fn main() -> Result<()> {
 
 fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> {
     let mut options = Options::default();
+    let mut state_dir_set = false;
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -134,7 +148,11 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> {
                 print!("{HELP}");
                 return Ok(None);
             }
-            Some("--state-dir") => options.state_dir = value()?.into(),
+            Some("--fixture") => options.fixture = true,
+            Some("--state-dir") => {
+                options.state_dir = value()?.into();
+                state_dir_set = true;
+            }
             Some("--api-port") => options.api_port = parse_port(value()?)?,
             Some("--connector-port") => options.connector_port = parse_port(value()?)?,
             Some("--db-port") => options.db_port = parse_port(value()?)?,
@@ -149,6 +167,17 @@ fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Option<Options>> {
                 "unknown option {}. Use tokencraft --help",
                 arg.to_string_lossy()
             ),
+        }
+    }
+    if options.fixture {
+        ensure!(
+            options.profile.is_none()
+                && options.webhook_config.is_none()
+                && options.workflow_tools.is_none(),
+            "--fixture uses only the bundled connector. Omit --profile, --webhook-config, and --workflow-tools"
+        );
+        if !state_dir_set {
+            options.state_dir = PathBuf::from(".tokencraft-fixture");
         }
     }
     let mut ports = vec![options.api_port, options.db_port, options.web_port];
@@ -189,6 +218,10 @@ async fn run(mut options: Options) -> Result<()> {
         None => None,
     };
     let state = State::open(&options.state_dir)?;
+    if options.fixture {
+        eprintln!("Fixture state  {}", state.root.display());
+        eprintln!("PostgreSQL log {}", state.root.join("postgres.log").display());
+    }
     for port in [options.api_port, options.db_port] {
         TcpListener::bind((HOST, port))
             .with_context(|| format!("loopback port {port} is unavailable"))?;
@@ -401,13 +434,7 @@ async fn gateway_binary<'a>(
             .canonicalize()
             .context("resolve the specified gateway binary");
     }
-    let cwd = env::current_dir()?;
-    let Some(workspace) = cwd.ancestors().find(|directory| {
-        directory.join("Cargo.toml").is_file()
-            && directory
-                .join("crates/bin/api-gateway/Cargo.toml")
-                .is_file()
-    }) else {
+    let Some(workspace) = source_workspace()? else {
         let gateway = env::current_exe()?.with_file_name("api-gateway");
         ensure!(
             gateway.is_file(),
@@ -459,6 +486,14 @@ async fn gateway_binary<'a>(
     gateway.context("Cargo did not report an api-gateway executable")
 }
 
+fn source_workspace() -> Result<Option<PathBuf>> {
+    let cwd = env::current_dir()?;
+    Ok(cwd.ancestors().find(|directory| {
+        directory.join("Cargo.toml").is_file()
+            && directory.join("crates/bin/api-gateway/Cargo.toml").is_file()
+    }).map(PathBuf::from))
+}
+
 async fn wait_for_gateway(gateway: &mut Child, port: u16) -> Result<()> {
     let url = format!("http://{HOST}:{port}/ready");
     let client = reqwest::Client::builder()
@@ -490,6 +525,22 @@ async fn wait_for_gateway(gateway: &mut Child, port: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixture_has_separate_default_state_and_refuses_external_configuration() {
+        let parse_args = |args: &[&str]| parse(args.iter().copied().map(OsString::from));
+        let regular = parse_args(&[]).unwrap().unwrap();
+        let fixture = parse_args(&["--fixture"]).unwrap().unwrap();
+        assert!(!regular.fixture);
+        assert_eq!(regular.state_dir, PathBuf::from(".tokencraft-dev"));
+        assert!(fixture.fixture);
+        assert_eq!(fixture.state_dir, PathBuf::from(".tokencraft-fixture"));
+        let custom = parse_args(&["--state-dir", "scratch", "--fixture"]).unwrap().unwrap();
+        assert_eq!(custom.state_dir, PathBuf::from("scratch"));
+        for option in ["--profile", "--webhook-config", "--workflow-tools"] {
+            assert!(parse_args(&["--fixture", option, "config"]).is_err());
+        }
+    }
 
     #[test]
     fn reviewed_profiles_can_use_the_unused_example_port_for_the_api() {

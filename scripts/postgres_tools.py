@@ -32,11 +32,14 @@ def create_tls_files(directory, run):
     ca, key, certificate = (directory / name for name in ("ca.pem", "server.key", "server.pem"))
     run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
         "-subj", "/CN=Disposable TokenCraft PostgreSQL CA", "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign", "-addext", "subjectKeyIdentifier=hash",
         "-keyout", directory / "ca.key", "-out", ca)
     run("openssl", "req", "-new", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=localhost",
         "-keyout", key, "-out", directory / "server.csr")
     extensions = directory / "extensions"
-    extensions.write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n")
+    extensions.write_text("subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n"
+                          "basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\n"
+                          "authorityKeyIdentifier=keyid,issuer\nsubjectKeyIdentifier=hash\n")
     run("openssl", "x509", "-req", "-in", directory / "server.csr", "-CA", ca, "-CAkey", directory / "ca.key",
         "-CAcreateserial", "-days", "1", "-extfile", extensions, "-out", certificate)
     return ca, key, certificate

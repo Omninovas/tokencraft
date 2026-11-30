@@ -35,6 +35,10 @@ pub(super) fn prepare(source: WorkflowRunId, previous: State, next: &State, plan
     let mut pending = BTreeMap::new();
     // The plan is in dependency order. A changed input invalidates all downstream outputs.
     for node in &plan.nodes {
+        // Re-evaluate decisions and aliases in order. Reuse remains available for independent work.
+        if node.kind.is_logic() {
+            continue;
+        }
         let unchanged = node.request_inputs().into_iter().all(|field| {
             old.get(field).zip(new.get(field)).is_some_and(|(before, after)| before == after)
         });
@@ -62,14 +66,15 @@ pub(super) async fn materialize(
             tool_execution::copy_artifact(runtime, row, source, node).await.map(Some)
         }
         Output::Tool { .. } => Err(runner::unavailable()),
-        Output::Image { request_id } | Output::Video { request_id } => {
-            artifacts::read_verified(ScopedDownload {
+        Output::Image { request_id } | Output::Video { request_id } | Output::Audio { request_id } => {
+            artifacts::read_input_verified(ScopedDownload {
                 pool: &runtime.pool, scope: runner::scope(row), runtime: runtime.providers.as_deref(),
                 request: request_id, slot: 0,
             }).await?;
             Ok(None)
         }
         Output::Text { .. } | Output::Fixture { .. } => Ok(None),
+        Output::Boolean { .. } => Err(runner::unavailable()),
     }
 }
 

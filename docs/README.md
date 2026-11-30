@@ -4,6 +4,7 @@ The console opens the docs at `/docs`, the searchable operation reference at `/d
 
 ## Build with the API
 
+- [Generate your first image locally](quickstart.md)
 - [Follow a request from quote to delivery](api-schema.md)
 - [Read and export the API contracts](api-contracts.md)
 - [Run a private workflow](workflows.md)
@@ -13,6 +14,7 @@ The console opens the docs at `/docs`, the searchable operation reference at `/d
 
 - [Run provider plugins or configure compute endpoints](../plugins/providers/README.md)
 - [Connect providers and curate the catalog](provider-connectors.md)
+- [Enable personal BYOK for a deployed connector](consumer-provider-connections.md)
 - [Map primitives to provider APIs](provider-mapping.md)
 - [Attach optional media tool packs](media-tools.md)
 

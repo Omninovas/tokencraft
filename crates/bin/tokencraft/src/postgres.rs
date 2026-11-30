@@ -276,7 +276,7 @@ async fn connect(url: &str) -> sqlx::Result<db::PgPool> {
         .await
 }
 
-async fn postgres_tools() -> Result<PathBuf> {
+pub(crate) async fn postgres_tools() -> Result<PathBuf> {
     let search_path = env::var_os("PATH").unwrap_or_default();
     if let Some(tools) = env::split_paths(&search_path)
         .filter_map(|directory| directory.canonicalize().ok())
@@ -304,7 +304,7 @@ async fn postgres_tools() -> Result<PathBuf> {
     Ok(tools)
 }
 
-fn executable(path: &Path) -> bool {
+pub(crate) fn executable(path: &Path) -> bool {
     path.metadata()
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }

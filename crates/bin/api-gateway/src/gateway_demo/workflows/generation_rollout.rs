@@ -11,6 +11,7 @@ use serde::Serialize;
 use super::{graph::Kind, planner};
 use crate::gateway_demo::{
     availability::RouteAvailability,
+    capabilities::{OperationKind, OutputOptions},
     catalog::{public_model_id, Adapter, Catalog, Offer, Pricing},
     chat_input::input_bound_from_message_lengths,
     quote::{QuoteInput, Workload},
@@ -28,6 +29,8 @@ pub(in crate::gateway_demo) struct Blocker<'a> {
     model: &'a str,
     kind: &'a str,
     first_frame: bool,
+    #[serde(skip_serializing_if = "<[String]>::is_empty")]
+    asset_roles: &'a [String],
     references: i64,
     reason: &'static str,
 }
@@ -74,16 +77,18 @@ pub(in crate::gateway_demo) async fn check<'a>(
                 dependency.model.as_str(),
                 dependency.kind.as_str(),
                 dependency.first_frame,
+                dependency.asset_roles.as_slice(),
             );
             *blocked.entry(key).or_insert(0) += dependency.runs;
         }
     }
     let workflow_generation_blockers = blocked
         .into_iter()
-        .map(|((model, kind, first_frame), references)| Blocker {
+        .map(|((model, kind, first_frame, asset_roles), references)| Blocker {
             model,
             kind,
             first_frame,
+            asset_roles,
             references,
             reason: "generation_route_unavailable",
         })
@@ -105,40 +110,66 @@ fn has_route(
         "text" => Kind::Text,
         "image" => Kind::Image,
         "video" => Kind::Video,
+        "speech_synthesis" => Kind::SpeechSynthesis,
+        "transcription" => Kind::Transcription,
         _ => return false,
     };
+    let Ok(output) = dependency.output_options.clone().map(serde_json::from_value::<OutputOptions>).transpose()
+        else { return false };
+    let output = output.as_ref().filter(|output| !output.is_empty());
+    let roles = planner::select_asset_roles(|name| dependency.asset_roles.iter().any(|value| value == name));
     let offers: Vec<_> = planner::available_offers(catalog, Some((policies, scope)))
         .filter(|offer| {
             public_model_id(&offer.model) == dependency.model && planner::offer_kind(offer) == Some(kind)
+                && planner::media_roles_supported(offer, &roles)
+                && (!dependency.transcribes_speech_wav || planner::transcription_accepts_speech_wav(offer))
         })
         .collect();
     let fixture = offers.iter().all(|offer| offer.adapter == Adapter::Mock);
     let availability = RouteAvailability::default();
     offers.iter().enumerate().any(|(index, offer)| {
         let eligible = if offer.adapter == Adapter::Mock {
-            fixture && index == 0 && !dependency.frame_from_upload
+            output.is_none() && fixture && index == 0 && !dependency.frame_from_upload
+                && (kind != Kind::Text || roles.is_empty())
         } else {
             binding_allowed(offer, scope.account, policies, dependency.first_frame)
         };
         if !eligible {
             return false;
         }
-        let Some(workload) = smallest_workload(dependency, &offer.pricing) else {
-            return false;
+        let workloads = if output.is_some() {
+            let duration = dependency.duration_seconds.and_then(|duration| u16::try_from(duration).ok());
+            planner::preview_workloads(&offer.pricing, dependency.aspect_ratio.as_deref(), duration, dependency.resolution.as_deref())
+        } else {
+            smallest_workload(dependency, &offer.pricing).into_iter().collect()
         };
-        let input = QuoteInput {
-            model: dependency.model.clone(),
-            workload,
-            provider: None,
-            preferred_providers: None,
-            max_total_usd_nanos: Some(dependency.max_usd_nanos),
-            min_quality: None,
-            min_usage_accounts: None,
-            data_requirements: None,
+        let operation = if offer.adapter == Adapter::Mock {
+            None
+        } else {
+            planner::preview_operation(offer, kind, &roles, dependency.transcribes_speech_wav, output)
         };
-        catalog
-            .scoped_media_quote(input, scope, policies, &availability, |candidate| candidate.id == offer.id)
-            .is_ok_and(|quote| quote.selected_offer_id.is_some())
+        workloads.into_iter().any(|workload| {
+            let input = QuoteInput {
+                model: dependency.model.clone(),
+                workload,
+                provider: None,
+                preferred_providers: None,
+                fallback_offer_ids: Vec::new(),
+                offer_thresholds: None,
+                max_total_usd_nanos: Some(dependency.max_usd_nanos),
+                min_quality: None,
+                min_usage_accounts: None,
+                data_requirements: None,
+                operation: operation.clone(),
+            };
+            let eligible = |candidate: &Offer| candidate.id == offer.id;
+            let quote = if dependency.first_frame && offer.adapter != Adapter::Mock {
+                catalog.scoped_workflow_frame_quote(input, scope, policies, &availability, eligible)
+            } else {
+                catalog.scoped_media_quote(input, scope, policies, &availability, eligible)
+            };
+            quote.is_ok_and(|quote| quote.selected_offer_id.is_some())
+        })
     })
 }
 
@@ -149,7 +180,11 @@ fn smallest_workload(dependency: &GenerationDependency, pricing: &Pricing) -> Op
             let prompt = usize::try_from(dependency.prompt_bytes?).ok()?;
             let system = dependency.system_bytes.and_then(|value| usize::try_from(value).ok());
             Some(Workload::Text {
-                max_input_tokens: input_bound_from_message_lengths(std::iter::once(prompt).chain(system))?,
+                max_input_tokens: if dependency.asset_roles.is_empty() {
+                    input_bound_from_message_lengths(std::iter::once(prompt).chain(system))?
+                } else {
+                    u32::try_from(prompt + system.unwrap_or(0) + if system.is_some() { 16 } else { 8 }).ok()?
+                },
                 max_output_tokens: u32::try_from(dependency.max_output_tokens.unwrap_or(1)).ok()?,
             })
         }
@@ -171,6 +206,16 @@ fn smallest_workload(dependency: &GenerationDependency, pricing: &Pricing) -> Op
             aspect_ratio: ratio(aspect_ratios)?,
             resolution: dependency.resolution.clone().unwrap_or_else(|| resolution.clone()),
             max_relative_error_bps: None,
+        }),
+        Pricing::Inference { operation: OperationKind::SpeechSynthesis, .. } => Some(Workload::Inference {
+            operation: OperationKind::SpeechSynthesis,
+            units: u32::try_from(dependency.speech_characters?).ok()?,
+            results: None, dimensions: None,
+        }),
+        Pricing::Inference { operation: OperationKind::Transcription, .. } => Some(Workload::Inference {
+            operation: OperationKind::Transcription,
+            units: 1,
+            results: None, dimensions: None,
         }),
         _ => None,
     }

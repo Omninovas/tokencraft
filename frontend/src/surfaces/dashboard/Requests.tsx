@@ -14,7 +14,7 @@ import { OutputLightbox, sessionRequestLoader } from "@/components/OutputLightbo
 import { useOrg } from "@/lib/org";
 import { api, type ApiJob } from "@/lib/api";
 import { MODEL_BY_SLUG, MODELS } from "@/lib/catalog";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 
 const LIVE_MODELS = MODELS.filter((m) => m.live);
 
@@ -66,10 +66,10 @@ export default function Requests() {
     <div className="space-y-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 className="font-display text-3xl font-bold tracking-tight">{demoEnabled ? "Generation jobs" : "Requests"}</h1>
+          <h1 className="font-display text-3xl font-bold tracking-tight">{gatewayEnabled ? "Generation jobs" : "Requests"}</h1>
           <p className="mt-1 text-muted">Inspect generation jobs from the playground, dashboard, and API.</p>
         </div>
-        {demoEnabled && <Link to={withScope("/requests")} className="text-sm font-semibold text-brand hover:underline">Project requests</Link>}
+        {gatewayEnabled && <Link to={withScope("/requests")} className="text-sm font-semibold text-brand hover:underline">Project requests</Link>}
       </header>
 
       <div className="flex flex-wrap items-center gap-3">

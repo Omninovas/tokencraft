@@ -1,7 +1,11 @@
 use std::time::Duration;
 
 use serde_json::json;
-use tokencraft_sdk::{Error, Provider, Quote, QuoteInput, RequestStatus, TokenCraftClient, WaitOptions, Workload};
+use tokencraft_sdk::{
+    AssetReference, AssetSource, ChatContentPart, ChatMessage, Error, InferenceInput, InferenceOptions, InferenceOutput, InferenceRequest,
+    InferenceResult, InputKind, OperationKind, OperationWorkload, Provider, Quote, QuoteInput, Ranking,
+    RequestStatus, Role, SubmitOptions, TokenCraftClient, VideoCapability, WaitOptions, Workload,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
@@ -102,29 +106,274 @@ async fn public_requests_omit_keys_and_respect_base_path() {
 }
 
 #[tokio::test]
+async fn asset_upload_checks_the_scoped_receipt_against_the_original_bytes() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = b"fixture asset";
+    let checksum = format!("{:x}", Sha256::digest(bytes));
+    let asset = json!({
+        "id": "asset_01m881w0c8np13xfvetqsbk8m0",
+        "content_type": "image/png",
+        "byte_length": bytes.len(),
+        "sha256": checksum,
+        "expires_at": "2026-11-29T18:00:00Z",
+    });
+    let mut changed_digest = asset.clone();
+    changed_digest["sha256"] = json!("0".repeat(64));
+    for (document, valid) in [(asset.clone(), true), (changed_digest, false)] {
+        let (origin, captured) = reply("201 Created", "", &document.to_string()).await;
+        let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
+        let result = client.upload_asset("image/png", bytes.to_vec(), Some("studio-a")).await;
+        if valid {
+            let uploaded = result.unwrap();
+            assert_eq!(uploaded.id, asset["id"].as_str().unwrap());
+            assert_eq!(uploaded.sha256, checksum);
+        } else {
+            assert!(matches!(result, Err(Error::Gateway { code, .. }) if code == "invalid_response"));
+        }
+        let (head, sent) = captured.await.unwrap();
+        assert!(head.starts_with("post /v1/assets "));
+        assert!(head.contains("authorization: bearer fixture\r\n"));
+        assert!(head.contains("content-type: image/png\r\n"));
+        assert!(head.contains("x-tokencraft-client-ref: studio-a\r\n"));
+        assert!(head.contains(&format!("x-tokencraft-content-sha256: {checksum}\r\n")));
+        assert_eq!(sent.as_bytes(), bytes);
+    }
+}
+
+#[tokio::test]
+async fn native_chat_preserves_ordered_upload_and_artifact_references_from_the_quote() {
+    let upload = AssetReference {
+        kind: InputKind::Document,
+        source: AssetSource::Upload { id: "asset_01m881w0c8np13xfvetqsbk8m0".into() },
+    };
+    let prior = AssetReference {
+        kind: InputKind::ReferenceAudio,
+        source: AssetSource::Artifact { request_id: REQUEST.into(), slot: 0 },
+    };
+    let quote: Quote = serde_json::from_value(json!({
+        "id": "quo_fixture", "catalog_revision": "fixture", "currency": "USD",
+        "selected_offer_id": "chat_fixture", "candidates": [],
+        "input": {
+            "model": "studio-chat", "workload": {"kind": "text", "max_input_tokens": 16000, "max_output_tokens": 200},
+            "operation": {"kind": "chat", "assets": [&upload, &prior], "features": ["text_output"]},
+        },
+    })).unwrap();
+    let (origin, captured) = reply("202 Accepted", "", &receipt_fixture().to_string()).await;
+    let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
+    let messages = [ChatMessage::Parts {
+        role: Role::User,
+        content: &[
+            ChatContentPart::Asset { asset: &upload },
+            ChatContentPart::Text { text: "Compare these inputs." },
+            ChatContentPart::Asset { asset: &prior },
+        ],
+    }];
+    let mut options = SubmitOptions::new("studio-scoped-chat");
+    options.client_ref = Some("studio-a");
+    assert_eq!(client.submit_chat(&quote, &messages, options).await.unwrap().id, REQUEST);
+
+    let (head, body) = captured.await.unwrap();
+    assert!(head.starts_with("post /v1/requests "));
+    assert!(head.contains("idempotency-key: studio-scoped-chat\r\n"));
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["client_ref"], "studio-a");
+    assert_eq!(body["input"]["operation"], json!({
+        "kind": "chat", "assets": [&upload, &prior], "features": ["text_output"],
+    }));
+    assert_eq!(body["messages"], json!([{"role": "user", "content": [
+        {"type": "asset", "asset": &upload},
+        {"type": "text", "text": "Compare these inputs."},
+        {"type": "asset", "asset": &prior},
+    ]}]));
+}
+
+#[tokio::test]
+async fn transcription_sends_an_exact_prior_artifact_reference_and_scoped_headers() {
+    let (origin, captured) = reply(
+        "202 Accepted",
+        &format!("TokenCraft-Request-Id: {REQUEST}\r\n"),
+        &receipt_fixture().to_string(),
+    ).await;
+    let client = TokenCraftClient::new(&format!("{origin}/api"), Some("fixture")).unwrap()
+        .with_app_ref("studio").with_submit_traceparent(TRACEPARENT).unwrap();
+    let mut request = InferenceRequest::new("studio-transcription", InferenceInput::Transcription {
+        audio: AssetSource::Artifact { request_id: REQUEST.into(), slot: 0 },
+        byte_length: 640_044,
+        language: Some("en"),
+    });
+    request.quote_id = Some("quo_fixture");
+    request.pinned_offer_id = Some("transcription-fixture");
+    let mut options = InferenceOptions::new("transcription-artifact");
+    options.client_ref = Some("studio-a");
+    options.webhook_subscription_id = Some("fixture-subscription");
+    assert_eq!(client.infer(&request, options).await.unwrap().id, REQUEST);
+
+    let (head, body) = captured.await.unwrap();
+    assert!(head.starts_with("post /api/v1/inference "));
+    assert!(head.contains("authorization: bearer fixture\r\n"));
+    assert!(head.contains("idempotency-key: transcription-artifact\r\n"));
+    assert!(head.contains("x-tokencraft-client-ref: studio-a\r\n"));
+    assert!(head.contains("x-tokencraft-app-ref: studio\r\n"));
+    assert!(head.contains("x-tokencraft-webhook-subscription-id: fixture-subscription\r\n"));
+    assert!(head.contains(&format!("traceparent: {TRACEPARENT}\r\n")));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap(), json!({
+        "model": "studio-transcription",
+        "quote_id": "quo_fixture",
+        "pinned_offer_id": "transcription-fixture",
+        "input": {
+            "type": "transcription", "language": "en", "byte_length": 640_044,
+            "audio": {"type": "artifact", "request_id": REQUEST, "slot": 0},
+        },
+    }));
+}
+
+#[tokio::test]
+async fn connector_inference_uses_the_default_single_attempt_even_with_retry_hint() {
+    let (origin, captured) = reply(
+        "503 Service Unavailable", "Retry-After: 0\r\n",
+        r#"{"error":{"code":"queue_busy","message":"Inference queue is busy."}}"#,
+    ).await;
+    let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
+    let request = InferenceRequest::new("studio-speech", InferenceInput::SpeechSynthesis {
+        text: "Fixture.", voice: "studio",
+    });
+    assert!(matches!(
+        client.infer(&request, InferenceOptions::new("single-speech-attempt")).await,
+        Err(Error::Gateway { code, .. }) if code == "queue_busy"
+    ));
+    let (head, body) = captured.await.unwrap();
+    assert!(head.starts_with("post /v1/inference "));
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&body).unwrap(), json!({
+        "model": "studio-speech", "input": {"type": "speech_synthesis", "text": "Fixture.", "voice": "studio"},
+    }));
+}
+
+#[tokio::test]
+async fn reads_typed_inference_results_including_large_embedding_vectors() {
+    async fn read(result: serde_json::Value) -> InferenceOutput {
+        let body = json!({"result": result, "expires_at": "2026-11-29T18:00:00Z"}).to_string();
+        let (origin, captured) = reply("200 OK", "", &body).await;
+        let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
+        let value = client.inference_result(REQUEST).await.unwrap();
+        assert_eq!(value.expires_at, "2026-11-29T18:00:00Z");
+        let (head, _) = captured.await.unwrap();
+        assert!(head.starts_with(&format!("get /v1/requests/{REQUEST}/result ")));
+        assert!(head.contains("authorization: bearer fixture\r\n"));
+        value.result
+    }
+
+    let speech = read(json!({"audio": {
+        "url": format!("/v1/requests/{REQUEST}/artifacts/0"),
+        "content_type": "audio/wav", "duration_ms": 20_000, "sample_rate_hz": 16_000, "channels": 1,
+        "artifact": {"slot": 0, "byte_length": 640_044, "sha256": "a".repeat(64)},
+    }})).await;
+    let InferenceOutput::Speech { audio } = speech else { panic!("expected verified speech output") };
+    assert_eq!(audio.artifact.slot, 0);
+    assert_eq!(audio.artifact.byte_length, 640_044);
+
+    let result = read(json!({"inference": {"type": "transcription", "text": "Fixture."}})).await;
+    assert!(matches!(result, InferenceOutput::Structured {
+        inference: InferenceResult::Transcription { text }
+    } if text == "Fixture."));
+
+    let result = read(json!({"inference": {"type": "rerank", "ranking": [{"index": 1, "score": 0.997}]}})).await;
+    assert!(matches!(result, InferenceOutput::Structured {
+        inference: InferenceResult::Rerank { ranking }
+    } if ranking == [Ranking { index: 1, score: 0.997 }]));
+
+    let vector: Vec<f32> = (1..=1536).map(|index| index as f32 / 100_003.0).collect();
+    let large = json!({"inference": {"type": "embeddings", "embeddings": vec![vector.clone(); 24]}});
+    assert!(large.to_string().len() > 256 * 1024);
+    let result = read(large).await;
+    assert!(matches!(result, InferenceOutput::Structured {
+        inference: InferenceResult::Embeddings { embeddings }
+    } if embeddings.len() == 24 && embeddings[0] == vector));
+}
+
+#[tokio::test]
 async fn model_discovery_routes_public_and_project_calls() {
-    let body = json!({
+    let animation = json!({
+        "durations_seconds": [5], "aspect_ratios": ["16:9"], "resolution": "720p",
+    });
+    let mut animation_preset = animation.clone();
+    animation_preset["kind"] = json!("video");
+    let mut body = json!({
         "revision": "fixture",
         "models": [{
-            "id": "studio_video", "image": false, "text": false, "aspect_ratios": [],
-            "video": [{ "durations_seconds": [5], "aspect_ratios": ["16:9"], "resolution": "720p" }],
+            "id": "fixture_operation_workloads", "image": true, "text": false, "aspect_ratios": ["4:3"],
+            "image_edit_aspect_ratios": ["1:1"],
+            "video": [
+                animation,
+                { "durations_seconds": [10], "aspect_ratios": ["9:16"], "resolution": "1080p" },
+            ],
+            "operation_workloads": {
+                "image_edit": [{ "kind": "image", "aspect_ratios": ["1:1"] }],
+                "image_to_video": [animation_preset],
+            },
+            "capabilities": [{
+                "kind": "image_to_video",
+                "inputs": {
+                    "first_frame": {
+                        "media_types": ["image/png"], "min_count": 1, "max_count": 1, "max_bytes": 4096
+                    }
+                },
+                "output": {"formats": ["mp4"]}
+            }],
         }]
     });
     let mut scoped_body = body.clone();
+    scoped_body["models"][0]["operation_profiles"] = json!({
+        "image_to_video": [{
+            "capability": body["models"][0]["capabilities"][0],
+            "workload": body["models"][0]["operation_workloads"]["image_to_video"][0],
+        }],
+    });
     scoped_body["providers"] = json!(["private-connector"]);
     let (origin, captured) = reply("200 OK", "", &scoped_body.to_string()).await;
     let client = TokenCraftClient::new(&format!("{origin}/api"), Some("fixture")).unwrap();
     let models = client.models().await.unwrap();
     assert_eq!(models.providers, Some(vec![Provider::Custom("private-connector".into())]));
-    assert_eq!(models.models[0].video[0].durations_seconds, [5]);
-    assert!(models.models[0].audio.is_empty());
+    let model = &models.models[0];
+    assert_eq!(model.aspect_ratios, ["4:3"]);
+    assert_eq!(model.image_edit_aspect_ratios, ["1:1"]);
+    assert_eq!(model.video[0].durations_seconds, [5]);
+    assert_eq!(model.video[1].durations_seconds, [10]);
+    assert!(model.audio.is_empty());
+    assert_eq!(
+        model.operation_workloads[&OperationKind::ImageEdit],
+        [OperationWorkload::Image { aspect_ratios: vec!["1:1".into()] }],
+    );
+    assert_eq!(
+        model.operation_workloads[&OperationKind::ImageToVideo],
+        [OperationWorkload::Video(VideoCapability {
+            durations_seconds: vec![5],
+            aspect_ratios: vec!["16:9".into()],
+            resolution: "720p".into(),
+        })],
+    );
+    let capability = &model.capabilities[0];
+    assert_eq!(capability.kind, OperationKind::ImageToVideo);
+    let first_frame = &capability.inputs[&tokencraft_sdk::InputKind::FirstFrame];
+    assert!(first_frame.media_types.contains("image/png"));
+    assert_eq!(first_frame.max_count, 1);
+    assert_eq!(capability.output.formats, [tokencraft_sdk::OutputFormat::Mp4]);
+    let profiles = &model.operation_profiles[&OperationKind::ImageToVideo];
+    assert_eq!(profiles.len(), 1);
+    assert_eq!(&profiles[0].capability, capability);
+    assert_eq!(profiles[0].workload, model.operation_workloads[&OperationKind::ImageToVideo][0]);
     let (head, _) = captured.await.unwrap();
     assert!(head.starts_with("get /api/v1/catalog/models/scoped "));
     assert!(head.contains("authorization: bearer fixture\r\n"));
 
+    body["models"][0].as_object_mut().unwrap().remove("operation_workloads");
     let (origin, captured) = reply("200 OK", "", &body.to_string()).await;
     let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
-    assert_eq!(client.models_public().await.unwrap().providers, None);
+    let legacy = client.models_public().await.unwrap();
+    assert_eq!(legacy.providers, None);
+    assert!(legacy.models[0].operation_workloads.is_empty());
+    assert!(legacy.models[0].operation_profiles.is_empty());
+    assert_eq!(legacy.models[0].video, model.video);
     let (head, _) = captured.await.unwrap();
     assert!(head.starts_with("get /v1/catalog/models "));
     assert!(!head.contains("authorization:"));
@@ -428,6 +677,88 @@ async fn saved_quotes_replay_requested_data_limits_and_leave_inherited_limits_to
         let submitted: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(submitted["input"].get("data_requirements"), limits);
     }
+}
+
+#[tokio::test]
+async fn saved_quote_reuses_the_same_artifact_output_and_fallbacks_after_lost_receipt() {
+    use tokencraft_sdk::{
+        AssetReference, AssetSource, InputKind, OperationInput, OperationKind, OutputFormat,
+        QuoteOptions, SubmitOptions,
+    };
+
+    let mut operation = OperationInput::new(OperationKind::ImageEdit);
+    operation.assets.push(AssetReference {
+        kind: InputKind::SourceImage,
+        source: AssetSource::Artifact { request_id: REQUEST.into(), slot: 1 },
+    });
+    operation.output.format = Some(OutputFormat::Png);
+    let encoded_operation = json!({
+        "kind": "image_edit",
+        "assets": [{
+            "kind": "source_image",
+            "source": {"type": "artifact", "request_id": REQUEST, "slot": 1},
+        }],
+        "output": {"format": "png"},
+    });
+    let mut wire_input = serde_json::to_value(input()).unwrap();
+    wire_input["operation"] = encoded_operation.clone();
+    wire_input["fallback_offer_ids"] = json!(["other_fixture"]);
+    let mut document = serde_json::to_value(quote_fixture()).unwrap();
+    document["input"] = wire_input;
+    document["other_supported_offers"] = json!([{
+        "offer_id": "other_fixture", "provider": "fal", "reason": "eligible",
+        "estimated_usd_nanos": 12,
+    }]);
+    document["fallback_max_estimated_usd_nanos"] = json!(12);
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let quoted = wire_response("200 OK", "", &document.to_string());
+        let (head, body) = capture_and_reply(&listener, &quoted).await;
+        assert!(head.starts_with("post /v1/quotes/scoped "));
+        assert!(head.contains("authorization: bearer fixture\r\n"));
+        let quoted_input: serde_json::Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(quoted_input["operation"], encoded_operation);
+        assert_eq!(quoted_input["fallback_offer_ids"], json!(["other_fixture"]));
+
+        let accepted = wire_response("200 OK", "", &receipt_fixture().to_string());
+        let first = capture_and_reply(&listener, "").await;
+        let replay = capture_and_reply(&listener, &accepted).await;
+        assert_eq!(first, replay);
+        assert!(replay.0.starts_with("post /v1/requests "));
+        assert!(replay.0.contains("idempotency-key: studio-edit-1\r\n"));
+        let submitted: serde_json::Value = serde_json::from_str(&replay.1).unwrap();
+        assert_eq!(submitted["input"]["operation"], encoded_operation);
+        assert_eq!(submitted["input"]["fallback_offer_ids"], json!(["other_fixture"]));
+        assert_eq!(submitted["image_prompt"], "Retouch the background");
+    });
+    let authenticated = TokenCraftClient::new(&origin, Some("fixture"))
+        .unwrap()
+        .with_submit_max_attempts(2)
+        .unwrap();
+    let public = TokenCraftClient::new(&origin, None).unwrap();
+    assert!(matches!(
+        public.quote_operation(&input(), &operation, QuoteOptions::default()).await,
+        Err(Error::MissingKey)
+    ));
+    let quote = authenticated
+        .quote_with_fallbacks(
+            &input(),
+            QuoteOptions::default(),
+            Some(&operation),
+            &["other_fixture".into()],
+        )
+        .await
+        .unwrap();
+    assert_eq!(quote.input.operation.as_ref(), Some(&operation));
+    assert_eq!(quote.other_supported_offers[0].offer_id, "other_fixture");
+    assert_eq!(quote.fallback_max_estimated_usd_nanos, Some(12));
+    let restored: Quote = serde_json::from_slice(&serde_json::to_vec(&quote).unwrap()).unwrap();
+    let mut options = SubmitOptions::new("studio-edit-1");
+    options.image_prompt = Some("Retouch the background");
+    assert_eq!(authenticated.submit(&restored, options).await.unwrap().id, REQUEST);
+    server.await.unwrap();
 }
 
 #[tokio::test]
@@ -1346,7 +1677,19 @@ async fn published_workflow_retries_and_polls_the_same_scoped_run() {
     let client = TokenCraftClient::new(&origin, Some("app-fixture")).unwrap()
         .with_submit_max_attempts(2).unwrap();
     let endpoint = client.workflow(&project, &workflow_id).unwrap();
-    let inputs = [("brief".into(), WorkflowInput::Text("Test shot".into()))].into();
+    let asset = |id: &str, name: &str| WorkflowInput::WorkflowOutput {
+        run_id: id.to_owned(),
+        output: name.to_owned(),
+    };
+    for input in [asset(REQUEST, "master_image"), asset(reuse_id, "../secret")] {
+        let invalid = [("image".into(), input)].into();
+        let result = endpoint.invoke(&invalid, WorkflowInvokeOptions::new("workflow-invalid")).await;
+        assert!(matches!(result, Err(Error::InvalidInput(_))));
+    }
+    let inputs = [
+        ("brief".into(), WorkflowInput::Text("Test shot".into())),
+        ("image".into(), asset(reuse_id, "master_image")),
+    ].into();
     let receipt = endpoint.invoke(&inputs, WorkflowInvokeOptions {
         idempotency_key: "workflow-retry", client_ref: Some("studio.23"), reuse_run_id: Some(reuse_id),
     }).await.unwrap();
@@ -1362,7 +1705,11 @@ async fn published_workflow_retries_and_polls_the_same_scoped_run() {
     assert!(seen[0].0.starts_with(&format!("post /edge{path} ")));
     assert!(seen[0].0.contains("idempotency-key: workflow-retry"));
     assert_eq!(serde_json::from_str::<serde_json::Value>(&seen[0].1).unwrap(), json!({
-        "inputs": { "brief": "Test shot" }, "client_ref": "studio.23", "reuse_run_id": reuse_id,
+        "inputs": {
+            "brief": "Test shot",
+            "image": {"type": "workflow_output", "run_id": reuse_id, "output": "master_image"},
+        },
+        "client_ref": "studio.23", "reuse_run_id": reuse_id,
     }));
     assert!(!seen[2].0.contains("if-none-match:"));
     assert!(seen[3].0.contains("if-none-match: \"run-1\""));

@@ -10,7 +10,14 @@ export interface WorkflowUpload extends WorkflowUploadRef {
   expires_at: string;
 }
 
-export type WorkflowInput = string | number | WorkflowUploadRef;
+/** A retained named output from a successful run of the same workflow, application, and client. */
+export interface WorkflowOutputRef {
+  type: "workflow_output";
+  run_id: string;
+  output: string;
+}
+
+export type WorkflowInput = string | number | boolean | WorkflowUploadRef | WorkflowOutputRef;
 
 export interface WorkflowInvokeOptions extends CallOptions {
   idempotencyKey: string;
@@ -31,6 +38,7 @@ export type WorkflowRunStatus = "queued" | "running" | "reconciling" | "succeede
 
 export type WorkflowOutput =
   | { type: "text"; text: string }
+  | { type: "boolean"; value: boolean }
   | { type: "media"; kind: string; download_url: string }
   | { type: "fixture"; kind: string };
 
@@ -42,6 +50,7 @@ export interface WorkflowRun {
   created_at: string;
   client_ref?: string;
   steps: { node: string; request: string; status: string }[];
+  skipped_steps?: string[];
   tools?: Record<string, { request_id: string; status: string; admitted_at: string; finished_at: string | null }>;
   reuse?: { source_run_id: string; steps: string[] };
   error: string | null;
@@ -84,22 +93,33 @@ export function workflowRunPath(path: string, runId: string): string {
 }
 
 export function workflowOutputPath(runPath: string, name: string): string {
-  if (typeof name !== "string" || name.length > 48 || !/^[a-z]/.test(name) || /[^a-z0-9_]/.test(name)) {
+  if (!validWorkflowOutputName(name)) {
     throw new TypeError("Supply a valid workflow output name.");
   }
   return `${runPath}/outputs/${name}`;
 }
 
+function validWorkflowOutputName(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 48
+    && /^[a-z]/.test(value) && !/[^a-z0-9_]/.test(value);
+}
+
 export function workflowInputs(inputs: Readonly<Record<string, WorkflowInput>>): Record<string, WorkflowInput> {
   if (!object(inputs)) throw new TypeError("Supply workflow inputs as an object.");
   const values = Object.entries(inputs).map(([name, value]) => {
-    if (typeof value === "string" || (typeof value === "number" && Number.isFinite(value))) {
+    if (typeof value === "string" || typeof value === "boolean" || (typeof value === "number" && Number.isFinite(value))) {
       return [name, value] as const;
+    }
+    if (object(value) && value.type === "workflow_output") {
+      if (!hasIdPrefix(value.run_id, "wfr_") || !validWorkflowOutputName(value.output)) {
+        throw new TypeError("Supply a valid workflow run ID and output name.");
+      }
+      return [name, { type: "workflow_output", run_id: value.run_id, output: value.output }] as const;
     }
     if (object(value) && hasIdPrefix(value.upload_id, "wfu_")) {
       return [name, { upload_id: value.upload_id }] as const;
     }
-    throw new TypeError("Supply workflow input values as text, finite numbers, or upload references.");
+    throw new TypeError("Supply workflow input values as text, finite numbers, Booleans, upload references, or prior workflow outputs.");
   });
   return Object.fromEntries(values);
 }

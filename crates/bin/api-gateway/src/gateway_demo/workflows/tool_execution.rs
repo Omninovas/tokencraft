@@ -215,8 +215,8 @@ async fn stage(
         let missing = || ApiError::BadRequest(format!("tool input {slot} has no usable media"));
         let (bytes, mime, sha256) = match edge {
             Edge::Step { step } => match state.outputs.get(step) {
-                Some(Output::Image { request_id } | Output::Video { request_id }) => {
-                    artifacts::read_verified(ScopedDownload {
+                Some(Output::Image { request_id } | Output::Video { request_id } | Output::Audio { request_id }) => {
+                    artifacts::read_input_verified(ScopedDownload {
                         pool: &runtime.pool, scope: runner::scope(row), runtime: runtime.providers.as_deref(),
                         request: request_id, slot: 0,
                     }).await?
@@ -226,6 +226,7 @@ async fn stage(
             },
             Edge::Request { field } => match state.inputs.get(field) {
                 Some(Value::Upload(reference)) => uploads::read(runtime, row, &reference.upload_id).await?,
+                Some(Value::MediaReference(reference)) => super::input_assets::read(runtime, row, reference).await?.0,
                 _ => return Err(missing()),
             },
             _ => return Err(missing()),
@@ -304,7 +305,7 @@ async fn fetch(binding: &Binding, tool: &Tool, handle: &str) -> ApiResult<(Vec<u
     Ok((bytes, mime, checksum))
 }
 
-pub(super) fn matches_type(mime: &str, bytes: &[u8]) -> bool {
+pub(in crate::gateway_demo) fn matches_type(mime: &str, bytes: &[u8]) -> bool {
     match mime {
         "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
         "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),

@@ -13,10 +13,17 @@ use crate::{valid_id, Error, TokenCraftClient, VerifiedArtifact, WaitOptions};
 const MAX_FILE_BYTES: usize = 32 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(untagged)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WorkflowInput {
+    /// A retained named output of a successful run in the same workflow, application, and client scope.
+    WorkflowOutput { run_id: String, output: String },
+    #[serde(untagged)]
     Text(String),
+    #[serde(untagged)]
     Number(serde_json::Number),
+    #[serde(untagged)]
+    Boolean(bool),
+    #[serde(untagged)]
     Upload(WorkflowUploadRef),
 }
 
@@ -107,6 +114,8 @@ pub struct WorkflowRun {
     pub client_ref: Option<String>,
     pub steps: Vec<WorkflowStep>,
     #[serde(default)]
+    pub skipped_steps: Vec<String>,
+    #[serde(default)]
     pub tools: BTreeMap<String, WorkflowToolStep>,
     pub reuse: Option<WorkflowReuse>,
     pub error: Option<String>,
@@ -139,6 +148,7 @@ pub struct WorkflowReuse {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkflowOutput {
     Text { text: String },
+    Boolean { value: bool },
     Media { kind: String, download_url: String },
     Fixture { kind: String },
 }
@@ -210,6 +220,13 @@ impl WorkflowEndpoint<'_> {
         if let Some(id) = options.reuse_run_id {
             self.run_path(id)?;
         }
+        for input in inputs.values() {
+            if let WorkflowInput::WorkflowOutput { run_id, output } = input {
+                if !valid_id(run_id, "wfr_") || !valid_output_name(output) {
+                    return Err(Error::InvalidInput("supply a valid workflow run ID and output name"));
+                }
+            }
+        }
         let request = self
             .request(Method::POST, "runs")?
             .header("Idempotency-Key", options.idempotency_key)
@@ -271,12 +288,7 @@ impl WorkflowEndpoint<'_> {
 
     /// Download a named output and verify its response checksum. Requires `outputs:read`.
     pub async fn download_output(&self, id: &str, name: &str) -> Result<VerifiedArtifact, Error> {
-        if !(1..=48).contains(&name.len())
-            || !name.as_bytes()[0].is_ascii_lowercase()
-            || !name
-                .bytes()
-                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
-        {
+        if !valid_output_name(name) {
             return Err(Error::InvalidInput("supply a valid workflow output name"));
         }
         let request = self.request(
@@ -301,6 +313,12 @@ impl WorkflowEndpoint<'_> {
             .request(method, &format!("{}/{suffix}", self.path), true)?
             .header(CACHE_CONTROL, "no-store"))
     }
+}
+
+fn valid_output_name(name: &str) -> bool {
+    (1..=48).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 fn check_run(run: &WorkflowRun, id: &str) -> Result<(), Error> {

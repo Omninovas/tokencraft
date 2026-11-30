@@ -195,7 +195,7 @@ fn nano_per_thousand(price: &str) -> Option<i64> {
     decimal_with_scale(price, 12).filter(|amount| *amount <= MAX_RATE)
 }
 
-fn json_number_with_scale(price: &serde_json::Number, places: i32) -> Option<i64> {
+pub(super) fn json_number_with_scale(price: &serde_json::Number, places: i32) -> Option<i64> {
     let price = price.to_string();
     if let Some((mantissa, exponent)) = price.split_once(['e', 'E']) {
         decimal_with_scale(mantissa, places.checked_add(exponent.parse().ok()?)?)

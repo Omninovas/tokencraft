@@ -14,6 +14,7 @@ use super::access::{self, GatewayCaller, Permission, ScopeQuery};
 use crate::middleware::api_caller::project_bearer;
 use super::adaptive::{self, AdvisorRoute, AdvisorSelection, AdvisorSource};
 use super::availability::{AvailabilityInput, RouteAvailability};
+use super::capabilities::{OperationInput, OperationKind};
 use super::catalog::Provider;
 use super::catalog_refresh::CatalogStore;
 use super::data_handling::DataRequirements;
@@ -41,7 +42,9 @@ pub(super) struct MediaGateway {
 #[serde(rename_all = "snake_case")]
 enum Task {
     TextToImage,
+    ImageEdit,
     TextToVideo,
+    ImageToVideo,
     TextToMusic,
     TextToSoundEffect,
     #[serde(rename = "text_to_3d")]
@@ -76,6 +79,7 @@ pub(crate) struct MediaRequest {
     /// Optional provider priority. An empty list selects by lowest estimated cost.
     preferred_providers: Option<Vec<Provider>>,
     data_requirements: Option<DataRequirements>,
+    operation: Option<OperationInput>,
 }
 
 impl MediaRequest {
@@ -86,7 +90,7 @@ impl MediaRequest {
         let incompatible =
             || ApiError::BadRequest("unsupported settings for this media task".into());
         Ok(match (path, self.task) {
-            ("/v1/image", Task::TextToImage) => {
+            ("/v1/image", Task::TextToImage | Task::ImageEdit) => {
                 if self.duration_seconds.is_some()
                     || self.resolution.is_some()
                     || !matches!(format, None | Some("png"))
@@ -99,7 +103,7 @@ impl MediaRequest {
                     max_relative_error_bps: self.max_relative_error_bps,
                 }
             }
-            ("/v1/video", Task::TextToVideo) => {
+            ("/v1/video", Task::TextToVideo | Task::ImageToVideo) => {
                 if count != 1 || !matches!(format, None | Some("mp4")) {
                     return Err(incompatible());
                 }
@@ -156,6 +160,19 @@ impl MediaRequest {
 
     fn into_admission(self, path: &str, headers: &HeaderMap) -> ApiResult<AdmissionInput> {
         let workload = self.workload(path)?;
+        let kind = match self.task {
+            Task::TextToImage => OperationKind::TextToImage,
+            Task::ImageEdit => OperationKind::ImageEdit,
+            Task::TextToVideo => OperationKind::TextToVideo,
+            Task::ImageToVideo => OperationKind::ImageToVideo,
+            Task::TextToMusic | Task::TextToSoundEffect => OperationKind::TextToAudio,
+            Task::TextToMesh => OperationKind::TextToMesh,
+        };
+        if self.operation.as_ref().is_some_and(|operation| operation.kind != kind)
+            || (matches!(kind, OperationKind::ImageEdit | OperationKind::ImageToVideo) && self.operation.is_none())
+        {
+            return Err(ApiError::BadRequest("operation does not match the media task".into()));
+        }
         let max_total_usd_nanos = match (
             self.max_estimated_cost_micros,
             single_header(headers, MAX_COST_NANOS)?,
@@ -182,7 +199,8 @@ impl MediaRequest {
             Workload::Video { .. } => (None, Some(self.prompt), None, None),
             Workload::Audio { .. } => (None, None, Some(self.prompt), None),
             Workload::Mesh { .. } => (None, None, None, Some(self.prompt)),
-            Workload::Text { .. } => unreachable!("the media endpoints build media workloads"),
+            Workload::Text { .. } | Workload::Inference { .. } =>
+                unreachable!("the media endpoints build media workloads"),
         };
         let advisor_source = match self.model.as_deref() {
             Some("advise") => Some(AdvisorSource::Request),
@@ -205,12 +223,15 @@ impl MediaRequest {
             selection,
             input: QuoteInput {
                 data_requirements: self.data_requirements,
+                operation: self.operation,
                 min_quality: self.min_quality,
                 min_usage_accounts: self.min_usage_accounts,
                 model: if advisor_source.is_some() { "auto".into() } else { self.model.unwrap_or_default() },
                 workload,
                 provider: None,
                 preferred_providers: self.preferred_providers,
+                fallback_offer_ids: Vec::new(),
+                offer_thresholds: None,
                 max_total_usd_nanos,
             },
             client_ref: single_header(headers, CLIENT_REF)?.map(str::to_owned),
@@ -223,6 +244,8 @@ impl MediaRequest {
             audio_prompt,
             mesh_prompt,
             chat_options: Default::default(),
+            chat_parameters: Default::default(),
+            inference: None,
             stream: false,
         })
     }
@@ -284,6 +307,7 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
         admission.validate_prompts()?;
         let scope = access.for_client(admission.client_ref.as_deref())?;
         admission.input.normalize()?;
+        super::operation_assets::verify(pool, scope, &access, admission.input.operation.as_mut()).await?;
         let providers = gateway.providers.as_deref();
         let mut tx = pool.begin().await?;
         read_snapshot(&mut *tx).await?;
@@ -297,7 +321,9 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
         let quote = requests::media_quote(
             &catalog, admission.input, scope, &policies, providers, &availability, editing,
         )?;
-        let ranked = super::route_performance::rank(&mut *tx, scope, &catalog, providers, quote).await?;
+        let ranked = super::route_performance::for_comparison(
+            &mut *tx, scope, &catalog, providers, quote, access.can_read_requests,
+        ).await?;
         let mut quote = match admission.selection {
             QuoteSelection::Advised(selection) => adaptive::concrete_quote(&mut tx, AdvisorRoute {
                 scope, catalog: &catalog, providers, policies: &policies, availability: &availability,
@@ -310,6 +336,7 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
             _ => ranked,
         };
         tx.commit().await?;
+        quote.include_model_rating(pool, &catalog).await;
         gateway.quote_seals.seal(&mut quote, scope)?;
         super::route_performance::apply_visibility(&access, &mut quote);
         return Ok(Json(catalog.model_quote(quote)).into_response());

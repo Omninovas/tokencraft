@@ -9,6 +9,7 @@ import { useAuth } from "@/lib/auth";
 import { MONOGRAM_GRADIENTS, monogramGradientCss } from "@/lib/gradients";
 import { githubSsoEnabled, startGithubSignIn } from "@/lib/github";
 import { googleSsoEnabled, requestGoogleAccessToken } from "@/lib/google";
+import { ConnectedProviders } from "@/surfaces/providers/ConnectedProviders";
 
 export default function Settings() {
   const { user, ssoProviders } = useAuth();
@@ -66,6 +67,7 @@ export default function Settings() {
       </Card>
 
       {!user.email_verified && <VerifyEmailRow />}
+      <ConnectedProviders />
 
       {/* ── Name ── */}
       <Card className="p-6">

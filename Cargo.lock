@@ -74,6 +74,7 @@ dependencies = [
  "image",
  "jsonwebtoken",
  "money",
+ "payment_providers",
  "provider_mapping",
  "rand 0.8.7",
  "reqwest",
@@ -1679,6 +1680,24 @@ dependencies = [
  "base64ct",
  "rand_core 0.6.4",
  "subtle",
+]
+
+[[package]]
+name = "payment_providers"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "axum",
+ "base64",
+ "chrono",
+ "hex",
+ "hmac",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tokio",
 ]
 
 [[package]]

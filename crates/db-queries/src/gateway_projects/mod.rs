@@ -8,6 +8,7 @@ mod delete_grant;
 mod ensure_default;
 mod find_credential;
 mod insert_key;
+mod is_owner_default_project;
 mod list_grants;
 mod list_keys;
 mod list_principals;
@@ -23,6 +24,7 @@ pub use delete_grant::delete_grant;
 pub use ensure_default::ensure_default;
 pub use find_credential::find_credential;
 pub use insert_key::{insert_key, NewProjectKey};
+pub use is_owner_default_project::is_owner_default_project;
 pub use list_grants::list_grants;
 pub use list_keys::list_keys;
 pub use list_principals::list_principals;
@@ -62,6 +64,7 @@ pub struct KeyRow {
 }
 
 pub struct CredentialScope {
+    pub key_id: GatewayProjectKeyId,
     pub account_id: AccountId,
     pub project_id: GatewayProjectId,
     pub principal_id: GatewayPrincipalId,

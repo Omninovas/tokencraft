@@ -74,6 +74,14 @@ pub(super) struct CredentialQuery {
 }
 
 impl CredentialQuery {
+    pub(super) fn consumer(scope: RequestScope<'_>, adapter: Adapter) -> Self {
+        Self {
+            account_id: scope.account.as_str().to_owned(),
+            project_id: Some(scope.project.as_str().to_owned()),
+            adapter: Some(adapter.as_str().into()),
+        }
+    }
+
     async fn scope(self, state: &AppState, auth: &AuthContext)
         -> ApiResult<(AccountId, Option<GatewayProjectId>)>
     {
@@ -206,6 +214,12 @@ pub(super) struct SaveKey {
     inherit: bool,
 }
 
+impl SaveKey {
+    pub(super) fn consumer(expected_version: i32, key: String) -> Self {
+        Self { expected_version, key: Some(key), inherit: false }
+    }
+}
+
 #[utoipa::path(put, path = "/v1/provider-credentials/{binding}", tag = "native",
     security(("session_cookie" = [])),
     params(("binding" = String, Path, description = "Catalog connector binding name."), CredentialQuery),
@@ -239,7 +253,18 @@ pub(super) async fn save(
     let scope = || db_keys::Scope { account: &account, project: project.as_ref(), binding: &binding, adapter };
     let mut tx = state.pool.begin().await?;
     gateway_routing_policies::lock_for_update(&mut *tx, &account).await?;
-    if !can_use_binding(&mut tx, &catalog.current(), &scope()).await? {
+    let catalog = catalog.current();
+    if super::consumer_funding::is_consumer_binding(&catalog, &binding, adapter) {
+        let Some(project) = &project else { return Err(ApiError::ProviderCredentialUnavailable); };
+        if input.inherit || auth.is_impersonation() || !super::consumer_funding::accepting_connections()
+            || !super::consumer_funding::owner_scope(&mut tx, RequestScope {
+                account: &account, project, client_ref: None,
+            }, auth.user.id.as_str(), true).await?
+        {
+            return Err(ApiError::ProviderCredentialUnavailable);
+        }
+    }
+    if !can_use_binding(&mut tx, &catalog, &scope()).await? {
         return Err(ApiError::ProviderCredentialUnavailable);
     }
     let latest = db_keys::versions(&mut tx, scope(), 1).await?.pop().map_or(0, |row| row.version);
@@ -273,6 +298,7 @@ pub(super) async fn save(
     responses((status = 204, description = "The specified key version is unavailable for dispatch.")))]
 pub(super) async fn revoke(
     State(state): State<AppState>,
+    Extension(catalog): Extension<Arc<CatalogStore>>,
     Extension(runtime): Extension<Option<Arc<ProviderRuntime>>>,
     auth: AuthContext,
     Query(query): Query<CredentialQuery>,
@@ -289,6 +315,14 @@ pub(super) async fn revoke(
     let target = format!("{}/{binding}/{version}", scope.id());
     let mut tx = state.pool.begin().await?;
     gateway_routing_policies::lock_for_update(&mut *tx, &account).await?;
+    if super::consumer_funding::is_consumer_binding(&catalog.current(), &binding, adapter) {
+        let Some(project) = &project else { return Err(ApiError::ProviderCredentialUnavailable); };
+        if auth.is_impersonation() || !super::consumer_funding::owner_scope(&mut tx, RequestScope {
+            account: &account, project, client_ref: None,
+        }, auth.user.id.as_str(), false).await? {
+            return Err(ApiError::ProviderCredentialUnavailable);
+        }
+    }
     if db_keys::revoke(&mut tx, scope, version).await? {
         audit(&mut tx, &account, &auth.user.id, AuditEvent::GatewayProviderCredentialRevoked,
             "gateway_provider_credential", &target).await?;

@@ -8,7 +8,8 @@ import { GuestOnly } from "@/components/GuestOnly";
 import MarketingLayout from "@/surfaces/marketing/MarketingLayout";
 import Landing from "@/surfaces/marketing/Landing";
 import AuthLayout from "@/surfaces/auth/AuthLayout";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
+import { useCommerce } from "@/lib/commerce";
 import { legalDraftsEnabled } from "@/lib/legalDrafts";
 import { connectPath } from "@/lib/onboarding";
 
@@ -66,7 +67,7 @@ function FormerOperationsRoute() {
 function CompareRoute() {
   const { search } = useLocation();
   const params = new URLSearchParams(search);
-  if (demoEnabled && !params.has("models") && (params.has("request_id") || params.has("webhook_subscription_id"))) {
+  if (gatewayEnabled && !params.has("models") && (params.has("request_id") || params.has("webhook_subscription_id"))) {
     return <Navigate replace to={"/routing" + search} />;
   }
   return <CompareModelsPage />;
@@ -92,6 +93,12 @@ function LegacyBusinessRoute() {
 function LegacyExportsRoute() {
   const { pathname, search, hash } = useLocation();
   return <Navigate replace to={{ pathname: pathname.replace(/\/exports\/?$/i, "/requests/exports"), search, hash }} />;
+}
+
+function BillingRoute() {
+  const commerce = useCommerce();
+  if (!commerce) return <p role="status" className="text-muted">Loading billing availability…</p>;
+  return commerce.managed_credits ? <Billing /> : <Usage />;
 }
 
 export default function App() {
@@ -128,7 +135,7 @@ export default function App() {
         <Route path="/rankings/:media" element={<MediaRankings />} />
       </Route>
 
-      {demoEnabled && <Route element={<ProjectWorkspaceLayout />}>
+      {gatewayEnabled && <Route element={<ProjectWorkspaceLayout />}>
         <Route path="/playground" element={<PlaygroundPage />} />
         <Route element={<RequireAuth />}>
           <Route path="/routing" element={<RoutingComparison />} />
@@ -177,28 +184,28 @@ export default function App() {
         >
           {/* OrgProvider canonicalizes the optional account segment. The project console
               keeps it even for a single organization so recipients can resolve shared URLs. */}
-          <Route path="/dashboard/:accountId?" element={demoEnabled ? <Navigate to="usage" replace /> : <Overview />} />
-          {demoEnabled ? (
+          <Route path="/dashboard/:accountId?" element={gatewayEnabled ? <Navigate to="usage" replace /> : <Overview />} />
+          {gatewayEnabled ? (
             <Route path="/dashboard/:accountId?/requests" element={<GatewayRequestsLayout />}>
               <Route index element={<GatewayRequests />} />
               <Route path="exports" element={<Exports />} />
             </Route>
           ) : <Route path="/dashboard/:accountId?/requests" element={<Requests />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/requests/generation" element={<Requests />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/usage" element={<Usage />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/exports" element={<LegacyExportsRoute />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/projects" element={<Projects />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/workflows" element={<Workflows />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/providers" element={<Providers />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/providers/operations" element={<FormerOperationsRoute />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/projects/keys" element={<Projects view="keys" />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/projects/providers" element={<Projects view="providers" />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/projects/providers/operations" element={<FormerOperationsRoute />} />}
-          {demoEnabled && <Route path="/dashboard/:accountId?/setup" element={<FormerOperationsRoute />} />}
-          <Route path="/dashboard/:accountId?/billing" element={demoEnabled ? <Usage /> : <Billing />} />
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/requests/generation" element={<Requests />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/usage" element={<Usage />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/exports" element={<LegacyExportsRoute />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/projects" element={<Projects />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/workflows" element={<Workflows />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/providers" element={<Providers />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/providers/operations" element={<FormerOperationsRoute />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/projects/keys" element={<Projects view="keys" />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/projects/providers" element={<Projects view="providers" />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/projects/providers/operations" element={<FormerOperationsRoute />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/setup" element={<FormerOperationsRoute />} />}
+          <Route path="/dashboard/:accountId?/billing" element={<BillingRoute />} />
           <Route path="/dashboard/:accountId?/keys" element={<Keys />} />
           <Route path="/dashboard/:accountId?/organization" element={<Organization />} />
-          {demoEnabled && <Route path="/dashboard/:accountId?/organization/routing-policy" element={<Organization routing />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/organization/routing-policy" element={<Organization routing />} />}
           <Route path="/dashboard/:accountId?/business" element={<LegacyBusinessRoute />} />
           <Route path="/dashboard/:accountId?/audit" element={<AuditLogPage />} />
           {/* User-scoped (never carries an account id). */}
@@ -207,7 +214,7 @@ export default function App() {
         </Route>
       </Route>
 
-      {/* ── Admin (placeholder) ── */}
+      {/* Instance administration */}
       <Route
         path="/admin"
         element={

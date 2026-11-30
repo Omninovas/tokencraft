@@ -67,6 +67,7 @@ impl Project<'_> {
 pub(super) struct Capabilities {
     primitives: Vec<Primitive>,
     models: Vec<Model>,
+    logic_steps: bool,
 }
 
 #[derive(Deserialize)]
@@ -108,6 +109,7 @@ pub(super) async fn capabilities(
     let catalog = catalog.current();
     Ok(Json(Capabilities {
         primitives: planner::primitives(),
+        logic_steps: true,
         models: query.models(&state.pool, &auth, &catalog, providers.as_deref()).await?,
     }))
 }
@@ -364,8 +366,8 @@ pub(super) async fn publish(
     security.tools.validate(&graph, scope.account, scope.project)?;
     let request_scope = project.request_scope();
     let policies = Policies::load(&mut *tx, request_scope).await?;
-    let models = planner::models(&catalog.current(), providers.as_deref(), Some((&policies, request_scope)));
-    planner::validate_models(&graph, &models).map_err(ApiError::BadRequest)?;
+    planner::validate_models(&graph, &catalog.current(), providers.as_deref(), request_scope, &policies)
+        .map_err(ApiError::BadRequest)?;
     if !db::has_passed_test(&mut *tx, scope, row.revision).await? {
         return Err(ApiError::Conflict(
             "complete a successful test for this draft revision".into(),

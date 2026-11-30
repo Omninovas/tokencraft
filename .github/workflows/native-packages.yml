@@ -27,15 +27,16 @@ jobs:
         with:
           python-version: "3.12"
       - uses: actions/setup-node@v4
-        if: inputs.console
         with:
           node-version: "22"
+      - name: Install TypeScript SDK build dependencies
+        working-directory: sdk/typescript
+        run: npm ci --ignore-scripts
       - name: Build the matching console
         if: inputs.console
         working-directory: frontend
         env:
           TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
-          VITE_TOKENCRAFT_DEMO: "true"
           VITE_TOKENCRAFT_PACKAGED: "true"
           VITE_API_BASE_URL: ""
         run: |
@@ -64,7 +65,7 @@ jobs:
           if [[ "$INCLUDE_CONSOLE" == true ]]; then
             options+=(--console-dir frontend/dist)
           fi
-          python3 scripts/native_package.py --output "$RUNNER_TEMP/native-packages" --source-revision "$GITHUB_SHA" "${options[@]}"
+          python3 scripts/native_package.py --output "$RUNNER_TEMP/native-packages" --source-revision "$GITHUB_SHA" --sdk-quickstarts "${options[@]}"
       - uses: actions/upload-artifact@v4
         with:
           name: tokencraft-native-${{ matrix.runner }}

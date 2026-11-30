@@ -6,6 +6,7 @@ pub mod active_requests;
 pub mod submission_limits;
 pub mod artifact_objects;
 pub mod artifacts;
+pub mod assets;
 mod cancel_mock_attempts;
 mod cancel_request;
 pub mod content_history;
@@ -47,7 +48,7 @@ pub use find_request_location::find_request_location;
 pub use insert_request::{insert_request, NewGatewayRequest, RequestCorrelation};
 pub use list_requests::{get_request, list_requests, RequestFilter};
 pub use provider_claims::{claim_provider_run, ClaimedProviderRun, SubmitBindings};
-pub use provider_submission::{begin_provider_submission, DispatchPolicyRevisions};
+pub use provider_submission::{begin_provider_submission, DispatchAuthorization};
 pub use provider_runs::*;
 pub use read_snapshot::read_snapshot;
 pub use recheck_provider::{recheck_provider, Recheck};
@@ -108,8 +109,11 @@ pub struct RequestRow {
     pub id: GatewayRequestId,
     pub project_id: GatewayProjectId,
     pub client_ref: Option<String>,
+    pub api_key_ref: Option<String>,
+    pub credential_id: Option<String>,
     pub app_ref: Option<String>,
     pub provider: String,
+    pub fallback_estimate: Option<i64>,
     pub status: RequestStatus,
     pub cost_state: CostState,
     pub webhook_subscription_id: Option<String>,
@@ -165,5 +169,6 @@ pub struct RequestRow {
 }
 mod read_route_retries;
 pub use read_route_retries::read_route_retries;
+pub mod offer_fallback;
 mod record_queue_throttle;
 pub use record_queue_throttle::record_queue_throttle;

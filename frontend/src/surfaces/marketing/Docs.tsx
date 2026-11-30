@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { CodeBlock } from "@/components/CodeBlock";
 import { API_BASE_URL } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 import { entryPath, getStartedPath } from "@/lib/onboarding";
 import { answerDocsQuestion, type DocsReply } from "./docs-assistant";
 import { apiReferencePath } from "./api-reference-path";
@@ -16,8 +16,13 @@ const groups = ["Get started", "Build", "Reference", "Advanced", "Operate"];
 
 export default function Docs() {
   const { user } = useAuth();
-  const keyPath = demoEnabled ? getStartedPath(Boolean(user)) : user ? "/dashboard/keys" : entryPath("/signup", "/dashboard/keys");
-  const docs = useMemo(() => buildDocs({ baseUrl: API_BASE_URL, demo: demoEnabled, keyPath }), [keyPath]);
+  const keyPath = gatewayEnabled ? getStartedPath(Boolean(user)) : user ? "/dashboard/keys" : entryPath("/signup", "/dashboard/keys");
+  const docs = useMemo(() => buildDocs({
+    baseUrl: API_BASE_URL,
+    demo: gatewayEnabled,
+    keyPath,
+    sourceRevision: __TOKENCRAFT_SOURCE_REVISION__,
+  }), [keyPath]);
   const active = useActiveSection(docs.sections);
   const [manual, setManual] = useState("");
   const manualDialog = useRef<HTMLDialogElement>(null);

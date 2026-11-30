@@ -6,6 +6,7 @@ mod mesh_format;
 pub(super) mod local_chat;
 pub(super) mod rollout;
 mod chat_transport;
+mod fallback;
 mod payloads;
 mod queue;
 pub(super) mod video;
@@ -17,7 +18,7 @@ use anyhow::{ensure, Context};
 use db_queries::gateway_requests::{
     self,
     queued_runs::{self, ClaimedQueuePoll},
-    ClaimedProviderRun, DispatchPolicyRevisions, RequestScope, RunOutcome, UpstreamObservation,
+    ClaimedProviderRun, DispatchAuthorization, RequestScope, RunOutcome, UpstreamObservation,
 };
 use reqwest::Url;
 use serde::Deserialize;
@@ -30,10 +31,13 @@ use super::chat_input::ChatInput;
 use super::data_handling::{DataHandling, DataRequirements};
 use super::routing_policy::Policies;
 use connector::{Connectors, FetchError};
+pub(super) use connector::Connector as QueueConnector;
 use queue::{Observation, Submission};
 use chat_transport::{ChatCall, ChatDispatch, StreamSink};
 pub(super) use chat_transport::{stream_chunk_purpose, ChatClient, SubmitOutcome};
-use payloads::{ContentEncryption, Payloads};
+pub(super) use fallback::approved_targets;
+pub(super) use payloads::{DispatchInputKind, MAX_ENCRYPTED_RESULT_BYTES};
+use payloads::{ContentEncryption, Payloads, ResultEncodingError};
 
 pub struct ProviderRuntime {
     pub payloads: Payloads,
@@ -41,6 +45,7 @@ pub struct ProviderRuntime {
     pub(super) artifact_storage: Option<Arc<ArtifactStorage>>,
     pub(super) content_archive: Option<Arc<super::content_history::Store>>,
     pub(super) vault: Option<super::provider_credentials::Vault>,
+    pub(super) managed_credits_enabled: bool,
     local_chat: ChatBindings,
     connectors: Connectors,
     pub(super) streams: Arc<Semaphore>,
@@ -50,12 +55,13 @@ pub struct ProviderRuntime {
 struct Binding<T> {
     digest: String,
     client: T,
+    consumer_byok: Option<super::consumer_funding::Integration>,
 }
 
 type ChatBindings = BTreeMap<String, Binding<ChatClient>>;
 
 impl ProviderRuntime {
-    pub(super) fn load(catalog: &Catalog, session_secret: &str) -> anyhow::Result<Option<Self>> {
+    pub(super) fn load(catalog: &Catalog, session_secret: &str, managed_credits_enabled: bool) -> anyhow::Result<Option<Self>> {
         let (local_chat, connectors) = load_bindings(catalog)?;
         if local_chat.is_empty() && connectors.is_empty() { return Ok(None); }
         let root = std::env::var("TOKENCRAFT_DEMO_PAYLOAD_KEY")
@@ -75,6 +81,7 @@ impl ProviderRuntime {
             artifact_storage: ArtifactStorage::load()?.map(Arc::new),
             content_archive: super::content_history::Store::load()?.map(Arc::new),
             vault,
+            managed_credits_enabled,
             local_chat,
             connectors,
             streams: Arc::new(Semaphore::new(MAX_SSE_READERS)),
@@ -84,6 +91,10 @@ impl ProviderRuntime {
 
     pub(super) fn has_chat_binding(&self, name: &str) -> bool {
         self.local_chat.contains_key(name)
+    }
+
+    pub(super) fn is_loopback_connector(&self, name: &str) -> bool {
+        self.connectors.is_loopback_binding(name)
     }
 
     pub(super) fn compute_stacks(&self) -> impl Iterator<Item = &local_chat::compute::ComputeStack> {
@@ -145,6 +156,25 @@ impl ProviderRuntime {
             .is_some_and(|connector| connector.accepts_image_edits)
     }
 
+    pub(super) fn billing_connector(&self, digest: &str) -> Option<&QueueConnector> {
+        self.connectors.by_digest(digest).filter(|connector| !connector.tenant_keys && connector.billing_evidence.enabled())
+    }
+
+    pub(super) fn managed_offer_billing_binding<'a>(&'a self, offer: &Offer) -> Option<&'a str> {
+        match offer.adapter {
+            Adapter::ConnectorQueue => self.managed_queue_binding(offer.local_binding.as_deref()?)
+                .map(|binding| binding.digest.as_str()),
+            Adapter::OpenAiCompatibleChat => self.chat_offer(offer)
+                .filter(|(client, _)| !client.requires_tenant_key())
+                .map(|(_, digest)| digest),
+            _ => None,
+        }
+    }
+
+    pub(super) fn managed_queue_binding(&self, name: &str) -> Option<&QueueConnector> {
+        self.connectors.for_offer(name).filter(|binding| !binding.tenant_keys)
+    }
+
     pub(super) fn queue_offer_binding(&self, offer: &Offer) -> Option<&str> {
         match offer.adapter {
             Adapter::ConnectorQueue => self.connectors
@@ -187,7 +217,20 @@ fn pin_catalog(
     local_chat: &ChatBindings,
     connectors: &Connectors,
 ) -> anyhow::Result<()> {
+    let consumer_chat = local_chat.iter().filter_map(|(name, binding)| {
+        Some((name.as_str(), Adapter::OpenAiCompatibleChat, binding.consumer_byok.as_ref()?))
+    });
+    let consumer_queue = connectors.binding_names().filter_map(|name| {
+        Some((name, Adapter::ConnectorQueue, connectors.for_offer(name)?.consumer_byok.as_ref()?))
+    });
+    super::consumer_funding::configure_connections(catalog, consumer_chat.chain(consumer_queue),
+        |name| connectors.for_offer(name).map(|binding| binding.tenant_keys))?;
     for offer in &catalog.offers {
+        if offer.capabilities.iter().any(|capability| capability.kind == super::capabilities::OperationKind::ImageToVideo) {
+            ensure!(offer.local_binding.as_deref().and_then(|binding| connectors.for_offer(binding))
+                .is_some_and(|binding| binding.accepts_workflow_frames),
+                "offer {} requires a queue binding that accepts a first frame", offer.id);
+        }
         if offer.image_edit {
             ensure!(offer.local_binding.as_deref().and_then(|binding| connectors.for_offer(binding))
                 .is_some_and(|binding| binding.accepts_image_edits),
@@ -209,7 +252,11 @@ fn pin_catalog(
             .map(|(_, binding)| binding.digest.as_str())
         .chain(connectors.active_digests()).collect();
     if !digests.is_empty() {
-        let encoded = serde_json::to_vec(&(&catalog.revision, digests))?;
+        let encoded = if catalog.provider_connections.is_empty() {
+            serde_json::to_vec(&(&catalog.revision, digests))?
+        } else {
+            serde_json::to_vec(&(&catalog.revision, digests, &catalog.provider_connections))?
+        };
         catalog.revision = format!("demo_{}", digest(encoded));
     }
     Ok(())
@@ -301,6 +348,12 @@ async fn dispatch(
         tracing::warn!("provider dispatch policy could not be verified");
         return reject_dispatch(pool, &run, "provider_policy_unavailable").await;
     };
+    use fallback::ActiveOfferEstimate;
+    let alternate_estimated_usd_nanos = match fallback::active_offer_estimate(pool, runtime, catalog, &run, &policies).await {
+        Ok(ActiveOfferEstimate::Primary) => None,
+        Ok(ActiveOfferEstimate::ApprovedAlternate(estimate)) => Some(estimate),
+        _ => return reject_dispatch(pool, &run, "provider_fallback_offer_unavailable").await,
+    };
     let rejection = if active_offer.is_some_and(|offer| !runtime.has_compute_route(offer, &run.account_id, &policies)) {
         Some("compute_targets_excluded")
     } else if active_offer.is_none() || !policies.allows_provider(&provider)
@@ -321,14 +374,15 @@ async fn dispatch(
     if let Some(reason) = rejection {
         return reject_dispatch(pool, &run, reason).await;
     }
-    let revisions = DispatchPolicyRevisions {
+    let authorization = DispatchAuthorization {
         organization: policies.organization.revision,
         project: policies.project.revision,
+        alternate_estimated_usd_nanos,
     };
     if run.adapter == "connector_queue" {
-        return submit_connector(pool, runtime, run, revisions).await;
+        return submit_connector(pool, runtime, catalog, run, authorization).await;
     }
-    execute(pool, runtime, run, revisions).await
+    execute(pool, runtime, catalog, run, authorization).await
 }
 
 async fn reject_dispatch(pool: &db::PgPool, run: &ClaimedProviderRun, reason: &str) -> sqlx::Result<()> {
@@ -360,18 +414,19 @@ fn offer_data<'a>(
 async fn execute(
     pool: &db::PgPool,
     runtime: &ProviderRuntime,
+    catalog: &Catalog,
     run: ClaimedProviderRun,
-    revisions: DispatchPolicyRevisions,
+    authorization: DispatchAuthorization,
 ) -> sqlx::Result<()> {
     let id = run.request_id.as_str();
     let binding = runtime.local_chat.values().find(|entry| entry.digest == run.binding_digest);
     let outcome = match binding {
         Some(binding) => match runtime
             .payloads
-            .open(id, "input", &run.request_payload)
+            .open_dispatch(pool, &run, DispatchInputKind::Chat).await?
             .and_then(|bytes| serde_json::from_slice::<ChatInput>(&bytes).ok())
         {
-            Some(input) => match submit_chat(pool, runtime, binding, &run, revisions, input).await? {
+            Some(input) => match submit_chat(pool, runtime, binding, &run, authorization, input).await? {
                 Some(outcome) => outcome,
                 None => return Ok(()),
             },
@@ -381,30 +436,30 @@ async fn execute(
     };
     match outcome {
         SubmitOutcome::Completed(completion) => {
-            let payload = serde_json::to_vec(&completion.result)
-                .ok()
-                .and_then(|body| runtime.payloads.seal(id, "result", body));
-            let observation = UpstreamObservation {
-                handle: Some(&completion.handle),
-                model: completion.model.as_deref(),
-                provider: completion.provider.as_deref(),
-                finish_reason: completion.result.finish_reason.as_deref(),
-                input_tokens: completion.input_tokens,
-                output_tokens: completion.output_tokens,
-                reported_usd_nanos: completion.cost_usd_nanos,
-                partial_usage: false,
-            };
+            let payload = runtime.payloads.seal_result(id, &completion.result);
+            let observation = chat_observation(&completion);
             let outcome = match payload.as_deref() {
-                Some(payload) => RunOutcome::Completed {
+                Ok(payload) => RunOutcome::Completed {
                     payload,
                     outputs: 1,
                     artifacts: &[],
                 },
-                None => RunOutcome::Uncertain("provider_result_unavailable"),
+                Err(ResultEncodingError::TooLarge) => RunOutcome::Uncertain("provider_response_too_large"),
+                Err(ResultEncodingError::Unavailable) => RunOutcome::Uncertain("provider_result_unavailable"),
             };
             gateway_requests::finish_provider_run(pool, id, run.lease, outcome, observation).await
         }
+        SubmitOutcome::InvalidCompletion(completion) => {
+            // The provider completed and can report usage, so this must not trigger fallback.
+            gateway_requests::finish_provider_run(
+                pool, id, run.lease, RunOutcome::InvalidCompletion("provider_required_tool_missing"),
+                chat_observation(&completion),
+            ).await
+        }
         SubmitOutcome::Rejected(reason) => {
+            if fallback::offer_rejected(pool, runtime, catalog, &run, reason).await {
+                return Ok(());
+            }
             gateway_requests::finish_provider_run(
                 pool,
                 id,
@@ -434,18 +489,26 @@ async fn execute(
                 run.lease,
                 RunOutcome::Uncertain("provider_stream_interrupted"),
                 UpstreamObservation {
-                    handle: Some(&completion.handle),
-                    model: completion.model.as_deref(),
-                    provider: completion.provider.as_deref(),
                     finish_reason: None,
-                    input_tokens: completion.input_tokens,
-                    output_tokens: completion.output_tokens,
-                    reported_usd_nanos: completion.cost_usd_nanos,
                     partial_usage,
+                    ..chat_observation(&completion)
                 },
             )
             .await
         }
+    }
+}
+
+fn chat_observation(completion: &chat_transport::Completion) -> UpstreamObservation<'_> {
+    UpstreamObservation {
+        handle: Some(&completion.handle),
+        model: completion.model.as_deref(),
+        provider: completion.provider.as_deref(),
+        finish_reason: completion.result.finish_reason.as_deref(),
+        input_tokens: completion.input_tokens,
+        output_tokens: completion.output_tokens,
+        reported_usd_nanos: completion.cost_usd_nanos,
+        partial_usage: false,
     }
 }
 
@@ -454,16 +517,17 @@ async fn submit_chat(
     runtime: &ProviderRuntime,
     binding: &Binding<ChatClient>,
     run: &ClaimedProviderRun,
-    revisions: DispatchPolicyRevisions,
-    input: ChatInput,
+    authorization: DispatchAuthorization,
+    mut input: ChatInput,
 ) -> sqlx::Result<Option<SubmitOutcome>> {
     let missing = Some(SubmitOutcome::Rejected("provider_credential_unavailable"));
     if binding.client.requires_tenant_key() != run.credential_version.is_some() { return Ok(missing); }
     let tenant_key = runtime.pinned_credential(pool, &run.request_id, &run.binding_digest, run.credential_version).await?;
     if binding.client.requires_tenant_key() && tenant_key.is_none() { return Ok(missing); }
-    if !gateway_requests::begin_provider_submission(pool, run, revisions).await? {
+    if !gateway_requests::begin_provider_submission(pool, run, authorization).await? {
         return Ok(None);
     }
+    input.group_tool_calls_for_dispatch();
     if input.stream {
         return binding
             .client
@@ -501,8 +565,9 @@ async fn submit_chat(
 async fn submit_connector(
     pool: &db::PgPool,
     runtime: &ProviderRuntime,
+    catalog: &Catalog,
     run: ClaimedProviderRun,
-    revisions: DispatchPolicyRevisions,
+    authorization: DispatchAuthorization,
 ) -> sqlx::Result<()> {
     let id = run.request_id.as_str();
     let submitted = match runtime.connectors.by_digest(&run.binding_digest) {
@@ -514,7 +579,7 @@ async fn submit_connector(
                 {
                     Submission::Rejected("provider_credential_unavailable")
                 } else {
-                    if !gateway_requests::begin_provider_submission(pool, &run, revisions).await? {
+                    if !gateway_requests::begin_provider_submission(pool, &run, authorization).await? {
                         return Ok(());
                     }
                     connector.submit(&run, input, &runtime.completion_tokens, key.as_ref()).await
@@ -524,11 +589,13 @@ async fn submit_connector(
         },
         None => Submission::Rejected("provider_binding_unavailable"),
     };
-    record_queue_submission(pool, &run, submitted).await
+    record_queue_submission(pool, runtime, catalog, &run, submitted).await
 }
 
 async fn record_queue_submission(
     pool: &db::PgPool,
+    runtime: &ProviderRuntime,
+    catalog: &Catalog,
     run: &ClaimedProviderRun,
     submitted: Submission,
 ) -> sqlx::Result<()> {
@@ -548,7 +615,12 @@ async fn record_queue_submission(
                 pool, run, limit.cooldown_ms, limit.retry_after_ms.map(|wait| wait.max(50)),
             ).await;
         }
-        Submission::Rejected(reason) => RunOutcome::Rejected(reason),
+        Submission::Rejected(reason) => {
+            if fallback::offer_rejected(pool, runtime, catalog, run, reason).await {
+                return Ok(());
+            }
+            RunOutcome::Rejected(reason)
+        }
         Submission::Uncertain(reason) => RunOutcome::Uncertain(reason),
     };
     gateway_requests::finish_provider_run(pool, id, run.lease, outcome, Default::default()).await
@@ -593,7 +665,7 @@ async fn observe_queue(
             Observation::Ready(None)
         } else {
             // Ask for a charge until the first valid one has been stored.
-            connector.poll(&task, key.as_ref()).await
+            connector.poll(pool, &task, key.as_ref()).await?
         }
     };
     // An already-authorized poll may finish during revocation. Each later
@@ -654,12 +726,16 @@ async fn observe_queue(
             } else {
                 prepare.await
             };
-            let stored = staged.and_then(|(manifest, artifacts)| {
-                let body = serde_json::to_vec(&manifest).ok()?;
-                Some((runtime.payloads.seal(id, "result", body)?, artifacts))
-            });
-            let Some((payload, media)) = stored else {
+            let Some((manifest, media)) = staged else {
                 return queued_runs::defer_queue_poll(pool, &task, PollRetry::State("completed")).await;
+            };
+            let payload = match runtime.payloads.seal_result(id, &manifest) {
+                Ok(payload) => payload,
+                Err(ResultEncodingError::Unavailable) =>
+                    return queued_runs::defer_queue_poll(pool, &task, PollRetry::State("completed")).await,
+                Err(ResultEncodingError::TooLarge) => return gateway_requests::finish_provider_run(
+                    pool, id, task.lease, RunOutcome::Rejected("provider_artifact_invalid"), observation,
+                ).await,
             };
             gateway_requests::finish_provider_run(
                 pool,

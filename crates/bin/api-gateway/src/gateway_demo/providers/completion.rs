@@ -31,17 +31,26 @@ impl CompletionTokens {
         Self(hmac::Key::new(hmac::HMAC_SHA256, domain.as_ref()))
     }
 
-    pub(super) fn issue(&self, id: &str) -> CompletionGrant {
+    pub(super) fn issue(&self, id: &str, binding: Option<&str>) -> CompletionGrant {
         CompletionGrant {
             path: format!("/v1/connector-jobs/{id}/completion"),
-            token: hex::encode(hmac::sign(&self.0, id.as_bytes()).as_ref()),
+            token: hex::encode(hmac::sign(&self.0, &Self::message(id, binding)).as_ref()),
         }
     }
 
-    fn verify(&self, id: &str, token: &str) -> bool {
+    fn message(id: &str, binding: Option<&str>) -> Vec<u8> {
+        let mut message = id.as_bytes().to_vec();
+        if let Some(binding) = binding {
+            message.push(0);
+            message.extend_from_slice(binding.as_bytes());
+        }
+        message
+    }
+
+    fn verify(&self, id: &str, token: &str, binding: Option<&str>) -> bool {
         let mut digest = [0u8; 32];
         hex::decode_to_slice(token, &mut digest).is_ok()
-            && hmac::verify(&self.0, id.as_bytes(), &digest).is_ok()
+            && hmac::verify(&self.0, &Self::message(id, binding), &digest).is_ok()
     }
 }
 
@@ -72,15 +81,22 @@ pub(crate) async fn receive(
     let mut authorization = headers.get_all(AUTHORIZATION).iter();
     let token = authorization.next().and_then(|header| header.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer ")).ok_or_else(denied)?;
-    if authorization.next().is_some() || !runtime.as_ref().is_some_and(|service| {
-        service.completion_tokens.verify(id.as_str(), token)
-    }) {
+    if authorization.next().is_some() || token.len() != 64 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(denied());
     }
+    let runtime = runtime.as_ref().ok_or_else(denied)?;
+    let binding = if runtime.completion_tokens.verify(id.as_str(), token, None) {
+        None
+    } else {
+        let active = connector_completions::active_binding(&state.pool, &id).await?
+            .filter(|active| runtime.completion_tokens.verify(id.as_str(), token, Some(active)))
+            .ok_or_else(denied)?;
+        Some(active)
+    };
     if hint.version != 1 {
         return Err(ApiError::BadRequest("unsupported completion notification version".into()));
     }
-    connector_completions::receive(&state.pool, &id).await?;
+    connector_completions::receive(&state.pool, &id, binding.as_deref()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -106,10 +122,15 @@ mod tests {
     #[test]
     fn a_completion_token_is_bound_to_its_request_and_gateway() {
         let signer = CompletionTokens::new(&[3; 32]);
-        let grant = signer.issue("req_first");
-        assert!(signer.verify("req_first", &grant.token));
-        assert!(!signer.verify("req_second", &grant.token));
-        assert!(!CompletionTokens::new(&[4; 32]).verify("req_first", &grant.token));
-        assert!(!signer.verify("req_first", "bad"));
+        let grant = signer.issue("req_first", None);
+        assert!(signer.verify("req_first", &grant.token, None));
+        assert!(!signer.verify("req_second", &grant.token, None));
+        assert!(!CompletionTokens::new(&[4; 32]).verify("req_first", &grant.token, None));
+        assert!(!signer.verify("req_first", "bad", None));
+        let bound = signer.issue("req_first", Some("first-binding"));
+        assert_eq!(bound.token.len(), 64);
+        assert!(signer.verify("req_first", &bound.token, Some("first-binding")));
+        assert!(!signer.verify("req_first", &bound.token, Some("different-binding")));
+        assert!(!signer.verify("req_first", &bound.token, None));
     }
 }

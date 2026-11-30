@@ -1,7 +1,7 @@
 import { Navigate, Outlet, useLocation, useMatch, useSearchParams } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 import { defaultSignupDestination } from "@/lib/onboarding";
 import { safeRedirectPath } from "@/lib/redirect";
 
@@ -26,7 +26,7 @@ export function GuestOnly() {
   }
   if (user) {
     const from = (location.state as { from?: string } | null)?.from;
-    const fallback = signup ? defaultSignupDestination(demoEnabled) : "/dashboard";
+    const fallback = signup ? defaultSignupDestination(gatewayEnabled) : "/dashboard";
     return <Navigate to={safeRedirectPath(params.get("redirect_to")) ?? from ?? fallback} replace />;
   }
   return <Outlet />;

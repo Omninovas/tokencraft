@@ -8,6 +8,7 @@ use db_queries::gateway_requests::RequestScope;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use super::capabilities::{InputConstraint, InputKind, OperationCapability, OperationKind, OutputOptions};
 use super::data_handling::DataHandling;
 use super::quote::{AspectRatio, Quote, QuoteInput, Reason};
 use super::routing_policy::{Policies, Resolution};
@@ -101,6 +102,12 @@ pub enum Pricing {
         usd_nanos_per_mesh: i64,
         format: String,
     },
+    Inference {
+        operation: OperationKind,
+        unit: super::plugin_inference::MeteringUnit,
+        usd_nanos_per_unit: i64,
+        max_units: u32,
+    },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, utoipa::ToSchema)]
@@ -124,6 +131,8 @@ pub struct Offer {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub image_edit: bool,
     pub pricing: Pricing,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<OperationCapability>,
 }
 
 /// ArtCraft preset used at import. The gateway operator supplies the routing price.
@@ -175,6 +184,8 @@ pub struct Catalog {
     pub(super) rates: BTreeMap<String, VerifiedRate>,
     #[serde(skip)]
     pub(super) rate_feed_offers: Option<Vec<String>>,
+    #[serde(skip)]
+    pub(super) provider_connections: BTreeMap<String, super::consumer_funding::ProviderConnection>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -193,6 +204,12 @@ pub(super) struct ModelCatalog {
     providers: Option<BTreeSet<Provider>>,
 }
 
+impl ModelCatalog {
+    pub(super) fn into_model_ids(self) -> impl Iterator<Item = String> {
+        self.models.into_iter().map(|model| model.id)
+    }
+}
+
 #[derive(Serialize, Default, utoipa::ToSchema)]
 struct PublicModel {
     id: String,
@@ -207,9 +224,43 @@ struct PublicModel {
     audio: Vec<AudioCapability>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     mesh_formats: Vec<String>,
+    capabilities: Vec<OperationCapability>,
+    /// Workload presets contributed only by offers for the named operation.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    operation_workloads: BTreeMap<OperationKind, Vec<OperationWorkload>>,
+    /// Input constraints, output settings, and workload presets that one offer supports together.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    operation_profiles: BTreeMap<OperationKind, Vec<OperationProfile>>,
+}
+
+impl PublicModel {
+    fn record_workload(&mut self, capability: &OperationCapability, workload: OperationWorkload) {
+        let workloads = self.operation_workloads.entry(capability.kind).or_default();
+        if !workloads.contains(&workload) {
+            workloads.push(workload.clone());
+        }
+        let profile = OperationProfile { capability: capability.clone(), workload };
+        let profiles = self.operation_profiles.entry(capability.kind).or_default();
+        if !profiles.contains(&profile) {
+            profiles.push(profile);
+        }
+    }
 }
 
 #[derive(Serialize, PartialEq, utoipa::ToSchema)]
+struct OperationProfile {
+    capability: OperationCapability,
+    workload: OperationWorkload,
+}
+
+#[derive(Clone, Serialize, PartialEq, utoipa::ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum OperationWorkload {
+    Image { aspect_ratios: Vec<String> },
+    Video(VideoCapability),
+}
+
+#[derive(Clone, Serialize, PartialEq, utoipa::ToSchema)]
 struct VideoCapability {
     durations_seconds: Vec<u16>,
     aspect_ratios: Vec<String>,
@@ -232,7 +283,15 @@ pub(super) struct ModelQuote {
     input: QuoteInput,
     max_total_usd_nanos: Option<i64>,
     candidates: Vec<ModelCandidate>,
+    /// Public community rating for the quoted model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_rating: Option<super::quote::ModelCommunityRating>,
+    /// Comparable eligible offers with supplier identity withheld from the model-only view.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    other_supported_offers: Vec<ModelCandidate>,
     prompt_mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    funding: Option<super::consumer_funding::Funding>,
     routing: Option<Resolution>,
     #[serde(skip_serializing_if = "Option::is_none")]
     advisor: Option<super::adaptive::AdvisorDecision>,
@@ -253,6 +312,8 @@ struct ModelCandidate {
     data_handling: Option<DataHandling>,
     reason: Reason,
     estimated_usd_nanos: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    catalog_rate_status: Option<super::cost_reconciliation::rate_verification::CatalogRateStatus>,
     applied_aspect_ratio: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     preference_rank: Option<u8>,
@@ -262,11 +323,60 @@ struct ModelCandidate {
     rate_valid_until: Option<DateTime<Utc>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     performance: Option<super::route_performance::OfferPerformance>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capability: Option<OperationCapability>,
+    #[serde(skip_serializing_if = "OutputOptions::is_empty")]
+    applied_output: OutputOptions,
+}
+
+impl ModelCandidate {
+    fn from_candidate(candidate: super::quote::Candidate, selected: bool) -> Self {
+        Self {
+            selected,
+            live: candidate.live,
+            self_hosted: candidate.self_hosted,
+            output_size: candidate.output_size,
+            data_handling: candidate.data_handling,
+            reason: candidate.reason,
+            estimated_usd_nanos: candidate.estimated_usd_nanos,
+            catalog_rate_status: candidate.catalog_rate_status,
+            applied_aspect_ratio: candidate.applied_aspect_ratio,
+            preference_rank: candidate.preference_rank,
+            available_after: candidate.available_after,
+            rate_valid_until: candidate.rate_evidence.map(|rate| rate.valid_until),
+            performance: candidate.performance,
+            capability: candidate.capability,
+            applied_output: candidate.applied_output,
+        }
+    }
 }
 
 impl Offer {
     pub(super) fn connection_id(&self) -> String {
         super::provider_access::connection_id(self.provider.as_str(), self.adapter.as_str(), self.local_binding.as_deref())
+    }
+
+    pub(super) fn capability(&self, kind: OperationKind) -> Option<OperationCapability> {
+        if self.capabilities.is_empty() {
+            let legacy = self.legacy_capability();
+            return (legacy.kind == kind).then_some(legacy);
+        }
+        self.capabilities.iter().find(|capability| capability.kind == kind).cloned()
+    }
+
+    pub(super) fn legacy_capability(&self) -> OperationCapability {
+        let mut legacy = OperationCapability::legacy(&self.pricing);
+        if self.image_edit {
+            legacy.kind = OperationKind::ImageEdit;
+            legacy.inputs.insert(InputKind::SourceImage, InputConstraint {
+                media_types: BTreeSet::from([super::artifacts::PNG.into()]),
+                min_count: 1,
+                max_count: 1,
+                max_bytes: super::artifacts::MAX_BYTES as u32,
+                dimensions: Vec::new(),
+            });
+        }
+        legacy
     }
 }
 
@@ -274,6 +384,10 @@ impl Catalog {
     pub(super) fn visible_to(&self, offer: &Offer, account: Option<&ids::AccountId>) -> bool {
         self.connection_access.get(&offer.connection_id())
             .is_none_or(|access| account == Some(&access.account))
+    }
+
+    pub(super) fn contains_public_model(&self, model: &str) -> bool {
+        self.offers.iter().any(|offer| public_model_id(&offer.model) == model && self.visible_to(offer, None))
     }
 
     pub(super) fn public_view(&self) -> Self {
@@ -302,35 +416,39 @@ impl Catalog {
                 id: id.to_owned(),
                 ..Default::default()
             });
-            match &offer.pricing {
-                Pricing::Image { aspect_ratios, .. } if offer.image_edit => {
-                    entry.image_edit_aspect_ratios.extend(aspect_ratios.iter().cloned());
-                }
+            let inferred;
+            let capabilities = if offer.capabilities.is_empty() {
+                inferred = [offer.legacy_capability()];
+                inferred.as_slice()
+            } else {
+                offer.capabilities.as_slice()
+            };
+            let workload = match &offer.pricing {
                 Pricing::Image { aspect_ratios, .. } => {
-                    entry.image = true;
-                    entry.aspect_ratios.extend(aspect_ratios.iter().cloned());
+                    if offer.image_edit {
+                        entry.image_edit_aspect_ratios.extend(aspect_ratios.iter().cloned());
+                    } else {
+                        entry.image = true;
+                        entry.aspect_ratios.extend(aspect_ratios.iter().cloned());
+                    }
+                    Some(OperationWorkload::Image { aspect_ratios: aspect_ratios.clone() })
                 }
-                Pricing::Text { .. } => entry.text = true,
-                Pricing::Video {
-                    durations_seconds,
-                    aspect_ratios,
-                    resolution,
-                    ..
-                } => {
-                    let capability = VideoCapability {
+                Pricing::Text { .. } => {
+                    entry.text = true;
+                    None
+                }
+                Pricing::Video { durations_seconds, aspect_ratios, resolution, .. } => {
+                    let preset = VideoCapability {
                         durations_seconds: durations_seconds.clone(),
                         aspect_ratios: aspect_ratios.clone(),
                         resolution: resolution.clone(),
                     };
-                    if !entry.video.contains(&capability) {
-                        entry.video.push(capability);
+                    if !entry.video.contains(&preset) {
+                        entry.video.push(preset.clone());
                     }
+                    Some(OperationWorkload::Video(preset))
                 }
-                Pricing::Audio {
-                    durations_seconds,
-                    format,
-                    ..
-                } => {
+                Pricing::Audio { durations_seconds, format, .. } => {
                     let capability = AudioCapability {
                         durations_seconds: durations_seconds.clone(),
                         format: format.clone(),
@@ -338,8 +456,21 @@ impl Catalog {
                     if !entry.audio.contains(&capability) {
                         entry.audio.push(capability);
                     }
+                    None
                 }
-                Pricing::Mesh { format, .. } => entry.mesh_formats.push(format.clone()),
+                Pricing::Mesh { format, .. } => {
+                    entry.mesh_formats.push(format.clone());
+                    None
+                }
+                Pricing::Inference { .. } => None,
+            };
+            for capability in capabilities {
+                if !entry.capabilities.contains(capability) {
+                    entry.capabilities.push(capability.clone());
+                }
+                if let Some(workload) = &workload {
+                    entry.record_workload(capability, workload.clone());
+                }
             }
         }
         let models = models
@@ -362,6 +493,9 @@ impl Catalog {
     }
 
     pub(super) fn model_quote(&self, quote: Quote) -> ModelQuote {
+        let other_supported_offers = quote.alternatives().cloned()
+            .map(|candidate| ModelCandidate::from_candidate(candidate, false))
+            .collect();
         let prompt_mode = quote.selected_offer_id.as_deref().and_then(|id| {
             self.offers
                 .iter()
@@ -374,6 +508,7 @@ impl Catalog {
                         Pricing::Video { .. } => "video",
                         Pricing::Audio { .. } => "audio",
                         Pricing::Mesh { .. } => "mesh",
+                        Pricing::Inference { .. } => "inference",
                         Pricing::Text { .. } => unreachable!("validated connector media offer"),
                     },
                 })
@@ -392,23 +527,15 @@ impl Catalog {
             candidates: quote
                 .candidates
                 .into_iter()
-                .map(|candidate| ModelCandidate {
-                    selected: quote.selected_offer_id.as_deref()
-                        == Some(candidate.offer_id.as_str()),
-                    live: candidate.live,
-                    self_hosted: candidate.self_hosted,
-                    output_size: candidate.output_size,
-                    data_handling: candidate.data_handling,
-                    reason: candidate.reason,
-                    estimated_usd_nanos: candidate.estimated_usd_nanos,
-                    applied_aspect_ratio: candidate.applied_aspect_ratio,
-                    preference_rank: candidate.preference_rank,
-                    available_after: candidate.available_after,
-                    rate_valid_until: candidate.rate_evidence.map(|rate| rate.valid_until),
-                    performance: candidate.performance,
+                .map(|candidate| {
+                    let selected = quote.selected_offer_id.as_deref() == Some(candidate.offer_id.as_str());
+                    ModelCandidate::from_candidate(candidate, selected)
                 })
                 .collect(),
+            other_supported_offers,
+            model_rating: quote.model_rating,
             prompt_mode,
+            funding: quote.funding,
             routing: quote.routing,
             advisor: quote.advisor,
             performance_window: quote.performance_window,
@@ -503,6 +630,13 @@ impl Catalog {
             {
                 bail!("invalid or repeated offer ID or model in demo catalog");
             }
+            let mut operations = BTreeSet::new();
+            if !offer.capabilities.iter().all(|capability| {
+                operations.insert(capability.kind) && capability.validate(&offer.pricing)
+                    && (capability.kind == OperationKind::ImageEdit) == offer.image_edit
+            }) {
+                bail!("invalid or duplicate operation capability for offer {}", offer.id);
+            }
             let uses_binding = matches!(offer.adapter, Adapter::OpenAiCompatibleChat | Adapter::ConnectorQueue);
             ensure!(!offer.image_edit || (offer.adapter == Adapter::ConnectorQueue
                 && matches!(offer.pricing, Pricing::Image { .. })),
@@ -515,7 +649,8 @@ impl Catalog {
                     if offer
                         .mock_latency_ms
                         .is_some_and(|ms| (100..=30_000).contains(&ms))
-                        && offer.upstream_model.is_none() => {}
+                        && offer.upstream_model.is_none()
+                        && !matches!(offer.pricing, Pricing::Inference { .. }) => {}
                 Adapter::OpenAiCompatibleChat
                     if offer.mock_latency_ms.is_none()
                         && matches!(offer.pricing, Pricing::Text { .. })
@@ -528,6 +663,7 @@ impl Catalog {
                         && offer.upstream_model.as_deref().is_some_and(valid_local_model) => {}
                 _ => bail!("offer settings do not match the selected adapter"),
             }
+            super::providers::connector::validate_fal_asset_capability(offer)?;
             match &mut offer.pricing {
                 Pricing::Image {
                     usd_nanos_per_image,
@@ -583,10 +719,17 @@ impl Catalog {
                     aspect_ratios.dedup();
                     durations_seconds.sort();
                     durations_seconds.dedup();
-                    if offer.adapter == Adapter::ConnectorQueue
-                        && aspect_ratios.iter().any(|ratio| !super::providers::connector::supports_video(ratio, resolution))
-                    {
-                        bail!("connector video requires bounded dimensions and a supported resolution");
+                    if offer.adapter == Adapter::ConnectorQueue {
+                        let output_sizes = aspect_ratios.iter()
+                            .map(|ratio| super::providers::connector::video_dimensions(ratio, resolution))
+                            .collect::<Option<BTreeSet<_>>>()
+                            .context("connector video requires bounded dimensions and a supported resolution")?;
+                        if offer.capabilities.iter().any(|capability| {
+                            capability.output.dimensions.iter()
+                                .any(|size| !output_sizes.contains(&(size.width, size.height)))
+                        }) {
+                            bail!("offer {} declares video dimensions outside its resolution and aspect ratios", offer.id);
+                        }
                     }
                 }
                 Pricing::Audio {
@@ -620,6 +763,15 @@ impl Catalog {
                         bail!("connector mesh requires GLB output");
                     }
                 }
+                Pricing::Inference { operation, unit, usd_nanos_per_unit, max_units } => {
+                    if super::plugin_inference::unit(*operation) != Some(*unit)
+                        || !(0..=MAX_RATE).contains(usd_nanos_per_unit)
+                        || !(1..=super::plugin_inference::MAX_AUDIO_INPUT as u32).contains(max_units)
+                        || offer.capabilities.is_empty()
+                    {
+                        bail!("invalid inference price, limit, or missing capability");
+                    }
+                }
             }
         }
         ensure!(
@@ -645,11 +797,15 @@ impl Catalog {
             connection_access: config.connection_access,
             rates: BTreeMap::new(),
             rate_feed_offers: config.rate_feed_offers,
+            provider_connections: BTreeMap::new(),
         })
     }
 
     pub(super) fn into_file(self) -> CatalogFile {
-        CatalogFile { version: 1, offers: self.offers, connection_access: self.connection_access, rate_feed_offers: self.rate_feed_offers }
+        CatalogFile {
+            version: 1, offers: self.offers, connection_access: self.connection_access,
+            rate_feed_offers: self.rate_feed_offers,
+        }
     }
 }
 

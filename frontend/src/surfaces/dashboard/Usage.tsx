@@ -30,7 +30,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
   scope: ProjectScope; projectName: string; boundClient: string | null; canSettle: boolean; canReadRequests: boolean;
 }) {
   const [query, setQuery] = useState<UsageSelection>(() => ({
-    ...recentWindow(7), provider: "", model: "", client_ref: "", app_ref: "",
+    ...recentWindow(7), provider: "", model: "", client_ref: "", app_ref: "", api_key_ref: "", credential_id: "",
   }));
   const [groupBy, setGroupBy] = useState<UsageGroupBy>("model");
   const [cursors, setCursors] = useState<string[]>([]);
@@ -39,7 +39,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
   const [revision, setRevision] = useState(0);
   const [offers, setOffers] = useState<Catalog["offers"]>([]);
   const after = cursors.at(-1) ?? null;
-  const { from, to, provider, client_ref, app_ref } = query;
+  const { from, to, provider, client_ref, app_ref, api_key_ref, credential_id } = query;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -53,8 +53,8 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
 
   const dayFilters = useMemo(() => ({ ...query, group_by: "day" as const }), [query]);
   const modelFilters = useMemo(() => ({
-    from, to, provider, client_ref, app_ref, model: "", group_by: "model" as const,
-  }), [from, to, provider, client_ref, app_ref]);
+    from, to, provider, client_ref, app_ref, api_key_ref, credential_id, model: "", group_by: "model" as const,
+  }), [from, to, provider, client_ref, app_ref, api_key_ref, credential_id]);
   const groupFilters = useMemo(() => ({ ...query, group_by: groupBy }), [query, groupBy]);
   const modelFirstPage = groupBy === "model" && !query.model && !after;
   const dayFirstPage = groupBy === "day" && !after;
@@ -147,7 +147,8 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
         onGroup={(group) => { setGroupBy(group); setCursors([]); }}
         onPrevious={() => setCursors((pages) => pages.slice(0, -1))}
         onNext={(cursor) => setCursors((pages) => [...pages, cursor])}
-        onRetry={refresh} requestLink={canReadRequests ? (entry, group) => usageRequestsLink(scope, entry, group) : undefined} />
+        onRetry={refresh} onKeyFilter={(api_key_ref) => changeFilters({ ...query, api_key_ref })}
+        requestLink={canReadRequests ? (entry, group) => usageRequestsLink(scope, entry, group) : undefined} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
         {current && <p>Grouped by when requests were accepted. Updated {refreshedAt.format(new Date(current.as_of))} UTC.</p>}

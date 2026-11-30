@@ -66,3 +66,10 @@ The plugin verifies the signed request ID, user, timestamp, and raw payload befo
 Set `FAL_TENANT_KEYS=true`, leave `FAL_KEY` unset, and use a separate state directory. Give the plugin and its matching `"tenant_keys": true` binding an independent service bearer token of at least 32 characters. The connector authenticates fal submission and polling with the saved request key supplied by TokenCraft. It persists only a per-job key tag. Downloads from allowlisted artifact origins use the artifact URL.
 
 Tenant instances can also enable completion webhooks. Set the public webhook origin and gateway origin. Leave `FAL_WEBHOOK_USER_ID` unset for multiple fal accounts, or set it to limit the accepted signer account. A valid signed event can wake polling only when it matches a handle already acknowledged by fal. If the upstream acknowledgement is lost, the job stays in reconciliation until its ownership can be established. [fal Queue API](https://fal.ai/docs/documentation/model-apis/inference/queue)
+
+The example catalog includes a FLUX Fill masked image edit and a PixVerse
+first-to-last-frame transition. The masked example declares one 1024 × 1024 PNG
+each for `source_image` and `mask`, with a 1024 × 1024 PNG result. The transition
+declares one PNG each for `first_frame` and `last_frame`. Use the scoped
+operation API to send these roles as uploaded assets or prior artifact slots.
+Configure prices for your own supplier account before enabling the examples.

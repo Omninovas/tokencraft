@@ -35,7 +35,7 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
     );
     if scoped { Ipv4Addr::LOCALHOST.into() } else { Ipv4Addr::UNSPECIFIED.into() }
   };
-  let demo = gateway_demo::startup_config(&cfg.environment, &cfg.database_url, &cfg.session_secret, role)?;
+  let demo = gateway_demo::startup_config(&cfg.environment, &cfg.database_url, &cfg.session_secret, &cfg.app_base_url, role)?;
   let shutdown = demo.as_ref().map(gateway_demo::DemoConfig::shutdown).unwrap_or_default();
   if demo.is_some() && !is_hosted {
     if role != gateway_demo::ProcessRole::Worker {
@@ -49,7 +49,7 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
   }
   let pool = db::connect(&cfg.database_url).await?;
   tracing::info!("connected to database");
-  if demo.is_some() {
+  if let Some(demo) = &demo {
     let mut connection = pool.acquire().await?;
     anyhow::ensure!(
       db::is_writable_primary(&mut connection).await?,
@@ -61,6 +61,7 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
         "apply the matching TokenCraft migrations before starting this gateway profile"
       );
     }
+    demo.verify_funding_database(&pool, is_hosted).await?;
   }
 
   let addr = SocketAddr::from((listen_ip, cfg.api_gateway_port));

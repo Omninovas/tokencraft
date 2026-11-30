@@ -3,7 +3,9 @@
 mod client;
 mod content;
 mod error;
+mod inference;
 mod models;
+mod operations;
 mod trace;
 mod webhooks;
 mod workflows;
@@ -11,7 +13,9 @@ mod workflows;
 pub use client::TokenCraftClient;
 pub use content::*;
 pub use error::Error;
+pub use inference::*;
 pub use models::*;
+pub use operations::*;
 pub use trace::*;
 pub use webhooks::{
     verify_webhook, verify_workflow_webhook, VerificationError, VerifiedWebhook, VerifiedWorkflowWebhook,

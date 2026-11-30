@@ -5,7 +5,7 @@ import { CodeTabs } from "@/components/CodeBlock";
 import { API_BASE_URL } from "@/lib/api";
 import { MODEL_BY_SLUG } from "@/lib/catalog";
 import { generationEndpoint, modelContract, modelPrimitive, modelsFor, primitiveById, primitives, scopedMediaExample, type GenerationField } from "@/lib/generation-contract";
-import { demoEnabled } from "@/lib/gateway";
+import { gatewayEnabled } from "@/lib/gateway";
 import { apiReferencePath } from "./api-reference-path";
 import "./docs.css";
 
@@ -49,7 +49,7 @@ export default function GenerationReference() {
             <h2 id="schema-compat">Chat completions</h2>
             <p>The local provider-routing profile exposes <code>POST /v1/chat/completions</code> with an OpenAI-compatible chat body.</p>
             {catalogModel && <p>Check the active profile’s catalog for an alias that can execute a text request.</p>}
-            {demoEnabled && <Link to="/docs#chat-completions">Chat request examples <ArrowRight size={15} aria-hidden /></Link>}
+            {gatewayEnabled && <Link to="/docs#chat-completions">Chat request examples <ArrowRight size={15} aria-hidden /></Link>}
           </section>
           <section aria-labelledby="schema-fields">
             <h2 id="schema-fields">Request fields</h2>

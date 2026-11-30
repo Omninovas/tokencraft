@@ -15,6 +15,14 @@
       "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_FAL",
       "receipt_lookup": true,
       "accepts_image_edits": true
+    },
+    {
+      "name": "fal_image_to_video",
+      "revision": "v1",
+      "origin": "http://127.0.0.1:4021/",
+      "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_FAL",
+      "receipt_lookup": true,
+      "accepts_workflow_frames": true
     }
   ]
 }

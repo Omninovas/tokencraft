@@ -1,9 +1,12 @@
 import { Check, CircleDashed, GitCompareArrows } from "lucide-react";
 import { Badge, Card } from "@/components/ui";
 import { policySources } from "@/lib/routing-policy";
+import { outputSettingsSummary } from "@/lib/operation";
 import { formatNanoUsd, providerLabel, usd, type ModelQuote, type Quote, type Reason } from "./api";
 import { PolicySummary, toleranceLabel } from "./PolicySummary";
 import { useDeadlineClock } from "./QuoteExpiry";
+import { modelRatingSummary } from "./modelRating";
+import { CapabilityDetails } from "./CapabilityDetails";
 
 const reasons: Record<Reason, string> = {
   eligible: "Eligible",
@@ -12,11 +15,15 @@ const reasons: Record<Reason, string> = {
   provider_region_unmet: "Region requirement unmet",
   provider_retention_unmet: "Retention requirement unmet",
   workload_unsupported: "Workload unsupported",
+  operation_unsupported: "Assets or output settings unsupported",
   aspect_ratio_unsupported: "Ratio unsupported",
   above_cost_cap: "Over budget",
   price_stale: "Price expired",
   queue_cooling_down: "Queue cooling down",
   provider_credential_unavailable: "Provider key unavailable",
+  insufficient_offer_evidence: "Insufficient comparable delivery history",
+  below_offer_success_rate: "Below the requested success rate",
+  above_offer_median_latency: "Above the requested median latency",
   insufficient_model_ratings: "Fewer than 10 ratings",
   below_model_quality: "Below the quality threshold",
   below_model_usage: "Below the usage threshold",
@@ -33,6 +40,7 @@ export function OfferComparison({ quote, loading, publicEstimate = false }: {
   publicEstimate?: boolean;
 }) {
   const performance = quote?.performance_window;
+  const rating = modelRatingSummary(quote?.model_rating);
   const preferred = Boolean(quote?.routing?.provider_preference?.value.length);
   const bySettledCost = quote?.routing?.route_ranking?.value === "cost_per_completion";
   const metric = bySettledCost ? "settled cost per completion" : "completion rate and time";
@@ -76,6 +84,11 @@ export function OfferComparison({ quote, loading, publicEstimate = false }: {
         <div>
           <h2 className="flex items-center gap-2 text-lg font-semibold"><GitCompareArrows className="h-4 w-4 text-brand" aria-hidden /> Route estimates</h2>
           <p className="mt-1 text-sm text-muted">{ranking}</p>
+          {rating && <p className="mt-1 text-sm text-muted">
+            <span className="font-medium text-fg">Model community rating</span>
+            {quote?.input.model === "auto" && quote.model_rating && ` · ${quote.model_rating.model}`}
+            {" · "}{rating}
+          </p>}
         </div>
         {expired ? <Badge tone="amber">Quote expired</Badge>
           : selected && <Badge tone="brand"><Check className="h-3 w-3" aria-hidden /> Route selected</Badge>}
@@ -96,6 +109,7 @@ export function OfferComparison({ quote, loading, publicEstimate = false }: {
                   const eligibility = hasDeadline && candidate.reason === "price_stale" ? null : reasons[candidate.reason];
                   const cost = candidate.performance?.cost;
                   const adapted = requestedRatio && candidate.applied_aspect_ratio && candidate.applied_aspect_ratio !== requestedRatio;
+                  const settings = outputSettingsSummary(candidate.applied_output);
                   return (
                     <tr key={candidate.key} className={isSelected ? "bg-brand/10" : undefined}>
                       <th scope="row" className="break-words px-5 py-4 text-fg sm:px-7">
@@ -105,11 +119,19 @@ export function OfferComparison({ quote, loading, publicEstimate = false }: {
                           {candidate.output_size.width} × {candidate.output_size.height} px
                         </span>}
                         {adapted && <span className="mt-1 block font-mono text-xs font-normal text-muted">{requestedRatio} → {candidate.applied_aspect_ratio}</span>}
+                        {settings && <span className="mt-1 block text-xs font-normal text-muted">{settings}</span>}
+                        {candidate.capability && <div className="mt-1 text-xs font-normal text-muted">
+                          <CapabilityDetails capability={candidate.capability} compact />
+                        </div>}
                         {candidate.offer_tolerance && <span className="mt-1 block text-xs font-normal text-muted">
                           {toleranceLabel(candidate.offer_tolerance)} · {policySources[candidate.offer_tolerance.source]}
                         </span>}
                       </th>
-                      <td className="px-2 py-4 font-mono tabular-nums">{usd(candidate.estimated_usd_nanos)}</td>
+                      <td className="px-2 py-4">
+                        <span className="font-mono tabular-nums">{usd(candidate.estimated_usd_nanos)}</span>
+                        {candidate.catalog_rate_status === "unverified" && <span className="block text-xs text-amber-700 dark:text-amber-300">Unverified catalog rate</span>}
+                        {candidate.catalog_rate_status === "verified" && <span className="block text-xs text-muted">Verified catalog rate</span>}
+                      </td>
                       <td className="px-3 py-4 text-xs text-muted sm:px-7">
                         {isSelected ? <span className="font-medium text-brand">Selected</span>
                           : candidate.selected ? "Previous selection" : eligibility}
@@ -122,7 +144,10 @@ export function OfferComparison({ quote, loading, publicEstimate = false }: {
                             ? `${candidate.performance.succeeded} of ${candidate.performance.samples} completed`
                             : "No comparable runs"}</div>
                           {candidate.performance.median_ms !== null && (
-                            <div>{(candidate.performance.median_ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 })} s median</div>
+                            <div>
+                              {(candidate.performance.median_ms / 1000).toLocaleString(undefined, { maximumFractionDigits: 3 })} s median
+                              {candidate.performance.latency_basis === "provider_send_to_completion" && " · send to completion"}
+                            </div>
                           )}
                           {candidate.performance.unconfirmed > 0 && <div>{candidate.performance.unconfirmed} unconfirmed</div>}
                           {cost && <div className="border-t border-border pt-1">

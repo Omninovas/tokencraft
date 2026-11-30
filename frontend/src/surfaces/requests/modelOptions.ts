@@ -32,14 +32,27 @@ export type ModelChoice = {
   meshFormats?: string[];
 };
 
-export function modelChoices(catalog: ModelCatalog | null, includeImageEdits = false) {
+function supportsLegacyImageEdit(model: ModelCatalog["models"][number]) {
+  if (!model.capabilities?.length) return true;
+  return model.capabilities.some(({ kind, inputs }) => kind === "image_edit"
+    && Object.entries(inputs ?? {}).every(([role, limits]) => role === "source_image"
+      ? limits.media_types.includes("image/png") && !limits.dimensions?.length && limits.min_count <= 1
+      : limits.min_count === 0));
+}
+
+export function modelChoices(catalog: ModelCatalog | null, assets?: "scoped" | "legacy") {
   const choices = new Map<string, ModelChoice>();
   for (const model of catalog?.models ?? []) {
     const base = { model: model.id, aspectRatios: model.aspect_ratios };
-    if (model.image) choices.set(`${model.id}/image`, { ...base, kind: "image" });
-    if (includeImageEdits && model.image_edit_aspect_ratios?.length) {
+    const scopedEditRatios = assets === "scoped" ? model.image_edit_aspect_ratios ?? [] : [];
+    if (model.image || scopedEditRatios.length) {
+      choices.set(`${model.id}/image`, {
+        ...base, kind: "image", aspectRatios: [...new Set([...model.aspect_ratios, ...scopedEditRatios])],
+      });
+    }
+    if (assets === "legacy" && model.image_edit_aspect_ratios?.length && supportsLegacyImageEdit(model)) {
       choices.set(`${model.id}/image-edit`, {
-        model: model.id, kind: "image", imageEdit: true, aspectRatios: model.image_edit_aspect_ratios,
+        ...base, kind: "image", imageEdit: true, aspectRatios: model.image_edit_aspect_ratios,
       });
     }
     if (model.text) choices.set(`${model.id}/text`, { ...base, kind: "text" });

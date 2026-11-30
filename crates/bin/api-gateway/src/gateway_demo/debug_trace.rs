@@ -247,8 +247,13 @@ pub(super) async fn load(
     let provider_path = ProviderPath::from_request(&request, &retries, compute);
     evidence.routing = provider_path.diagnostics();
     for (index, retry) in retries.into_iter().enumerate() {
-        let mut step = Step::point(&format!("route-retry-{}", index + 1), "Availability retry", "dispatch worker")
-            .at(retry.at).after("routing").status("Rate limited before acceptance", Tone::Warning);
+        let (label, status) = if retry.is_fallback() {
+            ("Approved offer fallback", "Rejected before acceptance")
+        } else {
+            ("Availability retry", "Rate limited before acceptance")
+        };
+        let mut step = Step::point(&format!("route-retry-{}", index + 1), label, "dispatch worker")
+            .at(retry.at).after("routing").status(status, Tone::Warning);
         step.field("Offer", retry.decision.offer_id);
         step.field("Next offer", retry.decision.next_offer_id);
         step.field("Next estimate (nano-USD)", retry.decision.estimated_usd_nanos);
@@ -267,7 +272,14 @@ pub(super) async fn load(
 #[derive(serde::Deserialize)]
 struct RouteRetry {
     at: DateTime<Utc>,
+    kind: Option<String>,
     decision: RouteRetryDecision,
+}
+
+impl RouteRetry {
+    fn is_fallback(&self) -> bool {
+        self.kind.as_deref() == Some("offer_fallback")
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -550,6 +562,7 @@ fn route_step(quote: &Quote, at: DateTime<Utc>) -> Step {
             Reason::ProviderRegionUnmet => "Processing region requirement unmet",
             Reason::ProviderRetentionUnmet => "Upstream retention requirement unmet",
             Reason::WorkloadUnsupported => "Workload unsupported",
+            Reason::OperationUnsupported => "Operation, asset, or output settings unsupported",
             Reason::AspectRatioUnsupported => "Aspect ratio unsupported",
             Reason::AboveCostCap => "Above cost cap",
             Reason::PriceStale => "Price expired",
@@ -558,6 +571,9 @@ fn route_step(quote: &Quote, at: DateTime<Utc>) -> Step {
             Reason::InsufficientModelRatings => "Fewer than ten community ratings",
             Reason::BelowModelQuality => "Below the community quality threshold",
             Reason::BelowModelUsage => "Below the community usage threshold",
+            Reason::InsufficientOfferEvidence => "Insufficient recent comparable provider outcomes",
+            Reason::BelowOfferSuccessRate => "Below the requested provider success threshold",
+            Reason::AboveOfferMedianLatency => "Above the requested provider completion time threshold",
         };
         let label = format!("Offer {} ({})", candidate.offer_id, candidate.provider.as_str());
         let mut decision = reason.to_owned();

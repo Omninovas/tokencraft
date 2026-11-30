@@ -58,17 +58,21 @@ async fn reschedule(
                AND r.dispatched_at IS NOT NULL AND p.request_payload IS NOT NULL
                AND p.accepted_at IS NULL AND p.upstream_handle IS NULL
                AND num_nonnulls(r.failed_at, r.succeeded_at, r.canceled_at, r.uncertain_at) = 0
-               AND p.route_retries = '[]'::jsonb
+               AND NOT EXISTS (
+                 SELECT 1 FROM jsonb_array_elements(p.route_retries) AS retry
+                 WHERE retry->>'kind' IS DISTINCT FROM 'offer_fallback'
+                   AND retry#>>'{decision,offer_id}' = $4::text
+               )
                AND statement_timestamp() + $3::integer * interval '1 millisecond'
                    < r.created_at + interval '15 minutes'
-             RETURNING r.id, r.offer_id, r.estimated_usd_nanos
+             RETURNING r.id, r.estimated_usd_nanos
          )
          UPDATE gateway_provider_runs p SET lease_until = NULL,
              route_retries = p.route_retries || jsonb_build_object(
                  'at', statement_timestamp(),
                  'decision', jsonb_build_object(
-                     'offer_id', ready.offer_id,
-                     'next_offer_id', ready.offer_id,
+                     'offer_id', $4::text,
+                     'next_offer_id', $4::text,
                      'estimated_usd_nanos', ready.estimated_usd_nanos,
                      'delay_ms', $3::integer
                  )
@@ -77,6 +81,7 @@ async fn reschedule(
         run.request_id,
         run.lease,
         delay_ms,
+        run.offer_id,
     )
     .execute(conn)
     .await?

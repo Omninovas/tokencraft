@@ -9,7 +9,7 @@ use crate::error::ApiResult;
 
 use super::{
     activity::REQUEST_STATUS,
-    graph::{Graph, Kind},
+    graph::{Graph, Kind, Output},
     runner,
 };
 
@@ -28,6 +28,8 @@ struct Node {
     kind: Kind,
     dependencies: Vec<String>,
     status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    condition_result: Option<bool>,
     request: Option<String>,
     request_status: Option<RequestStatus>,
     provider: Option<String>,
@@ -76,6 +78,7 @@ pub(super) async fn read(
     .map(|row| (row.idempotency_digest.clone(), row))
     .collect::<BTreeMap<_, _>>();
 
+    let can_skip_nodes = graph.nodes.iter().any(|node| node.when.is_some());
     let active = matches!(row.status.as_str(), "queued" | "running" | "reconciling");
     let nodes = graph
         .nodes
@@ -89,11 +92,19 @@ pub(super) async fn read(
                 .is_some_and(|reuse| reuse.completed.contains(&node.id));
             let failed = progress.and_then(|state| state.failed_node.as_deref())
                 == Some(node.id.as_str());
+            let result = progress.and_then(|state| state.outputs.get(&node.id));
+            let condition_result = match (node.kind, result) {
+                (Kind::Condition, Some(Output::Boolean { value })) => Some(*value),
+                _ => None,
+            };
+            let skipped = progress.is_some_and(|state| state.skipped.contains(&node.id));
             let status = match (failed, step.map(|step| step.status.as_str()).or_else(|| tool.map(|step| step.status.as_str()))) {
+                (_, _) if skipped => "skipped",
                 (_, _) if reused => "reused",
                 (true, _) | (_, Some("failed")) => "failed",
                 (_, Some("succeeded")) => "succeeded",
-                _ if row.status == "succeeded" => "succeeded",
+                _ if result.is_some() => "succeeded",
+                _ if row.status == "succeeded" && !can_skip_nodes => "succeeded",
                 (_, Some("reconciling")) if active => "reconciling",
                 (_, Some(_)) if active => "running",
                 (_, Some(_)) => "interrupted",
@@ -109,6 +120,7 @@ pub(super) async fn read(
                 kind: node.kind,
                 dependencies: node.dependencies(),
                 status,
+                condition_result,
                 request: request.map(|evidence| evidence.id.clone()).or_else(|| step.map(|step| step.request.as_str().to_owned())),
                 request_status: request.map(|evidence| evidence.status),
                 provider: request.map(|evidence| evidence.provider.clone()),

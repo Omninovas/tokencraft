@@ -1,9 +1,8 @@
-import { deepStrictEqual, equal } from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { preview } from "vite";
+import { consoleSecurityHeaders, releaseManifestHeaders } from "../../scripts/console_security_headers.mjs";
 
 const [buildDirectory, port, revision] = process.argv.slice(2);
 if (!buildDirectory || !/^\d+$/.test(port ?? "") || Number(port) < 1 || Number(port) > 65535 ||
@@ -12,21 +11,7 @@ if (!buildDirectory || !/^\d+$/.test(port ?? "") || Number(port) < 1 || Number(p
 }
 
 const root = new URL("../../", import.meta.url);
-const configs = await Promise.all(["vercel.json", "frontend/vercel.json"].map(async (name) =>
-  JSON.parse(await readFile(new URL(name, root), "utf8"))
-));
-const [config, frontendConfig] = configs;
-deepStrictEqual(config.rewrites, frontendConfig.rewrites);
-deepStrictEqual(config.headers, frontendConfig.headers);
-
-const rewrites = new Map(config.rewrites.map(({ source, destination }) => [source, destination]));
-const ready = new URL(rewrites.get("/ready"));
-equal(ready.protocol, "https:");
-equal(ready.pathname, "/ready");
-equal(rewrites.get("/v1/:path*"), ready.origin + "/v1/:path*");
-equal(rewrites.get("/openapi.json"), "/docs/openapi.json");
-const manifestHeaders = config.headers.find(({ source }) => source === "/release.json")?.headers ?? [];
-
+const consoleHeaders = consoleSecurityHeaders();
 const directory = resolve(buildDirectory);
 const gateway = `http://127.0.0.1:${port}`;
 const server = await preview({
@@ -38,9 +23,14 @@ const server = await preview({
     name: "tokencraft-release-fixture",
     configurePreviewServer({ middlewares }) {
       middlewares.use((request, response, next) => {
-        if (request.url === "/openapi.json") request.url = "/docs/openapi.json";
-        if (request.url === "/release.json") {
-          for (const { key, value } of manifestHeaders) response.setHeader(key, value);
+        const pathname = request.url?.split("?", 1)[0];
+        if (pathname === "/openapi.json") request.url = "/docs/openapi.json";
+        if (pathname === "/design" || pathname === "/design/") request.url = "/design/index.html";
+        if (pathname === "/release.json") {
+          for (const [key, value] of Object.entries(releaseManifestHeaders)) response.setHeader(key, value);
+        }
+        if (pathname !== "/ready" && !pathname?.startsWith("/v1/")) {
+          for (const [key, value] of Object.entries(consoleHeaders)) response.setHeader(key, value);
         }
         next();
       });
@@ -59,7 +49,7 @@ try {
     child.once("error", fail);
     child.once("exit", (status) => {
       if (status === 0) done();
-      else fail(new Error("The compiled hosted console and gateway failed the release check."));
+      else fail(new Error("The compiled console and gateway failed the release check."));
     });
   });
 } finally {

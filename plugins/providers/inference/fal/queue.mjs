@@ -13,7 +13,7 @@ const hexToken = /^[a-f0-9]{64}$/;
 const baseHeaders = { 'cache-control': 'no-store' };
 const maxBackoffMs = 60_000;
 // Allow the source's base64 expansion, six bytes per escaped prompt byte, and the job metadata.
-const maxSubmissionBytes = Math.ceil(imageEditSourceLimit / 3) * 4 + imagePromptByteLimit * 6 + 8 * 1024;
+const maxSubmissionBytes = 2 * Math.ceil(imageEditSourceLimit / 3) * 4 + imagePromptByteLimit * 6 + 8 * 1024;
 
 export function send(response, code, value, headers = {}) {
   response.writeHead(code, { ...baseHeaders, 'content-type': 'application/json', ...headers });
@@ -336,7 +336,9 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
         const id = byRequest[1];
         const job = await load(id);
         if (job?.outcome?.status !== 'accepted') return send(response, 404, { error: 'unknown job' });
-        return send(response, 200, { version: 1, request_id: id, handle: id });
+        const provider_request_id = !tenantKeys && request.headers['x-tokencraft-billing-receipt'] === '1'
+          ? job.outcome.handle : undefined;
+        return send(response, 200, { version: 1, request_id: id, handle: id, provider_request_id });
       }
       const match = /^\/v1\/jobs\/([A-Za-z0-9_-]{1,128})(?:\/artifacts\/([0-7]))?$/.exec(request.url ?? '');
       if (request.method === 'GET' && match) {

@@ -284,6 +284,8 @@ Each admitted request pins its credential scope, version, and binding identity. 
 
 ## Accept organization and project keys for queued media
 
+For the personal Settings and Playground experience, opt a deployed tenant-key binding into [consumer BYOK](consumer-provider-connections.md#enable-personal-byok-on-a-provider-binding).
+
 Set `"tenant_keys": true` on a new queue binding in `TOKENCRAFT_CONNECTORS` and give it an independent service bearer token of at least 32 characters. Use the same credential vault key, admin API, and **Providers → Provider credentials** settings as for chat. Give tenant chat and media bindings distinct names. Administrators can inspect or revoke an earlier media credential after detaching its binding by passing `adapter=connector_queue` in the credential request query.
 
 TokenCraft sends the pinned key on submission, polling, and artifact requests. The connector saves a per-job key tag and compares it on later calls. Keep the key header out of proxy and connector logs. Authenticate upstream API requests with the key. The connector fetches outputs from reviewed artifact URLs. The completion notification and the request-to-handle lookup authenticate with their own grants.
@@ -318,17 +320,29 @@ Each request authenticates with `Authorization: Bearer <binding token>`. JSON re
 }
 ```
 
-| Input kind | Additional fields following `prompt` | Artifact type |
+| Input kind | Additional input fields | Artifact type |
 | --- | --- | --- |
 | `image` | `count` from 1 to 8, `aspect_ratio` | PNG |
 | `image_edit` | `count` from 1 to 4, `aspect_ratio`, and `source_image` with `media_type: "image/png"` and `data_base64` | PNG |
 | `video` | `duration_seconds`, `aspect_ratio`, `resolution` such as `720p` | MP4 |
 | `audio` | `duration_seconds`, `format: "wav"` | PCM WAV |
 | `mesh` | `format: "glb"` | GLB with embedded geometry |
+| `inference` | `operation` containing a typed speech, transcription, embeddings, or reranking request | PCM WAV or JSON |
+
+Declare inference pricing as `{"kind":"inference","operation":"embeddings","unit":"text_bytes","usd_nanos_per_unit":100,"max_units":65536}` and add an explicit operation capability. Speech synthesis uses `characters`, transcription uses `audio_bytes`, and reranking uses `documents`. Declare the output format as `wav` for speech and `json` for the other operations. A transcription offer also declares its supported `reference_audio` types and size limit.
+
+The connector receives `input.operation` with a `type` field. Speech synthesis includes `text` and `voice`. For transcription, the gateway replaces the scoped asset reference with `audio: {"media_type":"audio/wav","data_base64":"…"}` and forwards the optional `language`. Embeddings include `input` and optional `dimensions`. Reranking includes `query`, `documents`, and the resolved `top_n`.
+
+Use slot 0 for inference results. For speech, reply with PCM WAV. For the other operations, reply with up to 4 MiB of `application/json` and include the corresponding `type` and `text`, `embeddings`, or `ranking` field. The gateway verifies the response against the admitted input and stores it as the request result. [Connector inference API](api-schema.md#submit-connector-inference)
 
 The gateway sends the aspect ratio applied by the quote. A video resolution is the short edge, from 240 to 2160 pixels. The gateway derives the long edge from the ratio, rounds down to an even pixel count, and caps it at 4096. Results must match the selected workload and pass the gateway’s format and size checks.
 
 An image edit requires `image_edit: true` on its image offer and `accepts_image_edits: true` on its queue binding. The source limit is 2 MiB before base64, and the prompt limit is 4,000 UTF-8 bytes before JSON encoding. Allow for both encodings and the job metadata when limiting the connector request body. Use a new binding name when enabling this capability so already accepted requests keep their pinned connector identity. Keep the source bytes out of plugin logs and retained job records. [Image edit admission](api-schema.md#quote-and-submit-a-source-image-edit)
+
+
+An offer can declare typed `capabilities` for each operation it supports. Legacy catalog entries retain their text, image, video, audio, or mesh defaults. For an asset-based operation, declare the accepted input role, media types, count and byte limits. An `image_to_video` offer requires a queue binding with `accepts_workflow_frames: true`. Image and video connector inputs can include resolved `output` settings. Declare quality, dimensions, or style only for image and video offers whose adapters apply those settings. Audio, mesh, chat, and queued inference capabilities accept their delivery format and reject these other declarations when the catalog loads. See the fal example catalog for a first-frame binding with declared video styles. [Scoped asset inputs](api-schema.md#quote-with-a-private-input-asset)
+
+For the bundled Fal image edit and image-to-video upstream models, the catalog requires one PNG of at most 2 MiB per input role supported by the selected model. Masked editing requires a 1024×1024 source and mask. Two-frame video requires both a first and last frame. Queue connectors that accept JPEG or other typed assets can declare those inputs on their own offers.
 
 Echo the request ID and return one outcome.
 
@@ -367,9 +381,34 @@ For HTTP `429` and `503` on status, artifact, or receipt lookup reads, the gatew
 
 Set `"receipt_lookup": true` on a queue binding when the connector can read its durable request-to-handle mapping. Implement `GET /v1/jobs/by-request/{request_id}` with the binding service bearer credential. Return `{"version":1,"request_id":"req_example","handle":"job_connector_123"}` for a known accepted job, or `404` when the mapping is unavailable. Return the same handle that the original submission would acknowledge. Serve the lookup directly from connector state, using only the service credential. The subsequent status and artifact reads use the existing pinned credential checks.
 
+For managed fal bindings, the cost worker opts in to the supplier billing ID with `X-TokenCraft-Billing-Receipt: 1` on that lookup. The bundled fal connector adds `provider_request_id` from its persisted supplier receipt. The ordinary connector handle continues to drive polling and artifacts. Billing requires the saved connector handle to agree with the verified lookup. [Supplier cost reconciliation](cost-reconciliation.md)
+
+
 The gateway checks the original binding when the submission response is lost, the returned handle is already assigned, or the worker lease expires before recording acceptance. It verifies the echoed request ID and claims the handle before resuming polls. Missing or invalid lookups retry for up to 15 minutes from dispatch. An unresolved job stays available for reconciliation.
 
 The fal and Kinovi example bindings enable receipt lookup. Upgrade the connector and gateway binaries before adding the field to an existing configuration. Adding it preserves the binding identity, so the worker can recover eligible jobs already dispatched to that binding.
+
+## Supplier billing evidence contract
+
+For new and updated adapters, declare billing capability by binding and operation. Support the evidence the supplier exposes through execution responses, terminal stream events, verified callbacks, receipt lookups, metered quantities, or aggregate billing reports. Declare unavailable evidence explicitly. Preserve both the connector handle and the supplier billing ID when they differ. Use the original attempt and paying account for lookups and carry the source, native units, exact amount, and report or event reference through normalization.
+
+The gateway validates scope and authority, reconciles and deduplicates evidence, and controls settlement. If billing is missing, use the declared lookup capability or label the catalog-derived cost as an estimate. Manual rate verification clears the scoped catalog advisory and retains the estimate label. Dispatch limits are evaluated independently.
+
+For a managed queue binding, set `billing_evidence.inline` and/or `billing_evidence.lookup` in its registry entry. With inline enabled, the gateway sends `X-TokenCraft-Billing-Evidence: 1` on job status reads. Include an optional `billing_evidence` object in the normal status reply. Include it on failed jobs if billing occurred. With lookup enabled, implement an authenticated `GET /v1/jobs/{handle}/billing` returning `{ "version": 1, "handle": "connector_handle", "billing_evidence": { ... } }`. Return 404 while evidence is unavailable. The original binding and handle govern that lookup. Enabling either capability changes the binding identity, so retain the original revision for outstanding work during a rollout.
+
+A charge observation contains the supplier billing receipt, endpoint, stable evidence identifier and time. Amounts use exact integer nano-USD decimal strings.
+
+```json
+{
+  "supplier_request_id": "supplier_job_17",
+  "endpoint_id": "supplier/model",
+  "evidence_id": "supplier_charge_17",
+  "observed_at": "2026-11-29T20:00:00Z",
+  "measurement": { "kind": "charge", "amount_usd_nanos": "80000000", "finality": "final" }
+}
+```
+
+Use `provisional` until the supplier treats the amount as final. Other measurement kinds preserve `native_charge` units and quantities, `usage` meter arrays, and `aggregate` start, end and amount at the original managed binding scope. Those evidence types remain distinct in the staff trace. Omit the optional field when the supplier reports no evidence. Managed OpenAI-compatible chat bindings can explicitly enable `reports_billed_usd` for a trusted `usage.cost` field. The gateway treats a completed stream's terminal usage as authoritative when the binding opts in. The bundled managed fal source still supports direct Billing Events lookup. [Reconciliation and verification](cost-reconciliation.md)
 
 ## Send completion notifications
 

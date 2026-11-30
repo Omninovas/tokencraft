@@ -12,8 +12,19 @@ pub(super) async fn lock_request(conn: &mut PgConnection, request: &str) -> sqlx
     Ok(row.is_some())
 }
 
+pub async fn active_binding(pool: &PgPool, request: &GatewayRequestId) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar(
+        "SELECT p.binding_digest FROM gateway_provider_runs p JOIN gateway_requests r ON r.id = p.request_id
+         WHERE p.request_id = $1 AND r.adapter = 'connector_queue'
+           AND coalesce(r.quote #> '{input,fallback_offer_ids}' <> '[]'::jsonb, false)",
+    )
+    .bind(request.as_str())
+    .fetch_optional(pool)
+    .await
+}
+
 /// Accept only the first hint and keep an acknowledged poll's lease and deadline.
-pub async fn receive(pool: &PgPool, request: &GatewayRequestId) -> sqlx::Result<()> {
+pub async fn receive(pool: &PgPool, request: &GatewayRequestId, binding: Option<&str>) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     if !lock_request(&mut tx, request.as_str()).await? {
         return Ok(());
@@ -27,6 +38,8 @@ pub async fn receive(pool: &PgPool, request: &GatewayRequestId) -> sqlx::Result<
                         THEN r.guarded_dispatch_at END) AS last_started_at
              FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
              WHERE r.id = $1
+               AND CASE WHEN $2::text IS NOT NULL THEN p.binding_digest = $2
+                        ELSE NOT coalesce(r.quote #> '{input,fallback_offer_ids}' <> '[]'::jsonb, false) END
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at, r.content_removed_at) = 0
          ), eligible AS (
              SELECT id, needs_lookup, CASE
@@ -62,6 +75,7 @@ pub async fn receive(pool: &PgPool, request: &GatewayRequestId) -> sqlx::Result<
          WHERE p.request_id = received.request_id AND (p.poll_after IS NOT NULL OR suspended.id IS NOT NULL)",
     )
     .bind(request.as_str())
+    .bind(binding)
     .execute(&mut *tx)
     .await?;
     tx.commit().await

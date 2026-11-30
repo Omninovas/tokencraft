@@ -6,10 +6,11 @@ import { BOARD_LIMIT, CARD_ROW, CARD_WIDTH, loadPositions, placeCards, type Posi
 import { ComponentLibrary, type ComponentChoice } from "./ComponentLibrary";
 import { Connections } from "./Connections";
 import { ContractEditor } from "./ContractEditor";
-import { addStep, addTool, nextId, pruneUnusedToolInputs, setBinding, updateStep, usd } from "./editor";
+import { addLogic, addStep, addTool, nextId, pruneUnusedToolInputs, setBinding, updateStep, usd } from "./editor";
 import { StepInspector } from "./StepInspector";
+import type { ModelCatalog } from "@/surfaces/comparison/api";
 import type { Capabilities, Graph } from "./types";
-import { canWire, COMPONENT_TRANSFER, MOVE_TRANSFER, sourceKind, sourceName, sourcePort, type WireSource, type WireTarget } from "./wiring";
+import { canWire, guardSetting, isFileInput, modelCanWireAssetFields, COMPONENT_TRANSFER, MOVE_TRANSFER, sourceKind, sourceName, sourcePort, type WireSource, type WireTarget } from "./wiring";
 
 const compact = "(max-width: 720px)";
 const clamp = (point: number) => Math.min(BOARD_LIMIT, Math.max(12, Math.round(point / 4) * 4));
@@ -21,8 +22,8 @@ function transferable<T>(transfer: DataTransfer, type: string): T | undefined {
   catch { return undefined; }
 }
 
-export function Canvas({ graph, capabilities, workflowId, onChange }: {
-  graph: Graph; capabilities: Capabilities; workflowId: string; onChange: (graph: Graph) => void;
+export function Canvas({ graph, capabilities, outputCatalog, workflowId, onChange }: {
+  graph: Graph; capabilities: Capabilities; outputCatalog?: ModelCatalog | null; workflowId: string; onChange: (graph: Graph) => void;
 }) {
   const region = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
@@ -75,6 +76,9 @@ export function Canvas({ graph, capabilities, workflowId, onChange }: {
       const operation = binding?.manifest.tools.find((item) => item.id === choice.model && item.revision === choice.revision);
       if (!binding || !operation) return;
       next = addTool(graph, binding, operation);
+    } else if (choice.kind === "condition" || choice.kind === "select") {
+      if (!capabilities.logic_steps) return;
+      next = addLogic(graph, choice.kind);
     } else {
       if (!capabilities.primitives.some((primitive) => primitive.kind === choice.kind)) return;
       if (choice.model && !capabilities.models.some((model) => model.kind === choice.kind && model.id === choice.model)) return;
@@ -119,19 +123,23 @@ export function Canvas({ graph, capabilities, workflowId, onChange }: {
       return;
     }
     const model = capabilities.models.find((entry) => entry.kind === target.step.kind && entry.id === target.step.model);
-    if (target.setting.name === "first_frame" && model && !model.accepts_first_frame) {
+    if (!target.step.tool && isFileInput(target.setting.kind) && model
+      && !modelCanWireAssetFields(model, target.step, target.setting.name)) {
       inspect(target.step.id, target.setting.name);
-      setFeedback("Choose a video model that accepts a first frame.");
+      setFeedback("Choose a model that accepts this asset input.");
       return;
     }
-    onChange(updateStep(graph, setBinding(target.step, target.setting, incoming)));
+    const next = target.setting.name === guardSetting.name && incoming.source === "step"
+      ? { ...target.step, when: { condition: incoming.step, outcome: incoming.outcome ?? target.step.when?.outcome ?? true } }
+      : setBinding(target.step, target.setting, incoming.source === "step" ? { source: "step", step: incoming.step } : incoming);
+    onChange(updateStep(graph, next));
     inspect(target.step.id, target.setting.name);
     setSource(undefined);
     setFeedback(`${target.setting.label} connected to ${sourceName(graph, incoming)}.`);
   }
 
   function expose(incoming: WireSource, name?: string) {
-    if (incoming.source !== "step" || !graph.nodes.some((node) => node.id === incoming.step)) {
+    if (incoming.source !== "step" || incoming.outcome !== undefined || !graph.nodes.some((node) => node.id === incoming.step)) {
       setFeedback("Choose a step output to return in the response.");
       return;
     }
@@ -149,7 +157,8 @@ export function Canvas({ graph, capabilities, workflowId, onChange }: {
   function remove() {
     if (!step) return;
     const nodes = graph.nodes.filter((node) => node.id !== step.id).map((node) => ({
-      ...node, settings: Object.fromEntries(Object.entries(node.settings)
+      ...node, when: node.when?.condition === step.id ? undefined : node.when,
+      settings: Object.fromEntries(Object.entries(node.settings)
         .filter(([, binding]) => binding.source !== "step" || binding.step !== step.id)),
     }));
     const outputs = Object.fromEntries(Object.entries(graph.outputs).filter(([, id]) => id !== step.id));
@@ -163,7 +172,7 @@ export function Canvas({ graph, capabilities, workflowId, onChange }: {
     inspect();
   }
 
-  const wire = { graph, source: activeSource, choose, connect, expose, inspect };
+  const wire = { graph, logic: capabilities.logic_steps === true, source: activeSource, choose, connect, expose, inspect };
   return <section className="wf-editor" onKeyDown={(event) => {
     if (event.key === "Escape" && active) {
       setSource(undefined);
@@ -223,8 +232,8 @@ export function Canvas({ graph, capabilities, workflowId, onChange }: {
           })} /></label>
       </div>
     </div>
-    {step ? <StepInspector key={step.id} graph={graph} step={step} capabilities={capabilities}
+    {step ? <StepInspector key={step.id} graph={graph} step={step} capabilities={capabilities} outputCatalog={outputCatalog}
       onChange={onChange} onRemove={remove} focusedField={field} />
-      : <ContractEditor graph={graph} onChange={onChange} />}
+      : <ContractEditor graph={graph} logic={wire.logic} onChange={onChange} />}
   </section>;
 }
