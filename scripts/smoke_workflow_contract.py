@@ -2903,6 +2903,8 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
         call(port, "/", 401)
         assert b"TokenCraft Operations" in call(port, "/", 200, headers=auth)[0]
         exported, _ = call(port, "/metrics", 200, headers=auth)
+        assert b'tokencraft_monitor_usage_reports_capacity{cell="fixture",target="fixture-api",kind="gateway"} 4' in exported
+        assert b'tokencraft_monitor_usage_reports_capacity{cell="fixture",target="fixture-worker"' not in exported
         assert b"tokencraft_monitor_workflow_outcome_succeeded" in exported
         assert b'tokencraft_monitor_compute_rate_limited{cell="fixture",target="fixture-primary"} 1' in exported
         overview, _ = call(port, "/api/overview", 200, headers=auth)

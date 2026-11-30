@@ -1,5 +1,9 @@
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 
+use serde::Serialize;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -10,12 +14,39 @@ use crate::error::{ApiError, ApiResult};
 const MAX_REPORTS: usize = 4;
 const REPORT_DEADLINE_MS: i32 = 8_000;
 
+struct Shared {
+    permits: Arc<Semaphore>,
+    rejected: AtomicU64,
+    timed_out: AtomicU64,
+}
+
+#[derive(Serialize)]
+pub(in crate::gateway_demo) struct ReportSignals {
+    usage_reports_active: usize,
+    usage_reports_capacity: usize,
+    usage_reports_rejected_total: u64,
+    usage_reports_timed_out_total: u64,
+}
+
 #[derive(Clone)]
-pub(in crate::gateway_demo) struct ReportCapacity(Arc<Semaphore>);
+pub(in crate::gateway_demo) struct ReportCapacity(Arc<Shared>);
 
 impl ReportCapacity {
     pub(in crate::gateway_demo) fn new() -> Self {
-        Self(Arc::new(Semaphore::new(MAX_REPORTS)))
+        Self(Arc::new(Shared {
+            permits: Arc::new(Semaphore::new(MAX_REPORTS)),
+            rejected: AtomicU64::new(0),
+            timed_out: AtomicU64::new(0),
+        }))
+    }
+
+    pub(in crate::gateway_demo) fn signals(&self) -> ReportSignals {
+        ReportSignals {
+            usage_reports_active: MAX_REPORTS - self.0.permits.available_permits(),
+            usage_reports_capacity: MAX_REPORTS,
+            usage_reports_rejected_total: self.0.rejected.load(Ordering::Relaxed),
+            usage_reports_timed_out_total: self.0.timed_out.load(Ordering::Relaxed),
+        }
     }
 
     pub(in crate::gateway_demo) async fn read<T>(
@@ -23,9 +54,10 @@ impl ReportCapacity {
         pool: &db::PgPool,
         query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
     ) -> ApiResult<T> {
-        let permit = Arc::clone(&self.0)
-            .try_acquire_owned()
-            .map_err(|_| ApiError::UsageCapacity)?;
+        let permit = Arc::clone(&self.0.permits).try_acquire_owned().map_err(|_| {
+            self.0.rejected.fetch_add(1, Ordering::Relaxed);
+            ApiError::UsageCapacity
+        })?;
         let transaction = pool.begin_with("BEGIN READ ONLY").await?;
         let mut report = ActiveReport {
             transaction: Some(transaction),
@@ -49,6 +81,7 @@ impl ReportCapacity {
                 .as_deref()
                 == Some("57014")
             {
+                self.0.timed_out.fetch_add(1, Ordering::Relaxed);
                 ApiError::UsageReportTimeout
             } else {
                 error.into()
@@ -140,11 +173,11 @@ mod tests {
 
         report.abort();
         assert!(report.await.unwrap_err().is_cancelled());
-        assert_eq!(capacity.0.available_permits(), MAX_REPORTS - 1);
+        assert_eq!(capacity.signals().usage_reports_active, 1);
 
         holder.rollback().await.unwrap();
         timeout(Duration::from_secs(3), async {
-            while capacity.0.available_permits() != MAX_REPORTS {
+            while capacity.signals().usage_reports_active != 0 {
                 sleep(Duration::from_millis(20)).await;
             }
         })

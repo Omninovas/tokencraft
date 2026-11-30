@@ -15,7 +15,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 mod capacity;
-pub(super) use capacity::ReportCapacity;
+pub(super) use capacity::{ReportCapacity, ReportSignals};
 
 const DEFAULT_PAGE_SIZE: u16 = 50;
 const MAX_REPORT_DAYS: u16 = 92;

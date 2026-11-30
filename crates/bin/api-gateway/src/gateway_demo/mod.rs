@@ -191,6 +191,7 @@ pub(crate) struct DemoConfig {
     quote_seals: Arc<quote_seals::QuoteSeals>,
     readiness: Arc<readiness::Readiness>,
     capacity_access: Option<Arc<capacity::Access>>,
+    report_capacity: usage::ReportCapacity,
     legacy_operations: bool,
     fal_billing: Option<Arc<cost_reconciliation::FalBilling>>,
     commerce: commerce::Commerce,
@@ -321,6 +322,7 @@ pub(crate) fn startup_config(
             None
         },
         capacity_access: capacity::Access::load()?,
+        report_capacity: usage::ReportCapacity::new(),
         legacy_operations: matches!(std::env::var("TOKENCRAFT_ENABLE_LEGACY_OPERATIONS").as_deref(), Ok("true")),
         commerce,
         checkout,
@@ -507,7 +509,7 @@ fn router(config: DemoConfig) -> Router<AppState> {
     router
         .layer(Extension(archive_storage))
         .layer(Extension(exports::Capacity::new(exports::MAX_EXPORTS_IN_FLIGHT)))
-        .layer(Extension(usage::ReportCapacity::new()))
+        .layer(Extension(config.report_capacity))
         .layer(Extension(artifacts::DownloadCapacity::new()))
         .layer(DefaultBodyLimit::max(8192))
 }
@@ -522,6 +524,7 @@ pub(crate) fn probe_router<S: Clone + Send + Sync + 'static>(config: &DemoConfig
     router
         .layer(Extension(Arc::clone(&config.readiness)))
         .layer(Extension(config.providers.clone()))
+        .layer(Extension(config.report_capacity.clone()))
         .layer(axum::middleware::map_response(crate::middleware::cache_control::apply))
 }
 

@@ -23,8 +23,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from history import HISTORY_FIELDS, History
 import plugin_traffic
-from sources import (BINDING_KINDS, DRAIN_COUNTS, ID, QUEUE_SAMPLE_LIMIT, REQUEST_ID, inspect_request, load_config,
-                     observe_target, sample_database, token_from)
+from sources import (BINDING_KINDS, DRAIN_COUNTS, ID, QUEUE_SAMPLE_LIMIT, REQUEST_ID, USAGE_REPORT_COUNTERS,
+                     USAGE_REPORT_GAUGES, inspect_request, load_config, observe_target, sample_database, token_from)
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -199,6 +199,10 @@ def metrics(snapshot, incidents, stale):
         return
     yield "# TYPE tokencraft_monitor_admissions_paused gauge"
     yield "# TYPE tokencraft_monitor_drain_backlog gauge"
+    for key in USAGE_REPORT_GAUGES:
+        yield f"# TYPE tokencraft_monitor_{key} gauge"
+    for key in USAGE_REPORT_COUNTERS:
+        yield f"# TYPE tokencraft_monitor_{key} counter"
     yield f"tokencraft_monitor_sample_timestamp_seconds {snapshot['observed_at']}"
     for name, target in snapshot["targets"].items():
         labels = f'cell="{target["cell"]}",target="{name}",kind="{target["kind"]}"'

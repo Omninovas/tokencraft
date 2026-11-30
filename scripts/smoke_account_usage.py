@@ -281,26 +281,41 @@ def verify_usage_capacity(port, directory, settings, owner, scope, request_id, s
     query = "?" + urlencode(scope)
     usage = "/v1/usage" + query
     admin = "/v1/admin/accounts"
+
+    def report_signals():
+        token = {"Authorization": "Bearer " + settings["TOKENCRAFT_CAPACITY_TOKEN"]}
+        payload, headers = call(port, "/internal/capacity", 200, headers=token, timeout=2)
+        assert_private_response(headers)
+        return tuple(payload["usage_reports_" + field]
+                     for field in ("active", "capacity", "rejected_total", "timed_out_total"))
+
+    _, denied = call(port, "/internal/capacity", 401, headers=owner, timeout=2)
+    assert_private_response(denied)
+    active, capacity, rejected, timed_out = report_signals()
+    assert active == 0 and capacity == 4
     with ThreadPoolExecutor(max_workers=4) as clients:
         # Only the report's key label lookup needs this table in these session requests.
         with lock("LOCK TABLE gateway_service_principals IN ACCESS EXCLUSIVE MODE;"):
             pending = [clients.submit(call, port, usage + "&group_by=api_key", 503,
                                       headers=owner, timeout=13) for _ in range(4)]
             waiting("WITH activity AS", minimum=4)
+            assert report_signals() == (4, 4, rejected, timed_out)
             for path in (usage, admin):
                 busy, headers = call(port, path, 503, headers=owner, timeout=2)
                 assert busy["error"]["code"] == "usage_capacity" and headers["Retry-After"] == "2"
                 assert_private_response(headers)
+            assert report_signals() == (4, 4, rejected + 2, timed_out)
             call(port, "/ready", 200, timeout=2)
             call(port, f"/v1/requests/{request_id}" + query, 200, headers=owner, timeout=2)
             assert submit()["id"]
             for read in pending:
-                timed_out, headers = read.result(timeout=10)
-                assert timed_out["error"]["code"] == "usage_report_timeout" and "totals" not in timed_out
+                response, headers = read.result(timeout=10)
+                assert response["error"]["code"] == "usage_report_timeout" and "totals" not in response
                 assert_private_response(headers)
     assert call(port, usage, 200, headers=owner)[0]["totals"]["requests"] == 3
     assert call(port, admin, 200, headers=owner)[0]["rows"]
-    print("PASS report deadlines and shared capacity preserved readiness, status reads and admissions")
+    assert report_signals() == (0, 4, rejected + 2, timed_out + 4)
+    print("PASS private probe tracked report occupancy, rejections, and timeouts while request traffic stayed ready")
 
 
 def verify_staff_usage_authority(port, directory, settings, owner, revoke):

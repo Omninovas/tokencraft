@@ -157,6 +157,38 @@ class Sources(unittest.TestCase):
         with self.assertRaises(ValueError):
             replica_sample(payload, "gateway")
 
+    def test_usage_report_signals_export_known_aggregate_metrics(self):
+        target = {"id": "gateway-a", "cell": "lab", "kind": "gateway",
+                  "url": "http://127.0.0.1:4000/internal/capacity", "token": "fixture"}
+        original = {"ready": True, "role": "api"}
+        reports = {"usage_reports_active": 4, "usage_reports_capacity": 4,
+                   "usage_reports_rejected_total": 21, "usage_reports_timed_out_total": 2}
+
+        def probe(payload):
+            return observe_target(target, lambda *_: (200, json.dumps(payload).encode()))[0]
+
+        result = probe({**original, **reports, "project_id": "private-fixture"})
+        self.assertEqual(result["status"], "up")
+        for key, value in reports.items():
+            self.assertEqual(result["signals"][key], value)
+        self.assertNotIn("private-fixture", json.dumps(result))
+        snapshot = {"observed_at": 100, "targets": {"gateway-a": result}, "cells": {}}
+        text = "\n".join(metrics(snapshot, [], False))
+        labels = 'cell="lab",target="gateway-a",kind="gateway"'
+        for key, value in reports.items():
+            kind = "counter" if key.endswith("_total") else "gauge"
+            self.assertIn(f"# TYPE tokencraft_monitor_{key} {kind}", text)
+            self.assertIn(f"tokencraft_monitor_{key}{{{labels}}} {value}", text)
+
+        older = probe(original)
+        self.assertEqual(older["status"], "up")
+        self.assertTrue(reports.keys().isdisjoint(older["signals"]))
+        for invalid in ({"usage_reports_active": 5}, {"usage_reports_capacity": None},
+                        {"usage_reports_rejected_total": True}, {"usage_reports_timed_out_total": -1}):
+            self.assertEqual(probe({**original, **reports, **invalid})["status"], "unknown")
+        with self.assertRaisesRegex(ValueError, "requires an API role"):
+            replica_sample(json.dumps({**original, **reports, "role": "worker"}), "worker")
+
     def test_plugin_probe_and_upstream_model_check_are_distinct(self):
         remote = "https://example.test/internal/monitoring"
         plugin = {"id": "plugin-a", "cell": "lab", "kind": "plugin", "provider": "fal",

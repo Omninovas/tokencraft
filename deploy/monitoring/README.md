@@ -42,11 +42,20 @@ The collector uses Python 3.11+ with SQLite JSON support. DB sampling also needs
 
 | Kind | What it measures | Wiring |
 | --- | --- | --- |
-| **gateway**, **worker**, **combined** | Process readiness, DB/schema/worker/storage checks, occupied SSE or provider slots and available slots | Add each replica's authenticated **GET /internal/capacity** URL directly. Keep that path off public ingress. |
+| **gateway**, **worker**, **combined** | Process readiness, DB/schema/worker/storage checks, capacity for SSE, supplier tasks, and Usage reports | Add each replica's authenticated **GET /internal/capacity** URL directly. Keep that path off public ingress. |
 | **plugin** | Process reachability, in-flight work, throughput, HTTP outcomes and successful response duration | Add **GET /internal/monitoring** for fal, Kinovi, OpenRouter, or a third-party plugin implementing the same contract. |
 | **upstream** | A read-only provider health or catalog API as observed by the collector | Configure a supported GET URL and dedicated credential if needed. With **expected_model**, the endpoint must return an OpenAI-compatible JSON model listing containing that exact ID. |
 | **compute** | A specific model server's reachability and, with PostgreSQL, actual TokenCraft attempt outcomes and response-header timing | Use the binding's stack name, target ID, home cell and catalog provider in the inventory. Prefer **GET /v1/models** with **expected_model** when the deployment supports it. |
 | **gpu** | GPU count, max utilization and temperature, and summed used/free framebuffer memory | Attach an NVIDIA DCGM Exporter **GET /metrics** URL to a compute target by **gpu_for**. Expose it on a private network. The collector reads bounded physical GPU series and omits device identifiers. |
+
+On API and combined replicas, **Capacity and checks** shows occupied Usage
+report slots and cumulative rejections and timeouts since process start.
+The authenticated Prometheus feed exports `tokencraft_monitor_usage_reports_active`
+and `tokencraft_monitor_usage_reports_capacity` as gauges, and
+`tokencraft_monitor_usage_reports_rejected_total` and
+`tokencraft_monitor_usage_reports_timed_out_total` as counters. Use an
+increase over a time window to account for process restarts. An older API or
+worker-only replica has no report series.
 
 All probes use GET, enforce verified HTTPS for remote endpoints, and decline redirects. For local development, literal loopback HTTP is supported. The plugin endpoint uses **Authorization: Bearer** with the plugin-specific monitor token. Wrong or missing tokens return **401** when enabled. A plugin should advertise readiness only after its local server and required state are initialized. The probe credential is independent of the gateway's submission and polling credential. The endpoint performs no provider call.
 

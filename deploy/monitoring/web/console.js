@@ -136,6 +136,11 @@ function displayTargets() {
       const parts = Object.entries(signals.checks ?? {}).map(([name, check]) => text(name) + " " + text(check));
       if (signals.sse_capacity != null) parts.push("streams " + signals.sse_readers + " / " + signals.sse_capacity);
       if (signals.provider_capacity != null) parts.push("tasks " + signals.provider_tasks + " / " + signals.provider_capacity);
+      if (signals.usage_reports_capacity != null) {
+        parts.push("reports " + signals.usage_reports_active + " / " + signals.usage_reports_capacity,
+          "report rejections " + value(signals.usage_reports_rejected_total),
+          "report timeouts " + value(signals.usage_reports_timed_out_total));
+      }
       if (signals.expected_models != null)
         parts.push((signals.expected_models - signals.missing_models) + " / " + signals.expected_models + " models");
       if (signals.gpu_count != null) {
