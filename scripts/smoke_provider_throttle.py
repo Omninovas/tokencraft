@@ -432,7 +432,7 @@ def verify_paid_chat_fallback(gateway, directory, settings, session, account, pr
             print("PASS an approved alternate recovered its receipt and reservation after a qualifying rate and unrelated catalog change")
 
 
-def verify_claim_contention(gateway, directory, settings, session, account, project, *, lane):
+def verify_provider_lock_contention(gateway, directory, settings, session, account, project, *, lane):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     psql, pg_env, query = database_fixture(directory, settings)
     connector = Connector()
@@ -461,8 +461,13 @@ def verify_claim_contention(gateway, directory, settings, session, account, proj
                               "count": 1, "aspect_ratio": "1:1"})[0]
 
         held, healthy = admit(), admit()
-        if lane != "submission":
-            # Seed two acknowledged jobs so the next worker starts on the poll lane.
+        if lane == "queue expiry":
+            query("""
+                UPDATE gateway_requests SET created_at = statement_timestamp() - interval '16 minutes'
+                WHERE id IN (:'held', :'healthy')
+            """, held=held["id"], healthy=healthy["id"])
+        elif lane != "submission":
+            # Seed two acknowledged jobs that are either ready to poll or past their deadline.
             query("""
                 UPDATE gateway_requests SET dispatched_at = statement_timestamp() - interval '4 seconds'
                 WHERE id IN (:'held', :'healthy');
@@ -470,11 +475,13 @@ def verify_claim_contention(gateway, directory, settings, session, account, proj
                     accepted_at = statement_timestamp() - interval '4 seconds', queue_state = 'in_queue',
                     poll_after = statement_timestamp() - CASE WHEN request_id = :'held'
                         THEN interval '3 seconds' ELSE interval '2 seconds' END,
-                    poll_deadline = statement_timestamp() + interval '1 minute'
+                    poll_deadline = statement_timestamp() + :'deadline'::interval
                 WHERE request_id IN (:'held', :'healthy')
-            """, held=held["id"], healthy=healthy["id"])
-            with connector.lock:
-                connector.jobs.update([held["id"], healthy["id"]])
+            """, held=held["id"], healthy=healthy["id"],
+                 deadline="-1 second" if lane == "poll expiry" else "1 minute")
+            if lane != "poll expiry":
+                with connector.lock:
+                    connector.jobs.update([held["id"], healthy["id"]])
             if lane == "saturated polling":
                 # Only the full search reaches the two live requests behind the terminal rows.
                 query("""
@@ -497,20 +504,37 @@ def verify_claim_contention(gateway, directory, settings, session, account, proj
                     FROM fillers f CROSS JOIN gateway_provider_runs p WHERE p.request_id = :'healthy'
                 """, healthy=healthy["id"])
 
+        status, expiry_code = {
+            "queue expiry": ("failed", "queued_payload_expired"),
+            "poll expiry": ("awaiting_reconciliation", "provider_poll_deadline"),
+        }.get(lane, ("succeeded", None))
         with hold_provider_run(psql, directory, pg_env, held["id"]) as holder:
             services.enter_context(service("claim-worker", [gateway], directory, worker,
                                            lambda: call(worker_port, "/ready", (200, 503))[0] is not None))
             try:
-                wait_for_status(port, healthy, auth, "succeeded", 5)
+                wait_for_status(port, healthy, auth, status, 5)
             except AssertionError as error:
                 blocked = query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
                                 "WHERE :'holder'::integer = ANY(pg_blocking_pids(pid)))", holder=holder)
                 raise AssertionError(f"{lane} peer request stalled with the provider row held. Lock wait was {blocked}.") from error
             eventually(lambda: call(worker_port, "/ready", (200, 503))[0]["ready"],
                        "the worker to remain ready with the provider row locked", timeout=5)
-            assert query("SELECT lease_until IS NULL FROM gateway_provider_runs WHERE request_id = :'held'",
-                         held=held["id"]) == "t"
-        wait_for_status(port, held, auth, "succeeded", 5)
+            if expiry_code is None:
+                assert query("SELECT lease_until IS NULL FROM gateway_provider_runs WHERE request_id = :'held'",
+                             held=held["id"]) == "t"
+            else:
+                assert query("SELECT error_code IS NULL FROM gateway_provider_runs WHERE request_id = :'held'",
+                             held=held["id"]) == "t"
+        wait_for_status(port, held, auth, status, 5)
+        if expiry_code is not None:
+            assert query("""
+                SELECT count(*) FROM gateway_provider_runs
+                WHERE request_id IN (:'held', :'healthy') AND error_code = :'error'
+            """, held=held["id"], healthy=healthy["id"], error=expiry_code) == "2"
+            with connector.lock:
+                assert all(connector.jobs[receipt["id"]] == 0 for receipt in (held, healthy))
+            print(f"PASS {lane} skipped the locked provider row and expired both jobs without a submission")
+            return
         with connector.lock:
             assert all(connector.jobs[receipt["id"]] == 1 for receipt in (held, healthy))
         print(f"PASS {lane} skipped the locked provider row, completed independent work, and resumed without a duplicate send")
@@ -962,10 +986,10 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-provider-throttle-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory), verification=verify)
-    for lane in ("submission", "polling", "saturated polling"):
-        with TemporaryDirectory(prefix="tokencraft-provider-claim-") as directory:
+    for lane in ("submission", "polling", "saturated polling", "queue expiry", "poll expiry"):
+        with TemporaryDirectory(prefix="tokencraft-provider-lock-") as directory:
             rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
-                     verification=partial(verify_claim_contention, lane=lane))
+                     verification=partial(verify_provider_lock_contention, lane=lane))
     with TemporaryDirectory(prefix="tokencraft-chat-lease-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
                  verification=verify_chat_recovery)

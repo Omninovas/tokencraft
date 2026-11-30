@@ -171,8 +171,8 @@ pub async fn expire_provider_work(pool: &PgPool) -> sqlx::Result<()> {
         return tx.commit().await;
     }
 
-    // Recheck deadlines after taking the request locks. Requeue only when
-    // durable evidence shows the expired claim never reached its send boundary.
+    // Recheck deadlines after locking both rows. Requeue only when durable
+    // evidence shows the expired claim never reached its send boundary.
     sqlx::query!(
         "WITH current AS MATERIALIZED (
            SELECT r.id, p.accepted_at IS NOT NULL AS acknowledged,
