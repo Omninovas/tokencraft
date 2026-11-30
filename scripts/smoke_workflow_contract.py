@@ -1220,16 +1220,22 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     original = exchange(issue_code(), 200)
 
     def tool(tokens, name, expected):
+        arguments = {"limit": 92} if name == "get_usage" else {"request_id": request_id}
+        if name == "list_requests":
+            arguments = {}
         return call(port, "/mcp", expected, method="POST", timeout=8,
                     headers={"Authorization": "Bearer " + tokens["access_token"]},
                     body={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                        "name": name, "arguments": {"limit": 92} if name == "get_usage" else {"request_id": request_id},
+                        "name": name, "arguments": arguments,
                     }})
 
     stored, headers = tool(original, "get_result", 200)
     assert_private_response(headers)
     result = stored["result"]["structuredContent"]
     assert result["request_id"] == request_id and result["result"]["text"] == "partner"
+    history, headers = tool(original, "list_requests", 200)
+    assert_private_response(headers)
+    assert request_id in {row["request_id"] for row in history["result"]["structuredContent"]["requests"]}
 
     def wait_for_reads(table, prefix, minimum=1):
         until = monotonic() + 4
@@ -1266,6 +1272,10 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     })
     assert tool(rotated, "get_result", 200)[0] == stored
     change_token_during_read(rotated, "/revoke", {"token": rotated["access_token"]})
+    denied, headers = tool(rotated, "list_requests", 401)
+    assert denied == {"error": "invalid_token"}
+    assert_private_response(headers)
+    print("PASS MCP request history requires current OAuth access")
 
     active = exchange(issue_code(), 200)
     usage, headers = tool(active, "get_usage", 200)

@@ -571,8 +571,9 @@ pub(super) async fn model_list(
     state: State<AppState>,
     caller: GatewayCaller,
     query: Query<HistoryQuery>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<ModelRequestPage>> {
-    let Json(page) = list(state, caller, query).await?;
+    let Json(page) = list(state, caller, query, headers).await?;
     Ok(Json(ModelRequestPage {
         requests: page.requests.into_iter().map(Into::into).collect(),
         next_after: page.next_after,
@@ -595,6 +596,7 @@ pub async fn list(
     State(state): State<AppState>,
     caller: GatewayCaller,
     Query(mut query): Query<HistoryQuery>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<RequestPage>> {
     let scope = ScopeQuery {
         account_id: query.account_id.take(),
@@ -602,7 +604,12 @@ pub async fn list(
     };
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let scope = access.for_client(query.client_ref.as_deref())?;
-    Ok(Json(history(&state.pool, scope, &query).await?))
+    let page = history(&state.pool, scope, &query).await?;
+    let current = access::ReadRecheck { state: &state, headers }
+        .authorize(scope, Permission::ReadRequests)
+        .await?;
+    current.confirm_read_scope(scope)?;
+    Ok(Json(page))
 }
 
 pub(super) async fn history(

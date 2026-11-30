@@ -306,14 +306,14 @@ impl Gateway {
         self.status_view(&access, request)
     }
 
-    pub async fn list(&self, grant: &Grant, input: History) -> ApiResult<RequestPage> {
+    pub(super) async fn load_history(&self, grant: &Grant, input: History) -> ApiResult<(RequestPage, Access)> {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let mut query = handlers::HistoryQuery::default();
         query.after = input.after;
         query.app_ref = input.app_ref;
         let page = handlers::history(&self.state.pool, access.scope(), &query).await?;
         let requests = page.requests.into_iter().map(|request| self.status_view(&access, request)).collect::<ApiResult<_>>()?;
-        Ok(RequestPage { requests, next_after: page.next_after })
+        Ok((RequestPage { requests, next_after: page.next_after }, access))
     }
 
     pub async fn cancel(&self, grant: &Grant, input: RequestInput) -> ApiResult<Status> {

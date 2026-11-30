@@ -136,6 +136,17 @@ impl Access {
         scope.client_ref = scope.client_ref.or(client_ref);
         Ok(scope)
     }
+
+    pub(super) fn confirm_read_scope(&self, expected: RequestScope<'_>) -> ApiResult<()> {
+        let visible = self.for_client(expected.client_ref)?;
+        if visible.account != expected.account
+            || visible.project != expected.project
+            || visible.client_ref != expected.client_ref
+        {
+            return Err(ApiError::NotFound("request history scope is unavailable".into()));
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn validate_key_filters(api_key_ref: Option<&str>, credential_id: Option<&str>) -> ApiResult<()> {
@@ -356,4 +367,33 @@ pub fn parse_id<T: FromStr>(value: &str, name: &'static str) -> ApiResult<T> {
     value
         .parse()
         .map_err(|_| ApiError::BadRequest(format!("invalid {name}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn current_authority_must_cover_the_full_scope_of_a_history_page() {
+        let account = AccountId::generate();
+        let project = GatewayProjectId::generate();
+        let other_project = GatewayProjectId::generate();
+        let other_account = AccountId::generate();
+        let whole = RequestScope { account: &account, project: &project, client_ref: None };
+        let specific = RequestScope { client_ref: Some("client-a"), ..whole };
+        let restricted = Access::workflow(specific, "fixture".into());
+        let broad = Access::workflow(whole, "fixture".into());
+
+        assert!(restricted.confirm_read_scope(specific).is_ok());
+        assert!(broad.confirm_read_scope(specific).is_ok());
+        assert!(broad.confirm_read_scope(whole).is_ok());
+        for outside in [
+            whole,
+            RequestScope { client_ref: Some("client-b"), ..specific },
+            RequestScope { project: &other_project, ..specific },
+            RequestScope { account: &other_account, ..specific },
+        ] {
+            assert!(matches!(restricted.confirm_read_scope(outside), Err(ApiError::NotFound(_))));
+        }
+    }
 }
