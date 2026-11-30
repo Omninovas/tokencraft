@@ -688,6 +688,29 @@ def verify(gateway, directory, settings, session, account, project):
 
         replacement_worker.terminate()
         replacement_worker.wait(timeout=8)
+        waiting_seal, waiting_history = submit_audio()
+        bucket.entered.clear()
+        bucket.release_get.clear()
+        bucket.checked.clear()
+        bucket.hold_get = warm_object(bucket, waiting_seal)
+        make_due(waiting_seal)
+        try:
+            assert bucket.entered.wait(8), "the seal should read the warm object"
+            with hold_database_locks((*db_lock, "-v", f"request={waiting_seal}"), directory, db_env, r"""
+                SELECT id FROM gateway_requests WHERE id = :'request' FOR UPDATE
+                \gset
+            """):
+                bucket.release_get.set()
+                eventually(lambda: query(waiting_seal, """
+                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                      AND query LIKE 'SELECT id FROM gateway_requests WHERE id = $1 AND content_removed_at IS NULL FOR UPDATE');
+                """) == "t", "the seal to wait for the request lock", timeout=4)
+        finally:
+            bucket.release_get.set()
+        eventually(lambda: call(port, waiting_history, 200, headers=auth)[0]["phase"] == "archived",
+                   "the seal to finish after a short request lock", timeout=8)
+        print("PASS a short request lock delayed archive publication until release without deferring the claim")
+
         for phase in ("warm read", "archive verification"):
             sealing, sealing_history = submit_audio()
             next_id, next_history = submit_audio()

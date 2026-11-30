@@ -1,7 +1,10 @@
 use db_queries::gateway_requests::{artifacts as artifact_rows, content_history as records};
+use sqlx::{Postgres, Transaction};
 
 use super::{artifact_name, pack, request_id, Target, MAX_BUNDLE};
 use crate::gateway_demo::{artifacts, catalog::digest, providers::ProviderRuntime};
+
+const SEAL_LOCK_TIMEOUT_MS: i32 = 1_000;
 
 pub(super) async fn work(
     pool: &db::PgPool,
@@ -22,10 +25,8 @@ pub(super) async fn work(
     };
 
     // A completed read is insufficient to publish an archive after removal or expiry.
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
-    if !records::lock_archive_claim(&mut tx, target.id(), &job).await? {
+    let mut tx = begin_seal_write(pool).await?;
+    if !lock_claim(&mut tx, target, &job).await? {
         tx.rollback().await?;
         records::defer_archive(pool, target.id(), &job).await?;
         return Ok(());
@@ -100,10 +101,8 @@ async fn publish(
     limit: usize,
 ) -> sqlx::Result<Option<String>> {
     let expected = digest(&payload);
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
-    if !records::lock_archive_claim(&mut tx, target.id(), job).await? {
+    let mut tx = begin_seal_write(pool).await?;
+    if !lock_claim(&mut tx, target, job).await? {
         tx.rollback().await?;
         return Ok(None);
     }
@@ -124,4 +123,33 @@ async fn publish(
     let verified = verify.await;
     tx.commit().await?;
     Ok(verified)
+}
+
+async fn begin_seal_write(pool: &db::PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    // Make room for a short request update before deferring the entire seal.
+    // Preserve a tighter lock deadline set by the operator.
+    sqlx::query(
+        "SELECT set_config('lock_timeout',
+                    least($1, coalesce(nullif(setting::int, 0), $1))::text, true)
+         FROM pg_settings WHERE name = 'lock_timeout'",
+    )
+    .bind(SEAL_LOCK_TIMEOUT_MS)
+    .execute(&mut *tx)
+    .await?;
+    Ok(tx)
+}
+
+async fn lock_claim(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &Target,
+    job: &records::DueArchive,
+) -> sqlx::Result<bool> {
+    match records::lock_archive_claim(tx, target.id(), job).await {
+        Err(error) if matches!(
+            error.as_database_error().and_then(|error| error.code()).as_deref(),
+            Some("55P03" | "57014")
+        ) => Ok(false),
+        result => result,
+    }
 }

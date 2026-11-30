@@ -121,13 +121,14 @@ pub async fn claim_archive(
 }
 
 /// Fence an object write or archive commit against removal, expiry, and other seal workers.
+/// The caller sets a lock timeout before waiting for the request row.
 pub async fn lock_archive_claim(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     job: &DueArchive,
 ) -> sqlx::Result<bool> {
     let locked = sqlx::query_scalar!(
-        "SELECT id FROM gateway_requests WHERE id = $1 AND content_removed_at IS NULL FOR UPDATE SKIP LOCKED",
+        "SELECT id FROM gateway_requests WHERE id = $1 AND content_removed_at IS NULL FOR UPDATE",
         job.request_id,
     )
     .fetch_optional(&mut **tx)
