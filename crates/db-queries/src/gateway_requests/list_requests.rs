@@ -2,7 +2,7 @@ use chrono::{DateTime, Utc};
 use ids::GatewayRequestId;
 use sqlx::{PgExecutor, Postgres, QueryBuilder};
 
-use super::{CostState, RequestDiagnostic, RequestRow, RequestScope, RequestStatus};
+use super::{CostState, RequestDiagnostic, RequestRow, RequestScope, RequestStatus, RequestTraceRow};
 
 #[derive(Default, PartialEq)]
 pub struct RequestFilter<'a> {
@@ -82,6 +82,14 @@ SELECT r.id, r.project_id, r.client_ref, r.quote, r.created_at,
        settled.recorded_at AS settlement_recorded_at, p.stream_started_at, p.stream_detached_at,
        r.trace_id, r.admission_span_id, r.caller_trace_id, r.caller_span_id,
        r.client_budget_revision, r.client_budget_limit_usd_nanos
+"#;
+
+const PROVIDER_HISTORY: &str = r#"
+     , p.route_retries,
+       CASE WHEN r.adapter = 'openai_compatible_chat' THEN p.compute_attempts END AS compute_attempts
+"#;
+
+const REQUEST_SOURCE: &str = r#"
 FROM page
 CROSS JOIN LATERAL (SELECT (page.request).*) r
 "#;
@@ -174,6 +182,22 @@ pub async fn get_request<'e, E: PgExecutor<'e>>(
     scope: RequestScope<'_>,
     id: &GatewayRequestId,
 ) -> sqlx::Result<Option<RequestRow>> {
+    let mut query = scoped_request_query(scope, id);
+    push_details(&mut query, false);
+    query.build_query_as().fetch_optional(exec).await
+}
+
+pub async fn get_request_trace<'e, E: PgExecutor<'e>>(
+    exec: E,
+    scope: RequestScope<'_>,
+    id: &GatewayRequestId,
+) -> sqlx::Result<Option<RequestTraceRow>> {
+    let mut query = scoped_request_query(scope, id);
+    push_details(&mut query, true);
+    query.build_query_as().fetch_optional(exec).await
+}
+
+fn scoped_request_query<'a>(scope: RequestScope<'a>, id: &'a GatewayRequestId) -> QueryBuilder<'a, Postgres> {
     let mut query = QueryBuilder::<Postgres>::new(PAGE);
     query
         .push(" WHERE r.id = ")
@@ -181,8 +205,7 @@ pub async fn get_request<'e, E: PgExecutor<'e>>(
         .push(" AND ");
     push_scope(&mut query, scope);
     query.push(" LIMIT 1)");
-    push_details(&mut query);
-    query.build_query_as().fetch_optional(exec).await
+    query
 }
 
 pub async fn list_requests<'e, E: PgExecutor<'e>>(
@@ -223,7 +246,7 @@ pub async fn list_requests<'e, E: PgExecutor<'e>>(
         query.push("r.sid DESC");
     }
     query.push(" LIMIT ").push_bind(limit).push(")");
-    push_details(&mut query);
+    push_details(&mut query, false);
     query.push(" ORDER BY (page.request).sid DESC");
     query.build_query_as().fetch_all(exec).await
 }
@@ -367,9 +390,13 @@ fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilte
     }
 }
 
-fn push_details(query: &mut QueryBuilder<'_, Postgres>) {
+fn push_details(query: &mut QueryBuilder<'_, Postgres>, include_provider_history: bool) {
+    query.push(REQUEST_PROJECTION);
+    if include_provider_history {
+        query.push(PROVIDER_HISTORY);
+    }
     query
-        .push(REQUEST_PROJECTION)
+        .push(REQUEST_SOURCE)
         .push(ATTEMPT)
         .push(COST_EVIDENCE)
         .push(STATUS)

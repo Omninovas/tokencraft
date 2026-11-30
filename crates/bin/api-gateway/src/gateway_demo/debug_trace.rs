@@ -6,7 +6,7 @@ use ids::GatewayRequestId;
 use serde::Serialize;
 
 use super::access::{self, GatewayCaller, Permission, ScopeQuery};
-use super::catalog::{digest, Adapter};
+use super::catalog::digest;
 use super::handlers::parse_request_id;
 use super::quote::{Quote, Reason, Workload};
 use super::requests::{self, EventKind, RequestStatus, RequestView, TimelineEvent};
@@ -216,26 +216,10 @@ pub(super) async fn load(
     id: GatewayRequestId,
     analysis_available: bool,
 ) -> ApiResult<(Snapshot, Option<String>)> {
-    let mut tx = pool.begin().await?;
-    gateway_requests::read_snapshot(&mut *tx).await?;
-    let request = requests::get(&mut *tx, scope, &id).await?;
-    let compute_attempts = if request.upstream.as_ref().is_some_and(|upstream| {
-        upstream.adapter == Adapter::OpenAiCompatibleChat.as_str()
-    }) {
-        gateway_requests::compute_attempts::read_compute_attempts(&mut *tx, scope, &id)
-            .await?
-            .map(serde_json::from_value::<Vec<super::compute_evidence::ComputeAttempt>>)
-            .transpose()
-            .map_err(|_| ApiError::Internal("invalid stored compute evidence".into()))?
-            .unwrap_or_default()
-    } else {
-        vec![]
-    };
-    let retries = gateway_requests::read_route_retries(&mut *tx, &id).await?
-        .map(serde_json::from_value::<Vec<RouteRetry>>).transpose()
-        .map_err(|_| ApiError::Internal("invalid stored route retry".into()))?
-        .unwrap_or_default();
-    let delivery = if request.webhook_subscription_id.is_some() {
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let row = gateway_requests::get_request_trace(&mut *tx, scope, &id).await?
+        .ok_or_else(|| ApiError::NotFound("request not found".into()))?;
+    let delivery = if row.request.webhook_subscription_id.is_some() {
         gateway_webhooks::find_request_delivery(&mut *tx, scope, &id).await?
     } else {
         None
@@ -250,6 +234,13 @@ pub(super) async fn load(
     let observed_at = Utc::now();
     tx.commit().await?;
 
+    let request = RequestView::try_from(row.request)?;
+    let compute_attempts = row.compute_attempts.map(serde_json::from_value).transpose()
+        .map_err(|_| ApiError::Internal("invalid stored compute evidence".into()))?
+        .unwrap_or_default();
+    let retries = row.route_retries.map(serde_json::from_value::<Vec<RouteRetry>>).transpose()
+        .map_err(|_| ApiError::Internal("invalid stored route retry".into()))?
+        .unwrap_or_default();
     let mut evidence = assemble(id, &request, delivery.as_ref(), attempts);
     let compute = compute::add_steps(&mut evidence.steps, compute_attempts, request.status);
     if !compute.is_empty() {

@@ -45,7 +45,7 @@ pub use dispatch_mock_requests::dispatch_mock_requests;
 pub use find_admission::{find_admission, lock_admission_key, AdmissionKey};
 pub use find_request_location::find_request_location;
 pub use insert_request::{insert_request, NewGatewayRequest, RequestCorrelation};
-pub use list_requests::{get_request, list_requests, RequestFilter};
+pub use list_requests::{get_request, get_request_trace, list_requests, RequestFilter};
 pub use provider_claims::{claim_provider_run, ClaimedProviderRun, SubmitBindings};
 pub use provider_submission::{begin_provider_submission, DispatchAuthorization};
 pub use provider_runs::*;
@@ -166,8 +166,14 @@ pub struct RequestRow {
     pub client_budget_revision: Option<i32>,
     pub client_budget_limit_usd_nanos: Option<i64>,
 }
-mod read_route_retries;
-pub use read_route_retries::read_route_retries;
+#[derive(sqlx::FromRow)]
+pub struct RequestTraceRow {
+    #[sqlx(flatten)]
+    pub request: RequestRow,
+    pub route_retries: Option<serde_json::Value>,
+    pub compute_attempts: Option<serde_json::Value>,
+}
+
 pub mod offer_fallback;
 mod record_queue_throttle;
 pub use record_queue_throttle::record_queue_throttle;
