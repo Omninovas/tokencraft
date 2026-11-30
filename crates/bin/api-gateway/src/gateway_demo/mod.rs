@@ -60,6 +60,7 @@ mod quote;
 mod quote_seals;
 mod readiness;
 mod read_capacity;
+pub(crate) use read_capacity::community_read;
 pub(crate) use readiness::Shutdown;
 mod capacity;
 mod request_capacity;

@@ -1,9 +1,9 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button, Card, Select, Textarea } from "@/components/ui";
 import { API_BASE_URL, ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { errorMessage, gatewayRequest } from "@/lib/gateway";
+import { errorMessage, gatewayRequest, readGatewayWithBackoff } from "@/lib/gateway";
 import { entryPath } from "@/lib/onboarding";
 
 type MyReview = { rating: number; review_text: string | null };
@@ -16,11 +16,21 @@ type ReviewPage = {
 };
 
 const maxReviewBytes = 1200;
+const reviewReadTimeoutMs = 5_000;
 const json = { "Content-Type": "application/json" };
 const issueClass = "text-sm text-rose-600 dark:text-rose-300";
 
-function publicPage(path: string, signal?: AbortSignal) {
-  return gatewayRequest<ReviewPage>(path, { credentials: "omit", signal });
+function readReview<T>(path: string, init: RequestInit) {
+  const deadline = AbortSignal.timeout(reviewReadTimeoutMs);
+  const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+  return readGatewayWithBackoff(
+    () => gatewayRequest<T>(path, { ...init, signal }),
+    { backoff: { current: undefined }, expiresAt: performance.now() + reviewReadTimeoutMs, signal },
+  );
+}
+
+function publicPage(path: string, signal: AbortSignal) {
+  return readReview<ReviewPage>(path, { credentials: "omit", signal });
 }
 
 export function ModelReviews({ slug }: { slug: string }) {
@@ -32,10 +42,12 @@ export function ModelReviews({ slug }: { slug: string }) {
   const [issue, setIssue] = useState("");
   const [unavailable, setUnavailable] = useState(false);
   const [paging, setPaging] = useState(false);
+  const pagingRequest = useRef<AbortController | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
     setIssue("");
+    setPaging(false);
     publicPage(path, controller.signal).then((current) => {
       if (!controller.signal.aborted) setPage(current);
     }).catch((error) => {
@@ -43,22 +55,31 @@ export function ModelReviews({ slug }: { slug: string }) {
       if (error instanceof ApiError && error.status === 404) setUnavailable(true);
       else setIssue(errorMessage(error));
     });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      pagingRequest.current?.abort();
+      pagingRequest.current = null;
+    };
   }, [path, revision]);
 
   async function nextPage() {
-    if (page?.next_before == null || paging) return;
+    if (page?.next_before == null || pagingRequest.current) return;
+    const controller = new AbortController();
+    pagingRequest.current = controller;
     setPaging(true);
     setIssue("");
     try {
-      const next = await publicPage(`${path}?before=${page.next_before}`);
+      const next = await publicPage(`${path}?before=${page.next_before}`, controller.signal);
       setPage((current) => current?.next_before === page.next_before
         ? { ...next, reviews: [...current.reviews, ...next.reviews] }
         : current);
     } catch (error) {
-      setIssue(errorMessage(error));
+      if (!controller.signal.aborted) setIssue(errorMessage(error));
     } finally {
-      setPaging(false);
+      if (pagingRequest.current === controller) {
+        pagingRequest.current = null;
+        setPaging(false);
+      }
     }
   }
 
@@ -79,6 +100,9 @@ export function ModelReviews({ slug }: { slug: string }) {
         {page && <a className="text-xs font-medium text-brand hover:underline" href={`${API_BASE_URL}${path}`}>Public API</a>}
       </div>
       {issue && <p role="alert" className={issueClass}>{issue}</p>}
+      {issue && !page && (
+        <Button type="button" size="sm" variant="outline" onClick={() => setRevision((value) => value + 1)}>Retry reviews</Button>
+      )}
       {page && user && (
         <ReviewForm key={user.id} path={path} onChange={() => setRevision((value) => value + 1)} />
       )}
@@ -122,7 +146,7 @@ function ReviewForm({ path, onChange }: { path: string; onChange: () => void }) 
 
   useEffect(() => {
     const controller = new AbortController();
-    gatewayRequest<MyReview | null>(mine, { signal: controller.signal }).then((review) => {
+    readReview<MyReview | null>(mine, { signal: controller.signal }).then((review) => {
       if (!controller.signal.aborted) apply(review);
     }).catch((error) => {
       if (!controller.signal.aborted) setIssue(errorMessage(error));

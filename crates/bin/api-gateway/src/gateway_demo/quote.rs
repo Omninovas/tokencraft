@@ -1,7 +1,6 @@
 use std::cmp::Ordering;
 use std::fmt;
 use std::str::FromStr;
-use std::time::Duration;
 
 use db_queries::gateway_requests::RequestScope;
 
@@ -456,8 +455,10 @@ impl Quote {
         }
         let models = [model.to_owned()];
         // Review aggregation is optional display data. A slow read must leave the route estimate usable.
-        let ratings = db_queries::model_reviews::model_ratings(pool, &models);
-        if let Ok(Ok(mut rows)) = tokio::time::timeout(Duration::from_millis(500), ratings).await {
+        let ratings = super::community_read(pool, async |connection| {
+            db_queries::model_reviews::model_ratings(connection, &models).await
+        }).await;
+        if let Ok(Some(mut rows)) = ratings {
             self.model_rating = rows.pop().map(|row| ModelCommunityRating {
                 average_rating: crate::model_reviews::average(&row),
                 model: row.model,

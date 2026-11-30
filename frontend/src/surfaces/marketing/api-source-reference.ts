@@ -163,7 +163,11 @@ const projectOperations = [
     responses: { 200: reply("Authorized request ownership.", object({ request_id: string, account_id: string, project_id: string })), 404: outOfScope },
   }),
   route("get", "/v1/models/{slug}/reviews/me", "model_reviews.rs", "Read your review", {
-    auth: session, responses: { 200: reply("Review or null if you have no review.", nullable(review)), 404: outOfScope },
+    auth: session, responses: {
+      200: reply("Review or null if you have no review.", nullable(review)), 404: outOfScope,
+      503: { ...error("Community reviews are busy."),
+        headers: { "Retry-After": { schema: integer, description: "Seconds to wait before retrying." } } },
+    },
   }),
   route("put", "/v1/models/{slug}/reviews/me", "model_reviews.rs", "Save your model review", {
     auth: session + " Your own session is required for changes.", body: json(review),

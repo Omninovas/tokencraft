@@ -54,6 +54,7 @@ pub enum ApiError {
   UsageReportTimeout,
   RequestHistoryCapacity,
   RequestHistoryTimeout,
+  ModelReviewsBusy,
   ArtifactDownloadCapacity,
   PasswordCapacity,
   ImageCapacity,
@@ -80,7 +81,7 @@ impl ApiError {
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity
       | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
-      | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout
+      | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout | Self::ModelReviewsBusy
       | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
       Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -108,6 +109,7 @@ impl ApiError {
       Self::UsageReportTimeout => "usage_report_timeout",
       Self::RequestHistoryCapacity => "request_history_capacity",
       Self::RequestHistoryTimeout => "request_history_timeout",
+      Self::ModelReviewsBusy => "model_reviews_busy",
       Self::ArtifactDownloadCapacity => "artifact_download_capacity",
       Self::PasswordCapacity => "password_capacity",
       Self::ImageCapacity => "image_processing_capacity",
@@ -133,6 +135,7 @@ impl ApiError {
       Self::UsageReportTimeout => "usage report timed out. Try a shorter UTC date range.",
       Self::RequestHistoryCapacity => "request history is busy. Retry after 2 seconds.",
       Self::RequestHistoryTimeout => "request history timed out. Try a narrower filter or UTC date range.",
+      Self::ModelReviewsBusy => "Community reviews are busy. Try again in 2 seconds.",
       Self::ArtifactDownloadCapacity => ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE,
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
@@ -158,7 +161,7 @@ impl ApiError {
       }
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
       Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity
-      | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity => {
+      | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity | Self::ModelReviewsBusy => {
         Some(HeaderValue::from_static("2"))
       }
       _ => None,

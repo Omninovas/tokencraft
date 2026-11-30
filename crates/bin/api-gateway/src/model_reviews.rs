@@ -1,6 +1,7 @@
 use axum::{
     extract::{DefaultBodyLimit, Path, Query, State},
     http::{header, StatusCode},
+    response::{IntoResponse, Response},
     routing::get,
     Extension, Json, Router,
 };
@@ -13,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     error::{ApiError, ApiResult},
-    gateway_demo::ScopedModels,
+    gateway_demo::{community_read, ScopedModels},
     middleware::AuthContext,
     state::AppState,
 };
@@ -92,6 +93,8 @@ fn check_model(models: Option<ScopedModels>, slug: &str) -> ApiResult<()> {
     responses(
         (status = 200, description = "Current community rating and a page of anonymous written reviews.", body = Reviews),
         (status = 404, description = "Model not found in the gateway catalog."),
+        (status = 503, description = "Community review reads are busy.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying the review read."))),
     ),
 )]
 pub(crate) async fn list(
@@ -99,21 +102,27 @@ pub(crate) async fn list(
     Extension(models): Extension<Option<ScopedModels>>,
     Path(slug): Path<String>,
     Query(query): Query<ListQuery>,
-) -> ApiResult<([(header::HeaderName, &'static str); 2], Json<Reviews>)> {
+) -> ApiResult<Response> {
     check_model(models, &slug)?;
     if query.before.is_some_and(|cursor| cursor <= 0) {
         return Err(ApiError::BadRequest("invalid review cursor".into()));
     }
 
     let models = std::slice::from_ref(&slug);
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
-    let rating = storage::model_ratings(&mut *tx, models).await?.pop();
-    let mut rows = storage::list_reviews(
-        &mut *tx,
-        ReviewPage { models, before: query.before, limit_per_model: PAGE_SIZE as i64 + 1 },
-    )
-    .await?;
-    tx.commit().await?;
+    let result = community_read(&state.pool, async |connection| {
+        let rating = storage::model_ratings(&mut *connection, models).await?.pop();
+        let rows = storage::list_reviews(
+            connection,
+            ReviewPage { models, before: query.before, limit_per_model: PAGE_SIZE as i64 + 1 },
+        ).await?;
+        Ok((rating, rows))
+    }).await?;
+    let Some((rating, mut rows)) = result else {
+        return Ok((
+            [(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"), (header::ACCESS_CONTROL_EXPOSE_HEADERS, "Retry-After")],
+            ApiError::ModelReviewsBusy,
+        ).into_response());
+    };
     let next_before = if rows.len() > PAGE_SIZE {
         rows.pop();
         rows.last().map(|row| row.sid)
@@ -136,7 +145,7 @@ pub(crate) async fn list(
             }).collect(),
             next_before,
         }),
-    ))
+    ).into_response())
 }
 
 async fn mine(
@@ -146,7 +155,9 @@ async fn mine(
     Path(slug): Path<String>,
 ) -> ApiResult<([(header::HeaderName, &'static str); 1], Json<Option<MyReview>>)> {
     check_model(models, &slug)?;
-    let row = storage::find_review(&state.pool, &slug, &auth.user.id).await?;
+    let row = community_read(&state.pool, async |connection| {
+        storage::find_review(connection, &slug, &auth.user.id).await
+    }).await?.ok_or(ApiError::ModelReviewsBusy)?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(row.map(MyReview::from))))
 }
 

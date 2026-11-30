@@ -456,7 +456,8 @@ fn tool_result<T: Serialize>(id: ValueId, outcome: ApiResult<T>) -> Response {
                 ),
                 ApiError::ProviderCredentialUnavailable => crate::error::PROVIDER_CREDENTIAL_MESSAGE.into(),
                 ApiError::UsageCapacity | ApiError::UsageReportTimeout
-                | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout => error.message().into(),
+                | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout
+                | ApiError::ModelReviewsBusy => error.message().into(),
                 ApiError::ExportCapacity => crate::error::EXPORT_CAPACITY_MESSAGE.into(),
                 ApiError::ArtifactDownloadCapacity => crate::error::ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE.into(),
                 ApiError::PasswordCapacity => crate::error::PASSWORD_CAPACITY_MESSAGE.into(),

@@ -1,6 +1,6 @@
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    Arc, LazyLock,
 };
 use std::time::Duration;
 
@@ -19,6 +19,10 @@ const CONNECTION_WAIT: Duration = Duration::from_secs(1);
 const REPORT_DEADLINE_MS: i32 = 8_000;
 const HISTORY_DEADLINE_MS: i32 = 4_000;
 const CHAT_READ_DEADLINE_MS: i32 = 1_000;
+const COMMUNITY_READ_WAIT: Duration = Duration::from_millis(500);
+const COMMUNITY_STATEMENT_MS: i32 = 350;
+// Community display data may occupy one of the connections left by history and chat.
+static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 struct Lane {
     permits: Arc<Semaphore>,
@@ -160,6 +164,27 @@ pub(super) async fn chat_read<T>(
         Ok(batch) => Ok(Some(batch)),
         Err(error) if query_canceled(&error) => Ok(None),
         Err(error) => Err(error),
+    }
+}
+
+pub(crate) async fn community_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+) -> sqlx::Result<Option<T>> {
+    let result = tokio::time::timeout(COMMUNITY_READ_WAIT, async {
+        let permit = Arc::clone(&COMMUNITY_READS).acquire_owned().await.expect("community semaphore is never closed");
+        let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+        let active = ActiveRead {
+            transaction: Some(transaction),
+            permits: Some((permit, None)),
+        };
+        active.query(COMMUNITY_STATEMENT_MS, false, query).await
+    }).await;
+    match result {
+        Ok(Ok(rows)) => Ok(Some(rows)),
+        Err(_) => Ok(None),
+        Ok(Err(error)) if query_canceled(&error) => Ok(None),
+        Ok(Err(error)) => Err(error),
     }
 }
 

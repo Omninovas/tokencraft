@@ -4578,6 +4578,26 @@
           },
           "404": {
             "description": "Model not found in the gateway catalog."
+          },
+          "503": {
+            "description": "Community review reads are busy.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying the review read."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
           }
         }
       }

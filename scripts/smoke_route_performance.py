@@ -1,16 +1,18 @@
 """Verify scoped reliability and settled-cost ranking in a busy project's history."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from urllib.parse import urlsplit
 
-from postgres_tools import postgres_bin
-from smoke_cell_faults import Connector, serve
-from smoke_workflow_contract import HOST, ROOT, call, command, ready, rehearse, service
+from postgres_tools import hold_database_locks, postgres_bin
+from smoke_cell_faults import Connector, eventually, serve
+from smoke_workflow_contract import HOST, ROOT, assert_private_response, call, command, ready, rehearse, service
 
 
 def seed_history(directory, settings, donor):
@@ -182,6 +184,45 @@ def verify(gateway, directory, settings, session, account, project):
         database = urlsplit(settings["DATABASE_URL"])
         pg_env = dict(PATH=settings["PATH"], PGHOST=database.hostname, PGPORT=str(database.port),
                       PGUSER=database.username, PGPASSWORD=database.password, PGDATABASE=database.path.lstrip("/"))
+        psql = (postgres_bin() / "psql", "-XqAtw", "-v", "ON_ERROR_STOP=1")
+        reviews = "/v1/models/example_image/reviews"
+        with ThreadPoolExecutor(max_workers=10) as review_clients:
+            with hold_database_locks(psql, directory, pg_env, "LOCK TABLE model_reviews IN ACCESS EXCLUSIVE MODE;"):
+                origin = {"Origin": "https://docs.example.test"}
+                reads = [review_clients.submit(call, port, reviews, 503, headers=origin, timeout=3) for _ in range(10)]
+
+                def waiting_for_reviews():
+                    return int(command(*psql, "-c", """
+                        SELECT count(*) FROM pg_locks WHERE relation = 'model_reviews'::regclass
+                          AND mode = 'AccessShareLock' AND NOT granted;
+                    """, cwd=directory, env=pg_env))
+
+                eventually(waiting_for_reviews, "a review read to reach the held lock", timeout=2)
+                waiters = 0
+                for _ in range(5):
+                    waiters = max(waiters, waiting_for_reviews())
+                    sleep(0.03)
+                print(f"Observed up to {waiters} blocked review reads", flush=True)
+                started = monotonic()
+                call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
+                print(f"An independent project read took {(monotonic() - started) * 1000:.1f} ms", flush=True)
+                assert waiters == 1
+                for result in reads:
+                    busy, headers = result.result()
+                    assert busy["error"]["code"] == "model_reviews_busy" and headers["Retry-After"] == "2"
+                    assert headers["Access-Control-Allow-Origin"] == "*"
+                    assert "retry-after" in headers["Access-Control-Expose-Headers"].lower()
+                    assert_private_response(headers)
+                busy, headers = call(port, reviews + "/me", 503, headers=session, timeout=2)
+                assert busy["error"]["code"] == "model_reviews_busy" and headers["Retry-After"] == "2"
+                degraded, _ = call(port, "/v1/quotes", 200, method="POST", body=initial["input"], timeout=2)
+                assert degraded["id"] == public["id"] and "model_rating" not in degraded
+        recovered, _ = call(port, reviews, 200)
+        assert recovered["rating_count"] == 1 and recovered["average_rating"] == 8
+        assert recovered["reviews"][0]["review_text"] == "This text belongs in the model reviews."
+        assert quote(auth)["model_rating"] == expected_rating
+        print("PASS review pressure left project and quote reads available and ratings recovered after release")
+
         assert command(postgres_bin() / "psql", "-XAtw", "-v", "ON_ERROR_STOP=1", "-c", """
             INSERT INTO model_reviews (model, user_id, rating)
             SELECT 'private_image', user_id, rating FROM model_reviews WHERE model = 'example_image'
