@@ -128,12 +128,12 @@ impl Target {
                 .map_err(|_| IO_ERROR)
             }
             Self::Bucket(bucket) => {
-                for (name, fence_upload) in names {
-                    if fence_upload {
-                        bucket.fence_upload(&name).await?;
-                    } else {
-                        bucket.delete(&name).await?;
-                    }
+                // Protect keys with pending writes before starting any ordinary deletes.
+                for (name, _) in names.iter().filter(|(_, fence_upload)| *fence_upload) {
+                    bucket.fence_upload(name).await?;
+                }
+                for (name, _) in names.into_iter().filter(|(_, fence_upload)| !fence_upload) {
+                    bucket.delete(&name).await?;
                 }
                 Ok(())
             }

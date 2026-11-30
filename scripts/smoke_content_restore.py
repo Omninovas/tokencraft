@@ -482,6 +482,46 @@ def verify(gateway, directory, settings, session, account, project, baseline=Non
         check_late_upload("remove", hold_ack=True)
         print("PASS removal and expiry hid content, blocked late writes, and erased bytes from a write with a delayed acknowledgement")
 
+        pending, pending_history = submit_audio()
+        prefix = f"/fixture-bucket/tokencraft-content/v1/{pending}"
+        object_path, manifest = prefix + "-0.tcm", prefix + ".tch"
+        delete_pause = DeletePause()
+        with bucket.lock:
+            bucket.delete_pauses[manifest] = [delete_pause]
+        bucket.hold_put = object_path
+        for event in (bucket.put_entered, bucket.release_put, bucket.put_finished):
+            event.clear()
+        make_due(pending)
+        try:
+            assert bucket.put_entered.wait(8), "the bucket did not receive the late upload"
+            removal = f"/v1/projects/{project}/requests/{pending}/content" + admin_scope
+            call(port, removal, 200, method="DELETE", headers=session, timeout=2.5)
+            assert delete_pause.entered.wait(8), "the manifest delete did not start"
+            assert call(port, pending_history, 200, headers=auth)[0]["phase"] == "removed"
+            bucket.release_put.set()
+            assert bucket.put_finished.wait(4)
+            assert bucket.put_status == 412, "an unrelated stalled delete allowed the pending upload to store bytes"
+            with bucket.lock:
+                assert bucket.objects[object_path] == b""
+        finally:
+            delete_pause.release.set()
+            bucket.release_put.set()
+        bucket.hold_put = None
+        eventually(lambda: query(pending, """
+            SELECT fenced_purge_at BETWEEN clock_timestamp() + interval '30 seconds'
+                AND clock_timestamp() + interval '90 seconds' AND purged_at IS NULL
+            FROM gateway_content_history WHERE request_id = :'request';
+        """) == "t", "the failed manifest delete to preserve a purge retry", timeout=5)
+        query(pending, """
+            UPDATE gateway_content_history SET fenced_purge_at = clock_timestamp() - interval '1 second'
+            WHERE request_id = :'request';
+        """)
+        eventually(lambda: query(pending, """
+            SELECT purged_at IS NOT NULL AND digest IS NULL
+            FROM gateway_content_history WHERE request_id = :'request';
+        """) == "t", "a retry to complete the physical purge", timeout=6)
+        print("PASS a failed manifest delete preserved cleanup retries and could not delay the late-upload marker")
+
         removed, history, removed_paths = archived_request()
         peer = loopback_port()
         stack.enter_context(service("restore-peer", [gateway], directory,
