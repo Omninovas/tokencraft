@@ -249,7 +249,8 @@ def verify_project_grant_authority(port, peer, directory, settings):
                  "AND project_id = :'project' AND membership_id = :'member' FOR UPDATE\n\\gset")
     for method, path, value, held, marker in (
         ("POST", projects, {"name": "Waiting project"}, lock(project_table), "INSERT INTO gateway_projects"),
-        ("GET", projects, None, lock(project_table), "INSERT INTO gateway_projects"),
+        ("GET", projects, None, lock("LOCK TABLE gateway_projects IN ACCESS EXCLUSIVE MODE;"),
+         "FROM gateway_projects p LEFT JOIN"),
         ("PUT", target, {"role": "developer"}, lock(grant_row, account=account, project=project, member=member_id),
          "INSERT INTO gateway_project_grants"),
         ("DELETE", target, None, lock(grant_row, account=account, project=project, member=member_id),
@@ -267,15 +268,12 @@ def verify_project_grant_authority(port, peer, directory, settings):
 
     acting = admin_login()
 
-    def set_actor_role(role):
-        sql("UPDATE account_members SET role = :'role' WHERE account_id = :'account' AND user_id = :'user'",
-            role=role, account=account, user=actor)
-
-    listed = blocked(lock(project_table), "INSERT INTO gateway_projects",
-                     lambda: call(port, projects, 200, headers=acting, timeout=12),
-                     lambda: set_actor_role("member"))
+    set_role = "UPDATE account_members SET role = :'role' WHERE account_id = :'account' AND user_id = :'user'"
+    listed = blocked(lock(set_role + ";", commit=True, role="member", account=account, user=actor),
+                     "FOR SHARE OF a, m", lambda: call(port, projects, 200, headers=acting, timeout=12),
+                     lambda: None)
     assert listed == [{**default, "role": "developer"}]
-    set_actor_role("admin")
+    sql(set_role, role="admin", account=account, user=actor)
     print("PASS project creation, grant writes, and access lists rechecked the current session and role")
 
     replacing, _, _ = join("member")
