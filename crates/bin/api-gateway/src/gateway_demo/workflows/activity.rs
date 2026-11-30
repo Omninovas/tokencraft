@@ -13,7 +13,7 @@ const PAGE_SIZE: usize = 25;
 
 const WORKFLOW_REQUEST: &str = "w.id = r.actor_id
     AND w.account_id = r.account_id AND w.project_id = r.project_id AND w.workflow_id = r.app_ref
-    AND r.client_ref IS NOT DISTINCT FROM CASE WHEN w.version IS NOT NULL THEN coalesce(w.client_ref, w.actor_id) END";
+    AND r.client_ref IS NOT DISTINCT FROM COALESCE(w.client_ref, CASE WHEN w.version IS NOT NULL THEN w.actor_id END)";
 
 pub(super) const REQUEST_STATUS: &str = "CASE
     WHEN r.uncertain_at IS NOT NULL THEN 'awaiting_reconciliation'
@@ -59,8 +59,8 @@ pub(super) struct ActivityPage {
     next_before: Option<String>,
 }
 
-fn parse_cursor(cursor: Option<&str>) -> ApiResult<(Option<DateTime<Utc>>, Option<&str>)> {
-    let Some(cursor) = cursor else { return Ok((None, None)) };
+fn parse_cursor(cursor: Option<&str>) -> ApiResult<Option<(DateTime<Utc>, &str)>> {
+    let Some(cursor) = cursor else { return Ok(None) };
     let invalid = || ApiError::BadRequest("invalid request activity cursor".into());
     let (time, id) = cursor.split_once('|').ok_or_else(invalid)?;
     if !(1..=64).contains(&id.len())
@@ -69,7 +69,7 @@ fn parse_cursor(cursor: Option<&str>) -> ApiResult<(Option<DateTime<Utc>>, Optio
         return Err(invalid());
     }
     let time = time.parse::<DateTime<Utc>>().map_err(|_| invalid())?;
-    Ok((Some(time), Some(id)))
+    Ok(Some((time, id)))
 }
 
 pub(super) async fn list(
@@ -78,16 +78,22 @@ pub(super) async fn list(
     Query(query): Query<ActivityQuery>,
     Path(project): Path<GatewayProjectId>,
 ) -> ApiResult<Json<ActivityPage>> {
-    Project {
+    let scope = ConsoleQuery { account_id: query.account_id };
+    let access = Project {
         pool: &state.pool,
         auth: &auth,
-        query: &ConsoleQuery { account_id: query.account_id.clone() },
+        query: &scope,
         project: &project,
-    }
-    .authorize(false)
-    .await?;
+    };
+    access.authorize(false).await?;
 
-    let (before_time, before_id) = parse_cursor(query.before.as_deref())?;
+    let before = parse_cursor(query.before.as_deref())?;
+    // Use distinct statements so a cached generic plan can seek to the cursor.
+    let (request_cursor, run_cursor) = if before.is_some() {
+        ("AND (r.created_at, r.id) < ($5, $6)", "AND (w.created_at, w.id) < ($5, $6)")
+    } else {
+        ("", "")
+    };
     let query_sql = format!(
         "WITH models AS (
             SELECT 'request'::text AS kind, r.id, NULL::text AS workflow_id,
@@ -97,31 +103,32 @@ pub(super) async fn list(
             FROM gateway_requests r
             LEFT JOIN gateway_provider_attempts a
               ON a.account_id = r.account_id AND a.request_id = r.id AND a.attempt_number = 1
-            WHERE r.account_id = $1 AND r.project_id = $2 AND $5
+            WHERE r.account_id = $1 AND r.project_id = $2 AND $3
+              {request_cursor}
               AND NOT EXISTS (SELECT 1 FROM workflow_runs w WHERE {WORKFLOW_REQUEST})
-              AND ($3::timestamptz IS NULL OR (r.created_at, r.id) < ($3, $4::text))
-            ORDER BY r.created_at DESC, r.id DESC LIMIT $6
+            ORDER BY r.created_at DESC, r.id DESC LIMIT $4
         ), runs AS (
             SELECT 'workflow'::text AS kind, w.id, w.workflow_id,
                    COALESCE(w.graph->>'title', 'Workflow run') AS title, NULL::text AS provider,
                    w.version, w.draft_revision, w.created_at, w.status
             FROM workflow_runs w
             WHERE w.account_id = $1 AND w.project_id = $2
-              AND ($3::timestamptz IS NULL OR (w.created_at, w.id) < ($3, $4::text))
-            ORDER BY w.created_at DESC, w.id DESC LIMIT $6
+              {run_cursor}
+            ORDER BY w.created_at DESC, w.id DESC LIMIT $4
         )
         SELECT * FROM models UNION ALL SELECT * FROM runs
-        ORDER BY created_at DESC, id DESC LIMIT $6"
+        ORDER BY created_at DESC, id DESC LIMIT $4"
     );
-    let mut entries = sqlx::query_as::<_, ActivityEntry>(&query_sql)
-    .bind(query.account_id.as_str())
-    .bind(project.as_str())
-    .bind(before_time)
-    .bind(before_id)
-    .bind(matches!(query.kind, Kind::All))
-    .bind((PAGE_SIZE + 1) as i64)
-    .fetch_all(&state.pool)
-    .await?;
+    let mut statement = sqlx::query_as::<_, ActivityEntry>(&query_sql)
+        .bind(scope.account_id.as_str())
+        .bind(project.as_str())
+        .bind(matches!(query.kind, Kind::All))
+        .bind((PAGE_SIZE + 1) as i64);
+    if let Some((time, id)) = before {
+        statement = statement.bind(time).bind(id);
+    }
+    let mut entries = statement.fetch_all(&state.pool).await?;
+    access.recheck_read().await?;
     let next_before = if entries.len() > PAGE_SIZE {
         entries.truncate(PAGE_SIZE);
         entries.last().map(|row| format!("{}|{}", row.created_at.to_rfc3339(), row.id))
@@ -144,9 +151,8 @@ pub(super) async fn parent(
     Query(query): Query<ConsoleQuery>,
     Path((project, request)): Path<(GatewayProjectId, GatewayRequestId)>,
 ) -> ApiResult<Json<Option<RequestParent>>> {
-    Project { pool: &state.pool, auth: &auth, query: &query, project: &project }
-        .authorize(false)
-        .await?;
+    let access = Project { pool: &state.pool, auth: &auth, query: &query, project: &project };
+    access.authorize(false).await?;
     let query_sql = format!(
         "SELECT w.workflow_id, w.id AS run_id, COALESCE(w.graph->>'title', 'Workflow run') AS title
          FROM gateway_requests r
@@ -159,6 +165,7 @@ pub(super) async fn parent(
     .bind(request.as_str())
     .fetch_optional(&state.pool)
     .await?;
+    access.recheck_read().await?;
     Ok(Json(parent))
 }
 
@@ -184,9 +191,8 @@ pub(super) async fn children(
     Query(query): Query<ConsoleQuery>,
     Path((project, run)): Path<(GatewayProjectId, WorkflowRunId)>,
 ) -> ApiResult<Json<RunChildren>> {
-    Project { pool: &state.pool, auth: &auth, query: &query, project: &project }
-        .authorize(false)
-        .await?;
+    let access = Project { pool: &state.pool, auth: &auth, query: &query, project: &project };
+    access.authorize(false).await?;
     let query_sql = format!(
         "SELECT w.status, (
             SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -206,7 +212,7 @@ pub(super) async fn children(
         .bind(project.as_str())
         .bind(run.as_str())
         .fetch_optional(&state.pool)
-        .await?
-        .ok_or_else(super::management::missing)?;
-    Ok(Json(children))
+        .await?;
+    access.recheck_read().await?;
+    Ok(Json(children.ok_or_else(super::management::missing)?))
 }

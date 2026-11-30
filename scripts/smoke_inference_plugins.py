@@ -477,7 +477,7 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, sett
     detail, _ = call(port, f"/v1/model-requests/{animated['id']}", 200, headers=shared)
     assert detail["requested_output"] == detail["applied_output"] == {"style": "anime", "format": "mp4"}
     print("PASS project upload and artifact reuse reached edit and animation under scoped quotes")
-    return animated
+    return animated, image
 
 
 def fixture_sql(directory, settings, sql, **bindings):
@@ -668,7 +668,7 @@ def verify_additional_media(port, directory, shared):
     print("PASS source and mask dimensions were enforced and the edited artifact animated with a distinct last frame")
 
 
-def verify_workflow_asset_chain(port, directory, session, account, project, supplier_port):
+def verify_workflow_asset_chain(port, directory, session, account, project, supplier_port, source_image):
     endpoint = f"/v1/projects/{project}/workflows"
     scope = f"?account_id={account}"
     project_scope = scope + f"&project_id={project}"
@@ -731,15 +731,21 @@ def verify_workflow_asset_chain(port, directory, session, account, project, supp
 
     restored, _ = call(port, workflow_url + scope, 200, method="PUT", headers=session,
                        body={"revision": invalid["revision"], "graph": graph})
-    body = {"revision": restored["revision"], "inputs": inputs}
+    body = {"revision": restored["revision"], "client_ref": "studio_a", "inputs": {
+        **inputs, "source": {"type": "artifact", "request_id": source_image["id"], "slot": 0},
+    }}
     headers = {**session, "Idempotency-Key": "workflow-asset-chain"}
+    call(port, test, 404, method="POST", body={**body, "client_ref": "studio_b"}, headers=headers)
     receipt, _ = call(port, test, 202, method="POST", body=body, headers=headers)
     state, _ = wait_for_run(port, receipt, session)
+    assert state["client_ref"] == "studio_a"
     for name in ("video", "single"):
         output, _ = call(port, state["outputs"][name]["download_url"], 200, headers=session)
         assert output == (directory / "fixture.mp4").read_bytes()
 
     children = {step["node"]: step["request"] for step in state["steps"]}
+    history, _ = call(port, "/v1/requests" + project_scope + "&client_ref=studio_a", 200, headers=session)
+    assert set(children.values()) <= {request["id"] for request in history["requests"]}
     for node, style, offer_id in (
         ("animate", "comic", "fal_pixverse_v6_transition"),
         ("first_only", "anime", "fixture_workflow_sized_frame"),
@@ -759,7 +765,7 @@ def verify_workflow_asset_chain(port, directory, session, account, project, supp
     call(port, policy_url, 200, method="PUT", headers=session, body={
         "expected_revision": saved["revision"], "policy": prior["policy"],
     })
-    print("PASS workflow style overrides survived both frame paths, inherited delivery format, and replayed the same receipts")
+    print("PASS an attributed draft reused its client's artifact, preserved child attribution, and replayed the same receipt")
 
 
 def verify_escaped_inference(port, directory, shared, settings):
@@ -1157,7 +1163,7 @@ def verify(gateway, directory, settings, session, account, project, *, asset_cha
         workers.close()
         verify_image_edit(port, directory, shared, client_b, session, account, settings, start_worker)
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 8, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
-        primary_source = verify_asset_chain(port, directory, shared, client_b, session, account, settings)
+        primary_source, image_source = verify_asset_chain(port, directory, shared, client_b, session, account, settings)
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 10, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
         if asset_chain_sdk is not None:
             command(
@@ -1186,7 +1192,7 @@ def verify(gateway, directory, settings, session, account, project, *, asset_cha
         before = call(supplier_port, "/counts", 200)[0]
         verify_additional_media(port, directory, shared)
         assert call(supplier_port, "/counts", 200)[0] == {**before, "fal": before["fal"] + 2}
-        verify_workflow_asset_chain(port, directory, session, account, project, supplier_port)
+        verify_workflow_asset_chain(port, directory, session, account, project, supplier_port, image_source)
         assert call(supplier_port, "/counts", 200)[0] == {**before, "fal": before["fal"] + 5}
         before = call(supplier_port, "/counts", 200)[0]
         verify_escaped_inference(port, directory, shared, settings)

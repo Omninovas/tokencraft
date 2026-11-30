@@ -54,6 +54,10 @@ impl Project<'_> {
         lock_console_write(tx, self.auth, self.request_scope(), admin).await
     }
 
+    pub(super) async fn recheck_read(&self) -> ApiResult<()> {
+        recheck_console_read(self.pool, self.auth, self.request_scope()).await
+    }
+
     pub fn scope<'a>(&'a self, workflow: &'a WorkflowId) -> db::Scope<'a> {
         db::Scope {
             account: &self.query.account_id,
@@ -65,6 +69,16 @@ impl Project<'_> {
     fn request_scope(&self) -> RequestScope<'_> {
         RequestScope { account: &self.query.account_id, project: self.project, client_ref: None }
     }
+}
+
+pub(super) async fn recheck_console_read(
+    pool: &sqlx::PgPool, auth: &AuthContext, scope: RequestScope<'_>,
+) -> ApiResult<()> {
+    let mut tx = pool.begin().await?;
+    access::lock_browser_subject(&mut tx, auth, scope.account).await?;
+    lock_console_write(&mut tx, auth, scope, false).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 pub(super) async fn lock_console_write(

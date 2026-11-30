@@ -649,13 +649,26 @@ def verify_workflow_conditions(port, peer, session, account, project, query_db):
     call(port, manage + "/test-runs" + query, 400, method="POST", headers=draft_headers,
          body={"revision": draft["revision"], "inputs": {"premium": "false"}})
     trial, _ = call(port, manage + "/test-runs" + query, 202, method="POST", headers=draft_headers,
-                    body={"revision": draft["revision"], "inputs": {}})
+                    body={"revision": draft["revision"], "inputs": {}, "client_ref": "draft-studio"})
     trial_state, _ = wait_for_run(peer, trial, session)
     assert trial_state["outputs"]["premium"] == {"type": "boolean", "value": False}
     trace, _ = call(peer, trial["status_url"] + "&include_execution=true", 200, headers=session)
     nodes = {node["id"]: node for node in trace["execution"]["nodes"]}
     assert nodes["route"]["condition_result"] is False and nodes["selected"]["status"] == "succeeded"
     assert nodes["premium"]["status"] == "skipped" and nodes["premium"]["request"] is None
+    child = nodes["standard"]["request"]
+    activity = f"{project_path}/workflow-activity"
+    parent, headers = call(peer, f"{activity}/parents/{child}" + query, 200, headers=session)
+    assert_private_response(headers)
+    assert parent == {"workflow_id": draft["id"], "run_id": trial["id"], "title": graph["title"]}
+    children, _ = call(peer, f"{activity}/runs/{trial['id']}/children" + query, 200, headers=session)
+    assert [request["id"] for request in children["requests"]] == [child]
+    mixed, _ = call(peer, activity + query, 200, headers=session)
+    assert trial["id"] in {item["id"] for item in mixed["entries"]}
+    assert child not in {item["id"] for item in mixed["entries"]}
+    workflow_only, _ = call(peer, activity + query + "&kind=workflows", 200, headers=session)
+    assert all(item["kind"] == "workflow" for item in workflow_only["entries"])
+    print("PASS client-attributed draft children link to their parent and appear only beneath the run in activity")
     call(port, manage + "/versions" + query, 200, method="POST", headers=session,
          body={"revision": draft["revision"], "active_version": None})
     app, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=session, body={
@@ -979,6 +992,17 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
     call(peer, run_path + query + "&include_execution=true", 200, headers=member)
     call(peer, manage + "/runs" + query, 200, headers=member)
     print("PASS run status and history checked current browser authority after waiting for the database")
+    activity = base + "/workflow-activity"
+    blocked(member, "GET", activity + query, None, hold_run_reads(), "FROM workflow_runs w",
+            change=lambda: grant("billing_viewer"))
+    grant("developer")
+    parent_path = activity + "/parents/req_00000000000000000000000001" + query
+    blocked(member, "GET", parent_path, None, hold_run_reads(), "JOIN workflow_runs w")
+    member = login()
+    child_path = f"{activity}/runs/{admitted['id']}/children" + query
+    blocked(member, "GET", child_path, None, hold_run_reads(), "SELECT w.status, (")
+    member = login()
+    print("PASS activity, parent links, and children rechecked project permissions and browser sessions after database waits")
     run_lock = hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=admitted["id"])
     blocked(member, "POST", run_path + "/cancel" + query, None, run_lock, "UPDATE workflow_runs SET status = 'canceled'")
     assert query_db("SELECT status FROM workflow_runs WHERE id = :'id'", id=admitted["id"]) == "queued"

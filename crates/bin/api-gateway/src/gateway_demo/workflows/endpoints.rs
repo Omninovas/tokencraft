@@ -172,6 +172,11 @@ impl RunAuthority<'_> {
     }
 
     async fn recheck_read(&self, pool: &sqlx::PgPool, scope: db::Scope<'_>) -> ApiResult<()> {
+        if let Self::Browser(auth) = self {
+            return management::recheck_console_read(pool, auth, RequestScope {
+                account: scope.account, project: scope.project, client_ref: None,
+            }).await;
+        }
         let mut tx = pool.begin().await?;
         self.lock_subject(&mut tx, scope, management::missing).await?;
         self.lock_write(&mut tx, scope, Permission::Read, false).await?;
@@ -731,7 +736,7 @@ pub(super) async fn list_runs(
     project.authorize(false).await?;
     let scope = project.scope(&path.workflow);
     let runs = db::list_runs(&state.pool, scope).await?;
-    RunAuthority::Browser(&auth).recheck_read(&state.pool, scope).await?;
+    project.recheck_read().await?;
     Ok(Json(runs))
 }
 

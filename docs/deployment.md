@@ -45,6 +45,8 @@ Later compatible migrations add their own rows. Keep the table writable only by 
 
 Migration 143 adds a partial index for newest-first request history filtered by the admitting credential. It supports overlap with schema 142 gateways. The index build blocks writes to `gateway_requests` until the migration commits. Allow for that write pause based on the size of the table. The date-window index continues to serve Usage reports.
 
+Use a coordinated drain and restart for migration 144. It allows draft workflow tests to record their client references and updates the gateway's activity queries to recognize their children. Upgrade all API and worker replicas before resuming admissions. The constraint change locks `workflow_runs` until the migration commits.
+
 The scoped gateway requires a writable PostgreSQL primary at startup. The database probe checks whether the session is writable on the primary. When a probe finds a read-only connection or an incompatible schema, workers pause new provider claims, webhook deliveries, archive work, and scheduled cleanup. Work already started can finish under its existing lease. The next successful probe lets workers resume from durable state on their normal schedule.
 
 The API checks the same database and schema state before handling operational requests, including direct calls that bypass ingress. During a pause it returns HTTP `503` with `Retry-After: 5`. Clients can retry a submission with the same body and idempotency key. The Rust and TypeScript SDKs offer opt-in submission retries and honor the retry hint when polling. The public health, readiness, and API contract endpoints remain reachable for diagnosis.
