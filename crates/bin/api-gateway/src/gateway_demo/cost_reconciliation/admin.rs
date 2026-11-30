@@ -121,7 +121,7 @@ pub(in super::super) async fn list(
          ) selected ON true
          ORDER BY c.cursor_key DESC",
     );
-    let mut cases: Vec<Case> = sqlx::query_as(&sql)
+    let mut cases: Vec<Case> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(after.unwrap_or(i64::MAX))
         .bind(LIMIT + 1)
         .fetch_all(&state.pool)

@@ -36,7 +36,8 @@ publish = false
 # runtime
 tokio = { version = "1", features = ["full"] }
 # data
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "chrono", "json"] }
+# Includes PostgreSQL cleanup when a transaction start is cancelled.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "chrono", "json"] }
 # web
 axum = "0.7"
 tower = "0.5"

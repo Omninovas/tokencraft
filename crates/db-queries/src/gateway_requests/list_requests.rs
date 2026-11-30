@@ -198,7 +198,7 @@ pub async fn get_request_trace<'e, E: PgExecutor<'e>>(
     query.build_query_as().fetch_optional(exec).await
 }
 
-fn scoped_request_query<'a>(scope: RequestScope<'a>, id: &'a GatewayRequestId) -> QueryBuilder<'a, Postgres> {
+fn scoped_request_query(scope: RequestScope<'_>, id: &GatewayRequestId) -> QueryBuilder<Postgres> {
     let mut query = QueryBuilder::<Postgres>::new(PAGE);
     query
         .push(" WHERE r.id = ")
@@ -267,11 +267,11 @@ pub async fn list_requests<'e, E: PgExecutor<'e>>(
     query.build_query_as().fetch_all(exec).await
 }
 
-fn push_indexed_page<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
-    scope: RequestScope<'a>,
-    app_ref: Option<&'a str>,
-    after: Option<&'a GatewayRequestId>,
+fn push_indexed_page(
+    query: &mut QueryBuilder<Postgres>,
+    scope: RequestScope<'_>,
+    app_ref: Option<&str>,
+    after: Option<&GatewayRequestId>,
 ) {
     query
         .push(" WHERE r.account_id = ")
@@ -296,7 +296,7 @@ fn push_indexed_page<'a>(
     query.push(" ORDER BY ").push(column).push(", r.sid DESC");
 }
 
-fn push_scope<'a>(query: &mut QueryBuilder<'a, Postgres>, scope: RequestScope<'a>, project_order: bool) {
+fn push_scope(query: &mut QueryBuilder<Postgres>, scope: RequestScope<'_>, project_order: bool) {
     query.push("r.account_id = ").push_bind(scope.account.as_str()).push(" AND ");
     if project_order {
         push_ordered_equality(query, "r.project_id", scope.project.as_str(), false);
@@ -308,10 +308,10 @@ fn push_scope<'a>(query: &mut QueryBuilder<'a, Postgres>, scope: RequestScope<'a
     }
 }
 
-fn push_cursor<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
-    scope: RequestScope<'a>,
-    after: Option<&'a GatewayRequestId>,
+fn push_cursor(
+    query: &mut QueryBuilder<Postgres>,
+    scope: RequestScope<'_>,
+    after: Option<&GatewayRequestId>,
 ) {
     if let Some(after) = after {
         query
@@ -323,10 +323,10 @@ fn push_cursor<'a>(
     }
 }
 
-fn push_key_filters<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
-    api_key_ref: Option<&'a str>,
-    credential_id: Option<&'a str>,
+fn push_key_filters(
+    query: &mut QueryBuilder<Postgres>,
+    api_key_ref: Option<&str>,
+    credential_id: Option<&str>,
 ) -> Option<&'static str> {
     let (column, reference) = match credential_id {
         Some(id) if id.starts_with("key_") => ("r.actor_id", id),
@@ -341,10 +341,10 @@ fn push_key_filters<'a>(
     Some(column)
 }
 
-fn push_ordered_equality<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
+fn push_ordered_equality(
+    query: &mut QueryBuilder<Postgres>,
     column: &'static str,
-    reference: &'a str,
+    reference: &str,
     partial: bool,
 ) {
     // A one-element array keeps the indexed sort prefix with generic plans.
@@ -354,9 +354,9 @@ fn push_ordered_equality<'a>(
     }
 }
 
-fn push_filters<'a>(
-    query: &mut QueryBuilder<'a, Postgres>,
-    filter: RequestFilter<'a>,
+fn push_filters(
+    query: &mut QueryBuilder<Postgres>,
+    filter: RequestFilter<'_>,
     use_lifecycle_status: bool,
 ) {
     if filter.api_key_unattributed {
@@ -420,7 +420,7 @@ fn push_filters<'a>(
     }
 }
 
-fn push_status_filter(query: &mut QueryBuilder<'_, Postgres>, status: RequestStatus, use_lifecycle_status: bool) {
+fn push_status_filter(query: &mut QueryBuilder<Postgres>, status: RequestStatus, use_lifecycle_status: bool) {
     // Match the terminal branches of STATUS directly so PostgreSQL can use the exception index.
     match (status, use_lifecycle_status) {
         (RequestStatus::AwaitingReconciliation, false) => {
@@ -443,7 +443,7 @@ fn push_status_filter(query: &mut QueryBuilder<'_, Postgres>, status: RequestSta
     }
 }
 
-fn push_cost_evidence(query: &mut QueryBuilder<'_, Postgres>, page_filter: Option<CostState>) {
+fn push_cost_evidence(query: &mut QueryBuilder<Postgres>, page_filter: Option<CostState>) {
     // An incompatible attempt amount rules out estimated or mock cost for this page.
     let attempt_gate = match page_filter {
         Some(CostState::Estimated) => " AND a.reported_usd_nanos IS NULL",
@@ -463,7 +463,7 @@ fn push_cost_evidence(query: &mut QueryBuilder<'_, Postgres>, page_filter: Optio
     query.push("\n  ORDER BY source LIMIT 1\n) u ON true\n").push(COST_STATE);
 }
 
-fn push_details(query: &mut QueryBuilder<'_, Postgres>, include_provider_history: bool) {
+fn push_details(query: &mut QueryBuilder<Postgres>, include_provider_history: bool) {
     query.push(REQUEST_PROJECTION);
     if include_provider_history {
         query.push(PROVIDER_HISTORY);

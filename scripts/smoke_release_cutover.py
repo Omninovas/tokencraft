@@ -147,8 +147,10 @@ def rehearse(args, folder, stack):
     )
     latest = expected[-1]
     baseline_schema = args.baseline_schema
-    assert baseline_schema in expected and baseline_schema < latest
-    pending = ",".join(str(version) for version in expected if version > baseline_schema)
+    assert baseline_schema in expected
+    assert baseline_schema < latest or (baseline_schema == latest and args.expect_baseline_overlap)
+    pending = ",".join(str(version) for version in expected if version > baseline_schema) or None
+    initial_schema_state = "upgrade_required" if pending else "current"
     env = {"PATH": os.environ["PATH"], "LANG": "C", "RUST_LOG": "warn"}
     with socket() as check:
         if check.connect_ex((smoke.HOST, EXAMPLE_CONNECTOR_PORT)) == 0:
@@ -224,10 +226,13 @@ def rehearse(args, folder, stack):
         settings=dict(pg_env, TOKENCRAFT_RUNTIME_APP_PASSWORD=runtime_password))
     grant()
     psql("ALTER ROLE tokencraft_runtime SET default_transaction_read_only = on")
-    check_schema(runtime, "upgrade_required", database=str(baseline_schema), pending=pending)
+    check_schema(runtime, initial_schema_state, database=str(baseline_schema), pending=pending)
     assert ledger() == before
     psql("ALTER ROLE tokencraft_runtime RESET default_transaction_read_only")
-    print(f"PASS schema {baseline_schema} reported pending versions through {latest} using the read-only runtime role over TLS", flush=True)
+    if pending:
+        print(f"PASS schema {baseline_schema} reported pending versions through {latest} using the read-only runtime role over TLS", flush=True)
+    else:
+        print(f"PASS the read-only runtime role verified the shared schema {latest} over TLS", flush=True)
 
     receiver = stack.enter_context(smoke.webhook_receiver())
     relay = stack.enter_context(serve(ConnectorRelay()))
@@ -464,6 +469,9 @@ def rehearse(args, folder, stack):
     )
     assert versions == ",".join(map(str, expected))
     assert psql(payload) == legacy_hex
+    if pending is None:
+        assert ledger() == before
+        print("PASS the same-schema cutover preserved every migration checksum", flush=True)
     if not args.expect_baseline_overlap:
         for role in ("api", "worker"):
             old_settings = gateway_config(role, smoke.loopback_port(), "postgres", True)
@@ -558,7 +566,7 @@ def rehearse(args, folder, stack):
     run(pg / "createdb", "rollback_rehearsal", settings=pg_env)
     run(pg / "pg_restore", "--exit-on-error", "--single-transaction", "-d", "rollback_rehearsal", dump, settings=pg_env)
     rollback_runtime = cli("tokencraft_runtime", runtime_password, "rollback_rehearsal")
-    check_schema(rollback_runtime, "upgrade_required", database=str(baseline_schema), pending=pending)
+    check_schema(rollback_runtime, initial_schema_state, database=str(baseline_schema), pending=pending)
     assert psql("SELECT count(*) FROM public.gateway_webhook_subscriptions", database="rollback_rehearsal") == "1"
     assert receiver.received.empty()
     receiver.seen.clear()

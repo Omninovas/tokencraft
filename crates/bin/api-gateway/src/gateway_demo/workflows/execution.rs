@@ -56,6 +56,7 @@ pub(super) async fn read(
     let steps = progress.map_or(&[][..], |state| state.steps.as_slice());
     let digests: Vec<_> = graph.nodes.iter().map(|node| digest(runner::step_key(&row.id, &node.id))).collect();
     let scope = runner::scope(row);
+    // The request status projection is a static expression shared with activity.
     let query = format!(
         "SELECT r.idempotency_digest, r.id, {REQUEST_STATUS} AS status, r.provider,
                 r.created_at, COALESCE(r.succeeded_at, r.failed_at, r.canceled_at) AS finished_at
@@ -65,7 +66,7 @@ pub(super) async fn read(
          WHERE r.account_id = $1 AND r.project_id = $2 AND r.actor_id = $3 AND r.app_ref = $4
            AND r.client_ref IS NOT DISTINCT FROM $5::text AND r.idempotency_digest = ANY($6::text[])"
     );
-    let requests = sqlx::query_as::<_, RequestEvidence>(&query)
+    let requests = sqlx::query_as::<_, RequestEvidence>(sqlx::AssertSqlSafe(query))
     .bind(scope.account.as_str())
     .bind(scope.project.as_str())
     .bind(row.id.as_str())

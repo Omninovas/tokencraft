@@ -294,7 +294,9 @@ impl Tool {
             Self::Quote => scoped_read!(load_quote, "Invalid generation arguments", settings),
             Self::Submit => {
                 let Ok(args) = decode(args) else { return error(Some(id), -32602, "Invalid submission arguments") };
-                mutation_result(id, settings, gateway.submit(settings, grant, args).await)
+                // Keep the submission future off the RPC stack.
+                let submitted = Box::pin(gateway.submit(settings, grant, args)).await;
+                mutation_result(id, settings, submitted)
             }
             Self::ListRequests => scoped_read!(load_history),
             Self::GetRequest => scoped_read!(load_status),

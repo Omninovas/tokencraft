@@ -89,6 +89,7 @@ pub(super) async fn list(
 
     let before = parse_cursor(query.before.as_deref())?;
     // Use distinct statements so a cached generic plan can seek to the cursor.
+    // The cursor changes which SQL literals are selected. Its values are bound below.
     let (request_cursor, run_cursor) = if before.is_some() {
         ("AND (r.created_at, r.id) < ($5, $6)", "AND (w.created_at, w.id) < ($5, $6)")
     } else {
@@ -119,7 +120,7 @@ pub(super) async fn list(
         SELECT * FROM models UNION ALL SELECT * FROM runs
         ORDER BY created_at DESC, id DESC LIMIT $4"
     );
-    let mut statement = sqlx::query_as::<_, ActivityEntry>(&query_sql)
+    let mut statement = sqlx::query_as::<_, ActivityEntry>(sqlx::AssertSqlSafe(query_sql))
         .bind(scope.account_id.as_str())
         .bind(project.as_str())
         .bind(matches!(query.kind, Kind::All))
@@ -153,13 +154,14 @@ pub(super) async fn parent(
 ) -> ApiResult<Json<Option<RequestParent>>> {
     let access = Project { pool: &state.pool, auth: &auth, query: &query, project: &project };
     access.authorize(false).await?;
+    // The join expression is shared static SQL. Request and scope IDs are bound below.
     let query_sql = format!(
         "SELECT w.workflow_id, w.id AS run_id, COALESCE(w.graph->>'title', 'Workflow run') AS title
          FROM gateway_requests r
          JOIN workflow_runs w ON {WORKFLOW_REQUEST}
          WHERE r.account_id = $1 AND r.project_id = $2 AND r.id = $3"
     );
-    let parent = sqlx::query_as::<_, RequestParent>(&query_sql)
+    let parent = sqlx::query_as::<_, RequestParent>(sqlx::AssertSqlSafe(query_sql))
     .bind(query.account_id.as_str())
     .bind(project.as_str())
     .bind(request.as_str())
@@ -193,6 +195,7 @@ pub(super) async fn children(
 ) -> ApiResult<Json<RunChildren>> {
     let access = Project { pool: &state.pool, auth: &auth, query: &query, project: &project };
     access.authorize(false).await?;
+    // Request status and the workflow join are shared static expressions.
     let query_sql = format!(
         "SELECT w.status, (
             SELECT COALESCE(jsonb_agg(jsonb_build_object(
@@ -207,7 +210,7 @@ pub(super) async fn children(
          FROM workflow_runs w
          WHERE w.account_id = $1 AND w.project_id = $2 AND w.id = $3"
     );
-    let children = sqlx::query_as::<_, RunChildren>(&query_sql)
+    let children = sqlx::query_as::<_, RunChildren>(sqlx::AssertSqlSafe(query_sql))
         .bind(query.account_id.as_str())
         .bind(project.as_str())
         .bind(run.as_str())

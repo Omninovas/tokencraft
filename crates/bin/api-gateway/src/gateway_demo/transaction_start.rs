@@ -1,6 +1,6 @@
 use std::{future::Future, pin::Pin};
 
-use sqlx::{Postgres, Transaction};
+use sqlx::{Postgres, SqlSafeStr, Transaction};
 
 type Started = Transaction<'static, Postgres>;
 type Starting = Pin<Box<dyn Future<Output = sqlx::Result<Started>> + Send>>;
@@ -32,7 +32,10 @@ pub(super) async fn begin<G: Send + 'static>(
 ) -> sqlx::Result<(Started, G)> {
     let connection = pool.acquire().await?;
     let mut pending = PendingBegin {
-        transaction: Some(Transaction::begin(connection, Some(statement.into()))),
+        transaction: Some(Transaction::begin(
+            connection,
+            Some(statement.into_sql_str()),
+        )),
         guard: Some(guard),
     };
     let result = pending.transaction.as_mut().expect("pending BEGIN").await;
@@ -44,7 +47,7 @@ pub(super) async fn begin<G: Send + 'static>(
 mod tests {
     use std::{sync::Arc, time::Duration};
 
-    use sqlx::postgres::PgPoolOptions;
+    use sqlx::{AssertSqlSafe, postgres::PgPoolOptions};
     use tokio::{
         sync::Semaphore,
         time::{sleep, timeout},
@@ -67,16 +70,21 @@ mod tests {
             .await
             .unwrap();
         let table = format!("begin_fixture_{:016x}", rand::random::<u64>());
-        sqlx::query(&format!("CREATE TABLE {table} (id bigint PRIMARY KEY)"))
-            .execute(&fixture)
-            .await
-            .unwrap();
+        sqlx::query(AssertSqlSafe(format!(
+            "CREATE TABLE {table} (id bigint PRIMARY KEY)"
+        )))
+        .execute(&fixture)
+        .await
+        .unwrap();
         let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
             .fetch_one(&pool)
             .await
             .unwrap();
 
-        for (index, statement) in statements.into_iter().enumerate() {
+        let cases = statements
+            .into_iter()
+            .flat_map(|statement| [(statement, false), (statement, true)]);
+        for (index, (statement, guarded)) in cases.enumerate() {
             let mut holder = fixture.begin().await.unwrap();
             sqlx::query("SELECT pg_advisory_xact_lock($1)")
                 .bind(KEY)
@@ -87,7 +95,13 @@ mod tests {
             let permit = slots.clone().try_acquire_owned().unwrap();
             let starting = tokio::spawn({
                 let pool = pool.clone();
-                async move { begin(&pool, statement, permit).await }
+                async move {
+                    if guarded {
+                        begin(&pool, statement, permit).await.map(|_| ())
+                    } else {
+                        pool.begin_with(statement).await.map(|_| ())
+                    }
+                }
             });
             timeout(Duration::from_secs(3), async {
                 loop {
@@ -110,7 +124,9 @@ mod tests {
 
             starting.abort();
             assert!(matches!(starting.await, Err(error) if error.is_cancelled()));
-            assert_eq!(slots.available_permits(), 0);
+            if guarded {
+                assert_eq!(slots.available_permits(), 0);
+            }
             holder.rollback().await.unwrap();
             let _returned = timeout(Duration::from_secs(3), slots.acquire())
                 .await
@@ -124,14 +140,16 @@ mod tests {
                 .unwrap();
             assert_eq!(reused_pid, pid);
             let row = (index + 1) as i64;
-            sqlx::query(&format!("INSERT INTO {table} (id) VALUES ($1)"))
-                .bind(row)
-                .execute(&mut *reused)
-                .await
-                .unwrap();
-            let visible: bool = sqlx::query_scalar(&format!(
+            sqlx::query(AssertSqlSafe(format!(
+                "INSERT INTO {table} (id) VALUES ($1)"
+            )))
+            .bind(row)
+            .execute(&mut *reused)
+            .await
+            .unwrap();
+            let visible: bool = sqlx::query_scalar(AssertSqlSafe(format!(
                 "SELECT EXISTS (SELECT 1 FROM {table} WHERE id = $1)"
-            ))
+            )))
             .bind(row)
             .fetch_one(&fixture)
             .await
@@ -139,7 +157,7 @@ mod tests {
             assert!(visible, "the reused connection must commit the write");
         }
 
-        sqlx::query(&format!("DROP TABLE {table}"))
+        sqlx::query(AssertSqlSafe(format!("DROP TABLE {table}")))
             .execute(&fixture)
             .await
             .unwrap();
