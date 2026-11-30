@@ -64,9 +64,11 @@ impl ReportCapacity {
             permit: Some(permit),
         };
         let transaction = report.transaction.as_mut().expect("report transaction");
+        // Report windows and filter selectivity vary across calls using the same prepared query.
         sqlx::query(
             "SELECT set_config('statement_timeout',
-             LEAST($1, COALESCE(NULLIF(setting::int, 0), $1))::text, true)
+                       LEAST($1, COALESCE(NULLIF(setting::int, 0), $1))::text, true),
+                    set_config('plan_cache_mode', 'force_custom_plan', true)
              FROM pg_settings WHERE name = 'statement_timeout'",
         )
         .bind(REPORT_DEADLINE_MS)
@@ -142,6 +144,10 @@ mod tests {
             async move {
                 capacity
                     .read(&pool, async |connection| {
+                        let plan: String = sqlx::query_scalar("SHOW plan_cache_mode")
+                            .fetch_one(&mut *connection)
+                            .await?;
+                        assert_eq!(plan, "force_custom_plan");
                         sqlx::query(
                             "SELECT pg_advisory_xact_lock($1) /* report cancellation fixture */",
                         )
