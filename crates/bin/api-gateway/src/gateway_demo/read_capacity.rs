@@ -23,11 +23,12 @@ const ROUTING_WAIT: Duration = Duration::from_secs(2);
 const ROUTING_QUEUE_WAIT: Duration = Duration::from_millis(250);
 const ROUTING_STATEMENT_MS: i32 = 2_500;
 const CHAT_READ_DEADLINE_MS: i32 = 1_000;
-const COMMUNITY_READ_WAIT: Duration = Duration::from_millis(500);
-const COMMUNITY_STATEMENT_MS: i32 = 350;
+const SHORT_READ_WAIT: Duration = Duration::from_millis(500);
+const SHORT_STATEMENT_MS: i32 = 350;
 // Across read paths, leave at least one of the ten API connections available for other work.
 static POOL_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(9)));
 static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
+static CATALOG_RATE_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 struct Lane {
     permits: Arc<Semaphore>,
@@ -225,15 +226,30 @@ pub(crate) async fn community_read<T>(
     pool: &db::PgPool,
     query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
 ) -> sqlx::Result<Option<T>> {
-    let result = tokio::time::timeout(COMMUNITY_READ_WAIT, async {
-        let permit = Arc::clone(&COMMUNITY_READS).acquire_owned().await.expect("community semaphore is never closed");
+    short_read(pool, &COMMUNITY_READS, query).await
+}
+
+pub(super) async fn catalog_rate_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+) -> sqlx::Result<Option<T>> {
+    short_read(pool, &CATALOG_RATE_READS, query).await
+}
+
+async fn short_read<T>(
+    pool: &db::PgPool,
+    slots: &Arc<Semaphore>,
+    query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+) -> sqlx::Result<Option<T>> {
+    let result = tokio::time::timeout(SHORT_READ_WAIT, async {
+        let permit = Arc::clone(slots).acquire_owned().await.expect("read semaphore is never closed");
         let pool_permit = Arc::clone(&POOL_READS).acquire_owned().await.expect("read semaphore is never closed");
         let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
         let active = ActiveRead {
             transaction: Some(transaction),
             permits: Some(ReadPermits { _lane: permit, _reports: None, _pool: pool_permit }),
         };
-        active.query(COMMUNITY_STATEMENT_MS, false, query).await
+        active.query(SHORT_STATEMENT_MS, false, query).await
     }).await;
     match result {
         Ok(Ok(rows)) => Ok(Some(rows)),

@@ -88,10 +88,11 @@ To apply API scale-in, set `api.admission_service` to a libpq service for the sa
 | Active work | Existing organization, project, and provider concurrency caps still apply. Queued, running, and unconfirmed requests occupy slots. New admissions rejected by an active-work cap receive `429 active_request_limit` and `Retry-After: 1`. |
 | Streams and reads | Existing per-replica 32-reader SSE limit still applies. Existing receipt replay, results, status, and quote operations consume no new-work credits. |
 | Routing evidence | Scoped quotes, media dry runs, routing previews, and MCP quotes share two database slots per replica. Requests can wait up to 250 ms for a slot within a two-second read budget. Busy HTTP reads return `503 routing_evidence_busy` with `Retry-After: 2`. MCP reports a tool error with the same wait. |
+| Catalog-rate verification | Scoped quotes share one database slot per replica for this advisory, with a 350 ms SQL statement limit and a 500 ms total lookup budget. A busy lookup leaves the rate marked `unverified` and returns the signed quote. |
 | Event exports | Each API replica uses four shared slots for snapshot creation, snapshot page downloads, and live export polling. Excess calls receive `503 export_capacity` with `Retry-After: 2`. |
 | Worker and inference provider | Workers honor the existing submit, cooldown, and retry contracts. Provider and model headroom gate autoscaling. Organizations' submission limits and supplier quotas have independent ownership. |
 
-Usage reports, request history, chat storage reads, community reviews, and routing evidence can collectively use up to nine of the ten database connections per API process. This leaves a connection available for other work when those reads are stalled.
+Usage reports, request history, chat storage reads, community reviews, routing evidence, and catalog-rate verification can collectively use up to nine of the ten database connections per API process. This leaves a connection available for other work when those reads are stalled.
 
 A new admission checks idempotency, routing, active-work limits, and spend policy before debiting the token bucket. PostgreSQL serializes the bucket row per organization, uses its own clock, and commits the debit together with the request or workflow run. A failed admission rolls back the debit. A matching accepted replay returns the original receipt. Exhaustion returns `429 submission_rate_limit` and a numeric `Retry-After`. Retry the same intent and idempotency key. An SSE replay still needs an available reader slot.
 

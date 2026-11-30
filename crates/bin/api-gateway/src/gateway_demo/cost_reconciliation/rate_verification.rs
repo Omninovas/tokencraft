@@ -13,6 +13,7 @@ use super::super::catalog_refresh::CatalogStore;
 use super::super::handlers::parse_request_id;
 use super::super::providers::ProviderRuntime;
 use super::super::quote::{Quote, Reason};
+use super::super::read_capacity::catalog_rate_read;
 use super::super::access::{lock_staff, recheck_staff};
 use super::admin::{require_console_staff, require_staff};
 use crate::error::{ApiError, ApiResult};
@@ -76,17 +77,19 @@ pub(in crate::gateway_demo) async fn annotate(
         return;
     }
     // Advisory enrichment is independent of quote calculation and availability.
-    let Ok(active) = sqlx::query_scalar::<_, String>(
-        "SELECT v.scope_digest FROM gateway_catalog_rate_verifications v
-         WHERE v.scope_digest = ANY($1) AND v.valid_until > clock_timestamp()
-           AND NOT EXISTS (SELECT 1 FROM gateway_catalog_rate_conflicts c
-                   WHERE c.scope_digest = v.scope_digest AND c.observed_at >= v.verified_at)
-           AND NOT EXISTS (SELECT 1 FROM gateway_catalog_rate_verifications newer
-                   WHERE newer.scope_digest = v.scope_digest AND newer.revision > v.revision)",
-    )
-    .bind(&keys)
-    .fetch_all(pool)
-    .await
+    let Ok(Some(active)) = catalog_rate_read(pool, async |connection| {
+        sqlx::query_scalar::<_, String>(
+            "SELECT v.scope_digest FROM gateway_catalog_rate_verifications v
+             WHERE v.scope_digest = ANY($1) AND v.valid_until > clock_timestamp()
+               AND NOT EXISTS (SELECT 1 FROM gateway_catalog_rate_conflicts c
+                       WHERE c.scope_digest = v.scope_digest AND c.observed_at >= v.verified_at)
+               AND NOT EXISTS (SELECT 1 FROM gateway_catalog_rate_verifications newer
+                       WHERE newer.scope_digest = v.scope_digest AND newer.revision > v.revision)",
+        )
+        .bind(&keys)
+        .fetch_all(connection)
+        .await
+    }).await
     else {
         return;
     };

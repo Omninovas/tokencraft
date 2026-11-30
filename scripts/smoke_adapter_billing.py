@@ -9,6 +9,7 @@ from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import sleep
 from urllib.parse import urlsplit
 
 from smoke_cell_faults import Connector, ConnectorHandler, eventually, serve
@@ -114,6 +115,47 @@ def verify_rate_authority(port, db, hold, request, body):
     print("PASS rate verification writes rechecked staff and blocked reads rejected a revoked session")
 
 
+def verify_rate_advisory_capacity(port, account, session, quote, db, hold):
+    paths = ("/v1/quotes/scoped", "/v1/catalog/quotes/scoped")
+    verified = {path: quote(path=path) for path in paths}
+    assert all(result["candidates"][0]["catalog_rate_status"] == "verified" for result in verified.values())
+
+    def waiting():
+        return int(db("""
+            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+              AND query LIKE 'SELECT v.scope_digest FROM gateway_catalog_rate_verifications%'
+        """))
+
+    def request_count():
+        return db("SELECT count(*) FROM gateway_requests WHERE account_id = :'account'", account=account)
+
+    before = request_count()
+    with ThreadPoolExecutor(max_workers=10) as clients:
+        with hold("LOCK TABLE gateway_catalog_rate_verifications IN ACCESS EXCLUSIVE MODE;"):
+            pending = [(paths[0], clients.submit(quote, path=paths[0]))]
+            eventually(waiting, "the first catalog-rate lookup to reach PostgreSQL", timeout=2)
+            for path in (paths * 5)[1:]:
+                pending.append((path, clients.submit(quote, path=path)))
+            peak = waiting()
+            for _ in range(5):
+                sleep(0.03)
+                peak = max(peak, waiting())
+            assert peak == 1, peak
+            call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
+            for path, reply in pending:
+                result = reply.result(timeout=2)
+                original = verified[path]
+                assert result["id"].startswith("quo_s1_") and result["expires_at"]
+                assert result["input"] == original["input"]
+                assert result["candidates"] == [
+                    {**candidate, "catalog_rate_status": "unverified"} for candidate in original["candidates"]
+                ]
+    assert request_count() == before
+    for path in paths:
+        assert quote(path=path)["candidates"] == verified[path]["candidates"]
+    print("PASS blocked rate verification used one connection, preserved both signed quotes, and recovered its evidence")
+
+
 def verify(gateway, directory, settings, session, account, project, *, owner):
     db, hold = credential_fixture_database(directory, owner)
 
@@ -175,8 +217,8 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
             workers.enter_context(service(f"adapter-worker-{worker_port}", [gateway], directory,
                                           worker_env, lambda: ready(worker_port)))
 
-        def quote(*, ratio="1:1", cap=None, caller=None):
-            return call(port, "/v1/quotes/scoped", 200, method="POST", headers=caller or auth, body={
+        def quote(*, ratio="1:1", cap=None, caller=None, path="/v1/quotes/scoped"):
+            return call(port, path, 200, method="POST", headers=caller or auth, body={
                 "model": "example_image",
                 "workload": {"kind": "image", "count": 1, "aspect_ratio": ratio},
                 "max_total_usd_nanos": cap,
@@ -281,6 +323,7 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
         assert sum(result.get("verification", {}).get("active") is True for result in attempts) == 1
         after_quote = quote()["candidates"][0]
         assert after_quote == {**before_quote, "catalog_rate_status": "verified"}
+        verify_rate_advisory_capacity(port, account, session, quote, db, hold)
         assert quote(ratio="4:3")["candidates"][0]["catalog_rate_status"] == "unverified"
         assert quote(caller=other)["candidates"][0]["catalog_rate_status"] == "unverified"
         assert quote(cap=79_999_999)["selected_offer_id"] is None
