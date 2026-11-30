@@ -457,7 +457,7 @@ fn tool_result<T: Serialize>(id: ValueId, outcome: ApiResult<T>) -> Response {
                 ApiError::UsageCapacity | ApiError::UsageReportTimeout
                 | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout
                 | ApiError::RoutingEvidenceBusy | ApiError::ModelReviewsBusy | ApiError::InputAssetCapacity
-                | ApiError::ReceiptRecoveryBusy | ApiError::StatusReadBusy => error.message().into(),
+                | ApiError::ReceiptRecoveryBusy | ApiError::StatusReadBusy | ApiError::CancellationBusy => error.message().into(),
                 ApiError::ExportCapacity => crate::error::EXPORT_CAPACITY_MESSAGE.into(),
                 ApiError::ArtifactDownloadCapacity => crate::error::ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE.into(),
                 ApiError::PasswordCapacity => crate::error::PASSWORD_CAPACITY_MESSAGE.into(),

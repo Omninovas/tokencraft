@@ -7439,6 +7439,26 @@
               }
             }
           },
+          "503": {
+            "description": "Cancellation is busy. Retry cancellation of the same request.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/RequestErrorResponse"
           }

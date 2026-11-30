@@ -17,7 +17,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::super::{
     access as native_access, artifacts, catalog_refresh::CatalogStore, handlers, providers::ProviderRuntime, requests,
-    read_capacity::LockingRead, routing_policy::Policies,
+    read_capacity::LockingRead, routing_policy::Policies, write_capacity::WriteKind,
 };
 use super::graph::{Graph, InputValues, MediaReference, Output, Value, ValueType};
 use super::management::{self, ConsoleQuery, Project};
@@ -400,7 +400,7 @@ async fn admit(
     let intent_digest = args.security.digest(&intent);
     let authority = args.origin.authority();
     let actor = authority.actor();
-    let mut admission = super::super::admission_capacity::Admission::begin(args.pool, args.scope.account).await?;
+    let mut admission = WriteKind::Admission.begin(args.pool, args.scope.account).await?;
     let tx = admission.transaction();
     authority.lock_subject(tx, args.scope, management::missing).await?;
     let row = db::lock_workflow(&mut **tx, args.scope)
@@ -624,7 +624,7 @@ pub(super) async fn invoke(
         input.reuse_run_id,
     )
     .await
-    .map_err(super::super::admission_capacity::backpressure)
+    .map_err(|error| WriteKind::Admission.backpressure(error))
 }
 
 pub(super) async fn test(
@@ -681,7 +681,7 @@ pub(super) async fn test(
         input.reuse_run_id,
     )
     .await
-    .map_err(super::super::admission_capacity::backpressure)
+    .map_err(|error| WriteKind::Admission.backpressure(error))
 }
 
 pub(super) async fn test_receipt(
@@ -967,35 +967,39 @@ pub(super) async fn cancel(
         .await?;
     let scope = access.scope(&reader.account);
     let authority = reader.authority(auth.as_ref())?;
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    authority.lock_subject(&mut tx, scope, invalid_credential).await?;
-    let outcome = db::cancel_run(
-        &mut tx,
-        db::CancelRun {
-            scope,
-            id: &path.run,
-            actor: reader.actor(),
-        },
-    )
-    .await?;
-    if let db::CancelOutcome::Canceled { client_ref } = &outcome {
-        gateway_requests::cancel_workflow_children(
-            &mut tx,
-            RequestScope { account: scope.account, project: scope.project, client_ref: client_ref.as_deref() },
-            scope.workflow,
-            &path.run,
+    let kind = WriteKind::Cancellation;
+    async {
+        let mut cancellation = kind.begin(&state.pool, scope.account).await?;
+        let tx = cancellation.transaction();
+        authority.lock_subject(tx, scope, invalid_credential).await?;
+        let outcome = db::cancel_run(
+            tx,
+            db::CancelRun {
+                scope,
+                id: &path.run,
+                actor: reader.actor(),
+            },
         )
         .await?;
-    }
-    authority.lock_write(&mut tx, scope, Permission::Cancel, false).await?;
-    match outcome {
-        db::CancelOutcome::Canceled { .. } => {
-            tx.commit().await?;
-            Ok(StatusCode::NO_CONTENT)
+        if let db::CancelOutcome::Canceled { client_ref } = &outcome {
+            gateway_requests::cancel_workflow_children(
+                tx,
+                RequestScope { account: scope.account, project: scope.project, client_ref: client_ref.as_deref() },
+                scope.workflow,
+                &path.run,
+            )
+            .await?;
         }
-        db::CancelOutcome::Finished => Err(ApiError::Conflict("the run has already finished".into())),
-        db::CancelOutcome::Missing => Err(management::missing()),
-    }
+        authority.lock_write(tx, scope, Permission::Cancel, false).await?;
+        match outcome {
+            db::CancelOutcome::Canceled { .. } => {
+                cancellation.commit().await?;
+                Ok(StatusCode::NO_CONTENT)
+            }
+            db::CancelOutcome::Finished => Err(ApiError::Conflict("the run has already finished".into())),
+            db::CancelOutcome::Missing => Err(management::missing()),
+        }
+    }.await.map_err(|error| kind.backpressure(error))
 }
 
 pub(super) async fn asset(

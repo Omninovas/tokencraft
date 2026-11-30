@@ -60,6 +60,7 @@ pub enum ApiError {
   InputAssetCapacity,
   ReceiptRecoveryBusy,
   StatusReadBusy,
+  CancellationBusy,
   PasswordCapacity,
   ImageCapacity,
   DatabaseBusy,
@@ -86,7 +87,7 @@ impl ApiError {
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity
-      | Self::ReceiptRecoveryBusy | Self::StatusReadBusy
+      | Self::ReceiptRecoveryBusy | Self::StatusReadBusy | Self::CancellationBusy
       | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
       | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy
       | Self::DatabaseBusy | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -122,6 +123,7 @@ impl ApiError {
       Self::InputAssetCapacity => "input_asset_capacity",
       Self::ReceiptRecoveryBusy => "receipt_recovery_busy",
       Self::StatusReadBusy => "status_read_busy",
+      Self::CancellationBusy => "cancellation_busy",
       Self::PasswordCapacity => "password_capacity",
       Self::ImageCapacity => "image_processing_capacity",
       Self::DatabaseBusy => "database_busy",
@@ -153,6 +155,7 @@ impl ApiError {
       Self::InputAssetCapacity => "Input asset reads are busy. Retry with the same idempotency key.",
       Self::ReceiptRecoveryBusy => "Receipt recovery is busy. Retry the lookup with the same idempotency key.",
       Self::StatusReadBusy => "Status reads are busy. Retry the same read in 2 seconds.",
+      Self::CancellationBusy => "Cancellation is busy. Retry the same cancellation in 2 seconds.",
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
       Self::DatabaseBusy => "Database work is busy. Retry after 2 seconds.",
@@ -181,7 +184,7 @@ impl ApiError {
       Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity | Self::PasswordCapacity
       | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity
       | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy | Self::ReceiptRecoveryBusy
-      | Self::StatusReadBusy | Self::DatabaseBusy => {
+      | Self::StatusReadBusy | Self::CancellationBusy | Self::DatabaseBusy => {
         Some(HeaderValue::from_static("2"))
       }
       _ => None,

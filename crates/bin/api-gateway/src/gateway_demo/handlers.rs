@@ -484,6 +484,8 @@ pub struct CancelBody {}
     responses(
         (status = 200, description = "Canceled request.", body = RequestView),
         (status = 409, description = "Current request state does not allow cancellation.", body = crate::error::GatewayError),
+        (status = 503, description = "Cancellation is busy. Retry cancellation of the same request.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]

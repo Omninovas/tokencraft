@@ -123,7 +123,11 @@ pub(super) fn document(graph: &Graph, endpoint: &str, version: i32) -> Value {
                 "post":{
                     "operationId":"cancelWorkflowRun", "x-workflow-required-scope":"runs:cancel",
                     "description":"Cancel the run and any child requests that still allow cancellation. Jobs past the paid dispatch boundary can continue.",
-                    "responses":{"204":{"description":"Run canceled or already canceled"},"409":gateway_error,"default":gateway_error}
+                    "responses":{
+                        "204":{"description":"Run canceled or already canceled"},"409":gateway_error,
+                        "503":retry_response("Cancellation is busy. Retry cancellation of the same run."),
+                        "default":gateway_error
+                    }
                 }
             }
         },

@@ -113,6 +113,8 @@ The new request returns `202`, `Location`, and `TokenCraft-Request-Id`. The rece
 
 If admission returns `503 database_busy`, wait for `Retry-After` and retry with the original request and idempotency key. Admission retries still check current permissions.
 
+If canceling a request returns `503 cancellation_busy`, wait for `Retry-After` and retry cancellation of the same request ID. A repeat of a successful cancellation returns the current canceled state.
+
 In Playground and Compare, use **Recover receipt** if the original submission may have been accepted. While the original form is open, recovery reuses its request and key even after you refresh the estimate or edit the draft. After reloading or returning to the project in the same tab, recovery sends a read-only lookup using the saved key. The tab saves the key and staging time for that user and project. The prompt and source media stay in memory while the form is open. If the gateway does not expose the lookup, check Request history before dismissing recovery.
 
 API clients can make this read with `GET /v1/requests/receipt`, the original `Idempotency-Key` header, and the same scoped identity. When the scoped lookup returns 404 with `TokenCraft-Receipt-Checked-At`, no admission was visible at the reported gateway time after any matching in-flight admission finished.

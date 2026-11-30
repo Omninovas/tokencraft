@@ -31,6 +31,8 @@ The SDKs provide a scoped `workflow(project, workflow)` client for the contract,
 
 Only published application keys with `runs:submit` can invoke that endpoint. Use `runs:read` to read the application's runs, `outputs:read` to retrieve its output artifacts, and `runs:cancel` to cancel a run. Cancellation stops new child admission and cancels child requests that still allow cancellation. Jobs past the paid dispatch boundary can continue. Retrying a successful cancellation returns `204`. Rotating a key preserves the application identity.
 
+If cancellation returns `503 cancellation_busy`, wait for `Retry-After` and retry cancellation of the same run. The run's cancellation and child cleanup commit together.
+
 An application can have two active runs across all its keys and API replicas. A workflow can have ten active runs across all applications and draft tests. Queued, running, and reconciling runs count toward capacity. On `429` with `active_request_limit`, wait for the `Retry-After` delay and retry with the same body and idempotency key. An identical replay of an already admitted run still returns its receipt.
 
 Draft tests and published runs can return `503 database_busy` when admission reaches its database limit. Wait for `Retry-After` and retry with the same body and idempotency key.

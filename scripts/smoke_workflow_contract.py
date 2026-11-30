@@ -1700,7 +1700,54 @@ def verify_status_isolation(port, session, native, workflow, account, project, q
     print("PASS native, model, event, and workflow polling shared four database slots and preserved validators")
 
 
-def verify_admission_isolation(port, peer, query_db, hold_budget, hold_status_tables):
+def verify_cancellation_isolation(port, peer, session, native, workflow, other, spare, account,
+                                  query_db, hold_rows):
+    def cancel(replica, receipt, status, headers, *, run=False, model=False):
+        target, _, scope = receipt["status_url"].partition("?")
+        if model:
+            target = target.replace("/v1/requests/", "/v1/model-requests/", 1)
+        return call(replica, f"{target}/cancel?{scope}", status, method="POST",
+                    body=None if run else {}, headers=headers, timeout=8)
+
+    def waiters():
+        return int(query_db("""
+            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+              AND (query LIKE 'UPDATE gateway_requests r SET canceled_at%'
+                   OR query LIKE 'UPDATE workflow_runs SET status = ''canceled''%')
+        """))
+
+    with ThreadPoolExecutor(max_workers=8) as tasks:
+        with hold_rows("SELECT id FROM gateway_requests WHERE id = :'id' FOR UPDATE", id=native["id"]), \
+             hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=workflow["id"]):
+            waiting = [tasks.submit(cancel, port, native, 503, session),
+                       tasks.submit(cancel, port, workflow, 503, session, run=True)]
+            until = monotonic() + 1.5
+            while waiters() < 2 and monotonic() < until:
+                sleep(0.04)
+            assert waiters() == 2
+            waiting += [tasks.submit(cancel, port, native, 503, session, model=True) for _ in range(6)]
+            for _ in range(5):
+                sleep(0.04)
+                observed = waiters()
+                assert observed == 2, f"{observed} cancellation transactions waited for one organization"
+            assert cancel(port, spare, 200, other)[0]["status"] == "canceled"
+            call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
+            for pending in waiting:
+                error, headers = pending.result(timeout=6)
+                assert error["error"]["code"] == "cancellation_busy"
+                assert headers.get_all("Retry-After") == ["2"]
+                assert_private_response(headers)
+            assert call(port, native["status_url"], 200, headers=session)[0]["status"] == "queued"
+            assert call(port, workflow["status_url"], 200, headers=session)[0]["status"] == "queued"
+
+    result, _ = cancel(peer, native, 200, session)
+    assert result["status"] == "canceled" and cancel(port, native, 200, session)[0] == result
+    assert cancel(peer, workflow, 204, session, run=True)[0] == b""
+    assert cancel(port, workflow, 204, session, run=True)[0] == b""
+    print("PASS mixed cancellation contention preserved another tenant's cancellation and recovered across replicas")
+
+
+def verify_admission_isolation(port, peer, query_db, hold_budget, hold_status_tables, hold_rows):
     session, account, project = provision(port)
     other, other_account, other_project = provision(port)
     spare, spare_account, spare_project = provision(port)
@@ -1792,7 +1839,7 @@ def verify_admission_isolation(port, peer, query_db, hold_budget, hold_status_ta
                 assert_busy(pending.result(timeout=24))
         assert state() == initial
 
-    submit(port, submit_path, spare_headers, spare_body, 202)
+    spare_request, _ = submit(port, submit_path, spare_headers, spare_body, 202)
     _, native_miss = call(peer, submit_path + "/receipt" + scope, 404, headers=native_headers[0])
     _, draft_miss = call(peer, trial_path + "/receipt" + query, 404, headers=trial_headers)
     for headers in (native_miss, draft_miss):
@@ -1805,6 +1852,7 @@ def verify_admission_isolation(port, peer, query_db, hold_budget, hold_status_ta
     print("PASS request and draft admissions respected organization and replica capacity, "
           "preserved another tenant's admission, and recovered each retry exactly once")
     verify_status_isolation(port, session, accepted, run, account, project, query_db, hold_status_tables)
+    verify_cancellation_isolation(port, peer, session, accepted, run, spare, spare_request, account, query_db, hold_rows)
 
 
 def verify_admission_credentials(port, peer, psql, directory, pg_env, query_db, hold_budget):
@@ -2011,6 +2059,12 @@ def verify_cancellation_authority(port, peer, query_db, hold_rows):
                     }})
 
     request = enqueue(named)
+    with hold_rows("SELECT id FROM gateway_requests WHERE id = :'id' FOR UPDATE", id=request):
+        busy, headers = tool(request, tokens, 200)
+        assert_private_response(headers)
+        assert busy["result"]["isError"] and "structuredContent" not in busy["result"]
+        assert busy["result"]["content"][0]["text"] == "Cancellation is busy. Retry the same cancellation in 2 seconds."
+    assert query_db("SELECT canceled_at IS NULL FROM gateway_requests WHERE id = :'id'", id=request) == "t"
     (rotated, _), error, headers = changes_while_waiting(
         request, lambda: tool(request, tokens, 401),
         lambda: form("/token", {**oauth_client, "grant_type": "refresh_token",
@@ -2936,6 +2990,17 @@ def verify_budget_reservations(port, peer, stop_worker, start_worker, query_db, 
     assert snapshot["steps"] == []
     assert budget_for(reference) == run_cap * 2
     cancel = target["status_url"] + "/cancel"
+    original_run = query_db("SELECT ROW(status, lease, revision) FROM workflow_runs WHERE id = :'run'", **fixture_keys)
+    with hold_rows("SELECT id FROM gateway_requests WHERE actor_id = :'run' FOR UPDATE", **fixture_keys):
+        busy, headers = call(port, cancel, 503, method="POST", headers=auth, timeout=8)
+        assert busy["error"]["code"] == "cancellation_busy"
+        assert headers.get_all("Retry-After") == ["2"]
+        assert_private_response(headers)
+        assert query_db("SELECT ROW(status, lease, revision) FROM workflow_runs WHERE id = :'run'", **fixture_keys) == original_run
+        assert query_db("SELECT canceled_at IS NULL FROM gateway_requests WHERE actor_id = :'run'", **fixture_keys) == "t"
+        assert query_db("SELECT count(*) FROM gateway_webhook_deliveries WHERE workflow_run_id = :'run'", **fixture_keys) == "0"
+        assert budget_for(reference) == run_cap * 2
+    print("PASS child cleanup timeout rolled back the workflow cancellation, budget release, and webhook")
     with ThreadPoolExecutor(max_workers=2) as threads:
         with hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=target["id"]):
             attempts = [threads.submit(call, replica, cancel, 204, method="POST", headers=auth)
@@ -3697,7 +3762,7 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
                     "LOCK TABLE gateway_requests, workflow_runs IN ACCESS EXCLUSIVE MODE;",
                 )
 
-            verify_admission_isolation(api_port, peer_port, query_db, hold_budget, hold_status_tables)
+            verify_admission_isolation(api_port, peer_port, query_db, hold_budget, hold_status_tables, hold_rows)
             verify_admission_credentials(api_port, peer_port, psql, directory, pg_env, query_db, hold_budget)
             verify_cancellation_authority(api_port, peer_port, query_db, hold_rows)
             mcp_port = loopback_port()

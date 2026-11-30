@@ -285,7 +285,7 @@ pub(super) async fn submit(
     request: AdmissionInput,
 ) -> ApiResult<(AcceptedRequest, bool)> {
     submit_inner(pool, catalog, webhooks, providers, seals, access, idempotency_key, request, None, Vec::new())
-        .await.map_err(super::admission_capacity::backpressure)
+        .await.map_err(|error| super::write_capacity::WriteKind::Admission.backpressure(error))
 }
 
 pub(super) struct WorkflowAdmission<'a> {
@@ -306,7 +306,8 @@ pub(super) async fn submit_workflow(
 ) -> ApiResult<(AcceptedRequest, bool)> {
     let WorkflowAdmission { pool, catalog, providers, access, idempotency_key, run, lease, first_frame, assets } = context;
     submit_inner(pool, catalog, None, providers, None, access, idempotency_key, request,
-        Some((run, lease, first_frame)), assets).await.map_err(super::admission_capacity::backpressure)
+        Some((run, lease, first_frame)), assets).await
+        .map_err(|error| super::write_capacity::WriteKind::Admission.backpressure(error))
 }
 
 async fn submit_inner(
@@ -624,7 +625,7 @@ async fn submit_inner(
         None => Ok(None),
     };
     // Admission limits use fresh reads after acquiring their locks.
-    let mut admission = super::admission_capacity::Admission::begin(pool, key.scope.account).await?;
+    let mut admission = super::write_capacity::WriteKind::Admission.begin(pool, key.scope.account).await?;
     let tx = admission.transaction();
     // Resolve concurrent retries before checking mutable quotes and routing state.
     // Workflow children already serialize on their parent run's lease below.
@@ -1162,7 +1163,7 @@ async fn replay_before_asset_resolution(
     key: AdmissionKey<'_>,
     intent: &str,
 ) -> ApiResult<Option<AcceptedRequest>> {
-    let mut admission = super::admission_capacity::Admission::begin(pool, key.scope.account).await?;
+    let mut admission = super::write_capacity::WriteKind::Admission.begin(pool, key.scope.account).await?;
     let tx = admission.transaction();
     let Some(existing) = gateway_requests::find_admission(&mut **tx, key).await? else {
         return Ok(None);
@@ -1244,18 +1245,21 @@ pub async fn cancel(
     id: &GatewayRequestId,
 ) -> ApiResult<RequestView> {
     let scope = access.scope();
-    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    gateway_requests::cancel_request(&mut tx, scope, id).await?;
-    let request = get(&mut *tx, scope, id).await?;
-    access.lock_cancellation_authority(&mut tx).await?;
-    if request.status == RequestStatus::Canceled {
-        tx.commit().await?;
+    let kind = super::write_capacity::WriteKind::Cancellation;
+    async {
+        let mut cancellation = kind.begin(pool, scope.account).await?;
+        let tx = cancellation.transaction();
+        gateway_requests::cancel_request(tx, scope, id).await?;
+        let request = get(&mut **tx, scope, id).await?;
+        access.lock_cancellation_authority(tx).await?;
+        if request.status != RequestStatus::Canceled {
+            return Err(ApiError::Conflict(
+                "Cancellation is available until paid inference starts or the request ends.".into(),
+            ));
+        }
+        cancellation.commit().await?;
         Ok(request)
-    } else {
-        Err(ApiError::Conflict(
-            "Cancellation is available until paid inference starts or the request ends.".into(),
-        ))
-    }
+    }.await.map_err(|error| kind.backpressure(error))
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
