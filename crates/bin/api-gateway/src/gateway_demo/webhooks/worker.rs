@@ -11,6 +11,9 @@ use crate::gateway_demo::retry_after;
 
 use super::config::WebhookConfig;
 
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+const MAX_IDLE_POLL_INTERVAL: Duration = Duration::from_secs(1);
+const DATABASE_RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_IN_FLIGHT: usize = 4;
 const MAX_CLAIMS_PER_TICK: usize = 16;
 const OVERLOAD_COOLDOWN_MS: i32 = 2_000;
@@ -21,9 +24,10 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
         let mut in_flight = HashMap::new();
         let groups = config.destinations_by_origin();
         let registry = config.destination_registry();
-        let mut timer = tokio::time::interval(Duration::from_millis(250));
+        let mut timer = tokio::time::interval(POLL_INTERVAL);
         timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        while readiness.tick_until_shutdown(&mut timer).await {
+        let mut idle_delay = POLL_INTERVAL;
+        'poll: while readiness.tick_until_shutdown(&mut timer).await {
             while let Some(result) = tasks.try_join_next_with_id() {
                 let task_id = match result {
                     Ok((id, ())) => id,
@@ -34,6 +38,7 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                 };
                 in_flight.remove(&task_id);
             }
+            let mut idle = tasks.is_empty();
             let mut deferred_receivers = Vec::new();
             for _ in 0..MAX_CLAIMS_PER_TICK {
                 if tasks.len() >= MAX_IN_FLIGHT || !readiness.accepts_work() {
@@ -42,6 +47,7 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                 let excluded = saturated_destinations(&groups, &in_flight);
                 match gateway_webhooks::claim(&pool, &registry, excluded, &deferred_receivers).await {
                     Ok(ClaimOutcome::Claimed(claim)) => {
+                        idle = false;
                         let origin = config
                             .matches_destination(&claim.destination_id, &claim.destination_url)
                             .map(|url| url.origin().ascii_serialization());
@@ -50,15 +56,25 @@ pub(in crate::gateway_demo) fn spawn(pool: db::PgPool, config: Arc<WebhookConfig
                             in_flight.insert(task.id(), origin);
                         }
                     }
-                    Ok(ClaimOutcome::Closed) => continue,
-                    Ok(ClaimOutcome::Deferred(receiver)) => deferred_receivers.push(receiver),
+                    Ok(ClaimOutcome::Closed) => idle = false,
+                    Ok(ClaimOutcome::Deferred(receiver)) => {
+                        idle = false;
+                        deferred_receivers.push(receiver);
+                    }
                     Ok(ClaimOutcome::Idle) => break,
                     Err(error) => {
                         log_database_error(&error);
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                        break;
+                        idle_delay = POLL_INTERVAL;
+                        timer.reset_after(DATABASE_RETRY_DELAY);
+                        continue 'poll;
                     }
                 }
+            }
+            if idle {
+                timer.reset_after(idle_delay);
+                idle_delay = (idle_delay * 2).min(MAX_IDLE_POLL_INTERVAL);
+            } else {
+                idle_delay = POLL_INTERVAL;
             }
         }
         while let Some(result) = tasks.join_next().await {

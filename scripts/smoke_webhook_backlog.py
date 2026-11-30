@@ -15,7 +15,7 @@ from select import select
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
-from time import monotonic, time
+from time import monotonic, sleep, time
 from urllib.parse import urlsplit
 
 from postgres_tools import postgres_bin
@@ -131,6 +131,26 @@ def verify(gateway, directory, settings, session, account, project, case):
                             200, headers=owner)
             event = next(step for step in trace["evidence"]["steps"] if step["id"] == "webhook")
             return {field["label"]: field["value"] for field in event["attributes"]}
+
+        if case == "idle":
+            log = directory / "webhook-idle-worker.log"
+
+            def claims():
+                return log.read_text().count("WITH RECURSIVE due_head AS MATERIALIZED (")
+
+            traced = dict(worker, RUST_LOG="warn,sqlx::query=debug")
+            with service("webhook-idle-worker", [gateway], directory, traced, lambda: ready(worker_port)):
+                eventually(lambda: claims() > 0, "the idle webhook claimant to poll", timeout=5)
+                sleep(2)
+                start = claims()
+                sleep(3.2)
+                empty_polls = claims() - start
+                print(f"Observed {empty_polls} webhook claim polls in a 3.2-second idle window")
+                assert 2 <= empty_polls <= 5, "idle claim cadence did not settle near one poll per second"
+
+                request = enqueue(healthy)
+                verify_event(fast.received.get(timeout=2), healthy[0], healthy_project, request)
+            print("PASS idle worker reduced database polls and promptly delivered new signed work")
 
         if case == "registry":
             slow.slow = False
@@ -549,7 +569,7 @@ def main():
     parser.add_argument("admin", type=Path)
     parser.add_argument("--case", default="both",
                         choices=("both", "expired", "stall", "cooldown", "overload",
-                                 "cooldown-concurrent", "cooldown-backlog", "locked-head", "history", "registry"))
+                                 "cooldown-concurrent", "cooldown-backlog", "locked-head", "history", "registry", "idle"))
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-webhook-backlog-") as temporary:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary),
