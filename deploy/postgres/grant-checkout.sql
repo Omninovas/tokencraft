@@ -6,5 +6,7 @@ GRANT INSERT (id, account_id, intent_key, processor, merchant, amount_cents),
       UPDATE (order_id, checkout_url, refund_retry_at) ON public.gateway_checkout_topups TO :"checkout_role";
 GRANT SELECT, INSERT, UPDATE (retry_at, processed_at) ON public.gateway_checkout_events TO :"checkout_role";
 GRANT EXECUTE ON FUNCTION public.gateway_checkout_capture(text, text, text, text, text, bigint),
-    public.gateway_checkout_hold_refund(text, text), public.gateway_checkout_observe_refund(text, text, text)
+    public.gateway_checkout_hold_refund(text, text), public.gateway_checkout_observe_refund(text, text, text),
+    public.gateway_checkout_lock_subject(text, text, integer, boolean),
+    public.gateway_checkout_lock_owner(text, text, text, text, integer)
     TO :"checkout_role";

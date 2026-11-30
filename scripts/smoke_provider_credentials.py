@@ -103,8 +103,8 @@ def credential_fixture_database(directory, settings):
     def sql(statement, **bindings):
         return command(*psql, *arguments(bindings), "-f", "-", cwd=directory, env=env, stdin=statement + ";\n")
 
-    def hold(statement, **bindings):
-        return hold_database_locks((*psql, *arguments(bindings)), directory, env, statement)
+    def hold(statement, *, commit=False, **bindings):
+        return hold_database_locks((*psql, *arguments(bindings)), directory, env, statement, commit=commit)
 
     return sql, hold
 
@@ -123,6 +123,7 @@ def credential_denial_while_waiting(sql, held, marker, request, change, code):
     assert denied["error"]["code"] == code
     assert "versions" not in denied and "organization_default" not in denied
     assert_private_response(headers)
+    return denied
 
 
 def verify_credential_authority(port, peer, owner, account, binding, directory, settings):

@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from hashlib import sha256
 from itertools import count
 import json
 import os
@@ -87,6 +88,99 @@ def verify_consumer_credential_authority(port, peer, directory, settings, provid
     rows, _ = call(port, metadata, 200, headers=user)
     assert next(row for row in rows if row["binding"] == "connected")["status"] == "disconnected"
     print("PASS personal BYOK connect, disconnect, and metadata required a current owner session after database waits")
+
+
+def verify_checkout_authority(port, peer, directory, settings, owner):
+    sql, hold = credential_fixture_database(directory, owner)
+    runtime_sql, _ = credential_fixture_database(directory, settings)
+    assert runtime_sql("""
+        SELECT has_function_privilege(current_user, 'gateway_checkout_lock_owner(text,text,text,text,integer)', 'EXECUTE'),
+               has_function_privilege(current_user, 'gateway_checkout_lock_subject(text,text,integer,boolean)', 'EXECUTE')
+    """) == "f|f"
+    assert sql("""
+        SELECT has_table_privilege('tokencraft_checkout', 'users', 'SELECT'),
+               has_table_privilege('tokencraft_checkout', 'sessions', 'SELECT'),
+               has_function_privilege('tokencraft_checkout', 'gateway_checkout_lock_owner(text,text,text,text,integer)', 'EXECUTE')
+    """) == "f|f|t"
+
+    login = {"email": f"checkout-owner-{token_hex(8)}@example.test", "password": token_hex(24)}
+    _, account, _ = provision(port, **login)
+    query = "?" + urlencode({"account_id": account})
+    topups = "/v1/billing/topups"
+    intent = {"amount_cents": 1000, "processor": "fixture"}
+    key = token_hex(24)
+
+    def login_owner():
+        _, headers = call(peer, "/v1/auth/login", 200, method="POST", body=login)
+        return {"Cookie": headers["Set-Cookie"].split(";", 1)[0], "Idempotency-Key": key}
+
+    def deny(held, marker, path, method="GET", body=None):
+        acting = login_owner()
+        denied = credential_denial_while_waiting(
+            sql, held, marker,
+            lambda: call(port, path + query, 401, method=method, body=body, headers=acting, timeout=12),
+            lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=acting), "unauthorized",
+        )
+        assert "checkout_url" not in denied and "topups" not in denied
+
+    def state():
+        return sql("""
+            SELECT (SELECT count(*) FROM gateway_checkout_topups WHERE account_id = :'account'),
+                   (SELECT count(payment_id) FROM gateway_checkout_topups WHERE account_id = :'account'),
+                   (SELECT count(refund_status) FROM gateway_checkout_topups WHERE account_id = :'account'),
+                   (SELECT count(*) FROM gateway_checkout_events e JOIN gateway_checkout_topups t ON t.order_id = e.order_id
+                      WHERE t.account_id = :'account'),
+                   (SELECT count(*) FROM gateway_credit_postings WHERE account_id = :'account'),
+                   (SELECT coalesce(sum(reserved_usd_nanos), 0) FROM gateway_credit_accounts WHERE account_id = :'account')
+        """, account=account)
+
+    deny(hold("LOCK TABLE gateway_checkout_topups IN SHARE MODE;"),
+         "INSERT INTO gateway_checkout_topups", topups, "POST", intent)
+    assert state() == "0|0|0|0|0|0"
+
+    recorded = token_hex(16)
+    sql("""
+        INSERT INTO gateway_checkout_topups (id, account_id, intent_key, processor, merchant, amount_cents)
+        VALUES (:'id', :'account', :'intent', 'fixture', 'tokencraft-test', 1000)
+    """, id=recorded, account=account, intent=sha256(key.encode()).hexdigest())
+    acting = login_owner()
+    pending, _ = call(port, topups + query, 200, method="POST", body=intent, headers=acting)
+    assert pending["id"] == recorded and pending["checkout_url"]
+    path = topups + "/" + recorded
+    deny(hold("LOCK TABLE gateway_checkout_topups IN ACCESS EXCLUSIVE MODE;"),
+         "ORDER BY created_at DESC, id DESC LIMIT 50", topups)
+    deny(hold("LOCK TABLE gateway_checkout_topups IN ACCESS EXCLUSIVE MODE;"),
+         "WHERE account_id = $1 AND id = $2", path)
+    deny(hold("LOCK TABLE gateway_checkout_events IN SHARE MODE;"),
+         "INSERT INTO gateway_checkout_events", path + "/confirm-fixture", "POST")
+    assert state() == "1|0|0|0|0|0"
+
+    acting = login_owner()
+    paid, _ = call(port, path + "/confirm-fixture" + query, 200, method="POST", headers=acting)
+    assert paid["status"] == "credited" and state() == "1|1|0|1|1|0"
+    deny(hold("SELECT id FROM gateway_checkout_topups WHERE id = :'id' FOR UPDATE\n\\gset", id=recorded),
+         "SELECT gateway_checkout_hold_refund", path + "/refund", "POST")
+    assert state() == "1|1|0|1|1|0"
+    refunded, _ = call(port, path + "/refund" + query, 200, method="POST", headers=login_owner())
+    assert refunded["status"] == "refunded" and state() == "1|1|1|1|2|0"
+
+    other, _, _ = provision(port)
+    identity, _ = call(port, "/v1/auth/me", 200, headers=other)
+    add_member = r"""
+        SELECT id FROM accounts WHERE id = :'account' FOR UPDATE
+        \gset
+        INSERT INTO account_members (id, account_id, user_id, role) VALUES (:'member', :'account', :'user', 'member');
+    """
+    acting = {**login_owner(), "Idempotency-Key": token_hex(24)}
+    credential_denial_while_waiting(
+        sql, hold(add_member, commit=True, account=account, user=identity["user"]["id"],
+                  member="mem_0" + token_hex(13)[:25]),
+        "SELECT gateway_checkout_lock_subject",
+        lambda: call(port, topups + query, 403, method="POST", body=intent, headers=acting, timeout=12),
+        lambda: None, "forbidden",
+    )
+    assert state() == "1|1|1|1|2|0"
+    print("PASS checkout owner rechecks rolled back waiting writes and protected receipts; interrupted intents recovered once")
 
 
 def verify(gateway, directory, settings, session, account, named_project, *, owner, console=None, checkout=False):
@@ -206,6 +300,8 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
         peer_env = dict(env, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}")
         with service("consumer-credential-peer", [gateway], directory, peer_env, lambda: ready(peer)):
             verify_consumer_credential_authority(port, peer, directory, settings, credentials["FIXTURE_CUSTOMER_KEY"])
+            if checkout:
+                verify_checkout_authority(port, peer, directory, settings, owner)
         start_worker()
         projects, _ = call(port, f"/v1/projects?account_id={account}", 200, headers=session)
         project, = (row["id"] for row in projects if row["is_default"])

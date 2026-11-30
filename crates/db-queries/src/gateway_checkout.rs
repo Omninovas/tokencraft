@@ -1,5 +1,38 @@
 use chrono::{DateTime, Utc};
-use sqlx::{FromRow, PgPool};
+use ids::{AccountId, GatewayProjectId, SessionId, UserId};
+use sqlx::{FromRow, PgConnection, PgExecutor, PgPool};
+
+pub async fn lock_browser_subject<'e>(
+    exec: impl PgExecutor<'e>,
+    account: &AccountId,
+    user: &UserId,
+    version: i32,
+) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT gateway_checkout_lock_subject($1, $2, $3, true)")
+        .bind(account.as_str())
+        .bind(user.as_str())
+        .bind(version)
+        .fetch_one(exec)
+        .await
+}
+
+pub async fn lock_browser_owner<'e>(
+    exec: impl PgExecutor<'e>,
+    account: &AccountId,
+    project: &GatewayProjectId,
+    user: &UserId,
+    session: &SessionId,
+    version: i32,
+) -> sqlx::Result<String> {
+    sqlx::query_scalar("SELECT gateway_checkout_lock_owner($1, $2, $3, $4, $5)")
+        .bind(account.as_str())
+        .bind(project.as_str())
+        .bind(user.as_str())
+        .bind(session.as_str())
+        .bind(version)
+        .fetch_one(exec)
+        .await
+}
 
 pub async fn contains_test_funding(pool: &PgPool) -> sqlx::Result<bool> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM gateway_checkout_test_funding)")
@@ -33,21 +66,18 @@ pub struct NewTopup<'a> {
     pub cents: i64,
 }
 
-pub async fn record(pool: &PgPool, intent: NewTopup<'_>) -> sqlx::Result<Topup> {
-    let mut tx = pool.begin().await?;
+pub async fn record(conn: &mut PgConnection, intent: NewTopup<'_>) -> sqlx::Result<Topup> {
     sqlx::query("INSERT INTO gateway_checkout_topups (id, account_id, intent_key, processor, merchant, amount_cents)
                  VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (account_id, intent_key) DO NOTHING")
         .bind(intent.id).bind(intent.account).bind(intent.intent).bind(intent.processor)
-        .bind(intent.merchant).bind(intent.cents).execute(&mut *tx).await?;
-    let row = sqlx::query_as(
+        .bind(intent.merchant).bind(intent.cents).execute(&mut *conn).await?;
+    sqlx::query_as(
         "SELECT * FROM gateway_checkout_topups WHERE account_id = $1 AND intent_key = $2",
     )
     .bind(intent.account)
     .bind(intent.intent)
-    .fetch_one(&mut *tx)
-    .await?;
-    tx.commit().await?;
-    Ok(row)
+    .fetch_one(conn)
+    .await
 }
 
 pub async fn store_link(pool: &PgPool, id: &str, order: &str, url: &str) -> sqlx::Result<Topup> {
@@ -106,11 +136,11 @@ pub async fn capture(
         .await
 }
 
-pub async fn hold_refund(pool: &PgPool, topup: &Topup) -> sqlx::Result<String> {
+pub async fn hold_refund<'e>(exec: impl PgExecutor<'e>, topup: &Topup) -> sqlx::Result<String> {
     sqlx::query_scalar("SELECT gateway_checkout_hold_refund($1,$2)")
         .bind(&topup.id)
         .bind(&topup.account_id)
-        .fetch_one(pool)
+        .fetch_one(exec)
         .await
 }
 
@@ -136,8 +166,8 @@ pub struct Event {
     pub payment_id: Option<String>,
 }
 
-pub async fn ingest(
-    pool: &PgPool,
+pub async fn ingest<'e>(
+    exec: impl PgExecutor<'e>,
     processor: &str,
     merchant: &str,
     event: &Event,
@@ -151,7 +181,7 @@ pub async fn ingest(
     .bind(&event.event_id)
     .bind(&event.order_id)
     .bind(&event.payment_id)
-    .execute(pool)
+    .execute(exec)
     .await?;
     Ok(())
 }

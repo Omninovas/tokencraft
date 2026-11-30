@@ -14,9 +14,10 @@ use rand::RngCore;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{Postgres, Transaction};
 use tokio_util::sync::CancellationToken;
 
-use super::{access::ScopeQuery, consumer_funding, requests::valid_idempotency_key};
+use super::{access::{Access, ScopeQuery}, consumer_funding, requests::valid_idempotency_key};
 use crate::{
     auth::service::sha256_hex,
     error::{ApiError, ApiResult},
@@ -280,15 +281,63 @@ fn processor_error(error: anyhow::Error) -> ApiError {
     )
 }
 
-async fn owner(state: &AppState, auth: AuthContext, query: ScopeQuery) -> ApiResult<String> {
-    let access = consumer_funding::session_access(state, auth, query).await?;
-    let mut conn = state.pool.acquire().await?;
-    if !consumer_funding::owner_scope(&mut conn, access.scope(), &access.actor_id, true).await? {
-        return Err(ApiError::Forbidden(
-            "Checkout requires the owner's personal default project.".into(),
-        ));
+struct CheckoutOwner {
+    access: Access,
+    auth: AuthContext,
+}
+
+impl CheckoutOwner {
+    async fn resolve(state: &AppState, auth: AuthContext, query: ScopeQuery) -> ApiResult<Self> {
+        let access = consumer_funding::session_access(state, auth.clone(), query).await?;
+        let mut conn = state.pool.acquire().await?;
+        if !consumer_funding::owner_scope(&mut conn, access.scope(), &access.actor_id, true).await? {
+            return Err(owner_required());
+        }
+        Ok(Self { access, auth })
     }
-    Ok(access.scope().account.to_string())
+
+    fn account(&self) -> &str {
+        self.access.scope().account.as_str()
+    }
+
+    async fn begin_write(&self, checkout: &Checkout) -> ApiResult<Transaction<'static, Postgres>> {
+        let mut tx = checkout.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+        let scope = self.access.scope();
+        let result = store::lock_browser_subject(
+            &mut *tx, scope.account, &self.auth.user.id, self.auth.user.session_version,
+        ).await?;
+        require_browser_authority(&result)?;
+        Ok(tx)
+    }
+
+    async fn commit_authorized(&self, mut tx: Transaction<'_, Postgres>) -> ApiResult<()> {
+        let scope = self.access.scope();
+        let result = store::lock_browser_owner(
+            &mut *tx, scope.account, scope.project, &self.auth.user.id,
+            &self.auth.session_id, self.auth.user.session_version,
+        ).await?;
+        require_browser_authority(&result)?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn recheck(&self, checkout: &Checkout) -> ApiResult<()> {
+        self.commit_authorized(checkout.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?).await
+    }
+}
+
+fn owner_required() -> ApiError {
+    ApiError::Forbidden("Checkout requires the owner's personal default project.".into())
+}
+
+fn require_browser_authority(result: &str) -> ApiResult<()> {
+    match result {
+        "authorized" => Ok(()),
+        "unauthorized" => Err(ApiError::Unauthorized("invalid session".into())),
+        "not_found" => Err(ApiError::NotFound("account not found".into())),
+        "forbidden" => Err(owner_required()),
+        _ => Err(ApiError::Internal("invalid checkout authorization result".into())),
+    }
 }
 
 async fn find(checkout: &Checkout, account: &str, id: &str) -> ApiResult<Topup> {
@@ -362,8 +411,9 @@ pub(super) async fn history(
     auth: AuthContext,
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<PurchaseHistory>> {
-    let account = owner(&state, auth, query).await?;
-    let rows = store::history(&checkout.pool, &account).await?;
+    let owner = CheckoutOwner::resolve(&state, auth, query).await?;
+    let rows = store::history(&checkout.pool, owner.account()).await?;
+    owner.recheck(&checkout).await?;
     Ok(Json(PurchaseHistory {
         amounts_cents: if checkout.accepting_new { PACKS } else { &[] },
         processors: checkout
@@ -394,7 +444,8 @@ pub(super) async fn create(
     headers: HeaderMap,
     Json(purchase): Json<Purchase>,
 ) -> ApiResult<Json<TopupView>> {
-    let account = owner(&state, auth, query).await?;
+    let owner = CheckoutOwner::resolve(&state, auth, query).await?;
+    let account = owner.account();
     let mut keys = headers.get_all("idempotency-key").iter();
     let key = keys
         .next()
@@ -405,7 +456,7 @@ pub(super) async fn create(
         return Err(ApiError::BadRequest("Choose a listed credit pack.".into()));
     }
     let intent = sha256_hex(key);
-    let mut row = match store::find_intent(&checkout.pool, &account, &intent).await? {
+    let mut row = match store::find_intent(&checkout.pool, account, &intent).await? {
         Some(row) => row,
         None if !checkout.accepting_new => {
             return Err(ApiError::Conflict("New checkouts are paused.".into()));
@@ -419,18 +470,21 @@ pub(super) async fn create(
             };
             let mut bytes = [0; 16];
             rand::rngs::OsRng.fill_bytes(&mut bytes);
-            store::record(
-                &checkout.pool,
+            let mut tx = owner.begin_write(&checkout).await?;
+            let row = store::record(
+                &mut tx,
                 NewTopup {
                     id: &hex::encode(bytes),
-                    account: &account,
+                    account,
                     intent: &intent,
                     processor: processor.provider().id,
                     merchant: processor.merchant(),
                     cents: purchase.amount_cents,
                 },
             )
-            .await?
+            .await?;
+            owner.commit_authorized(tx).await?;
+            row
         }
     };
     let processor = checkout
@@ -449,11 +503,12 @@ pub(super) async fn create(
             )
         })?;
     if row.order_id.is_none() {
+        owner.recheck(&checkout).await?;
         let mut url = checkout.console.clone();
         url.path_segments_mut()
             .expect("console has an origin")
             .clear()
-            .extend(["dashboard", account.as_str(), "billing"]);
+            .extend(["dashboard", account, "billing"]);
         url.query_pairs_mut().append_pair("topup", &row.id);
         let link = processor
             .create(attempt(&row), url)
@@ -461,6 +516,7 @@ pub(super) async fn create(
             .map_err(processor_error)?;
         row = store::store_link(&checkout.pool, &row.id, &link.order, link.url.as_str()).await?;
     }
+    owner.recheck(&checkout).await?;
     Ok(Json(checkout.view(row)))
 }
 
@@ -475,8 +531,9 @@ pub(super) async fn status(
     Path(id): Path<String>,
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<TopupView>> {
-    let account = owner(&state, auth, query).await?;
-    let row = find(&checkout, &account, &id).await?;
+    let owner = CheckoutOwner::resolve(&state, auth, query).await?;
+    let row = find(&checkout, owner.account(), &id).await?;
+    owner.recheck(&checkout).await?;
     let Some(processor) = checkout.binding(&row) else {
         return Ok(Json(checkout.view(row)));
     };
@@ -485,7 +542,9 @@ pub(super) async fn status(
     } else {
         checkout.refresh_refund(processor, &row).await?;
     }
-    Ok(Json(checkout.view(find(&checkout, &account, &id).await?)))
+    let row = find(&checkout, owner.account(), &id).await?;
+    owner.recheck(&checkout).await?;
+    Ok(Json(checkout.view(row)))
 }
 
 #[utoipa::path(post, path = "/v1/billing/topups/{id}/refund", tag = "billing", params(ScopeQuery,
@@ -499,19 +558,21 @@ pub(super) async fn refund(
     Path(id): Path<String>,
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<TopupView>> {
-    let account = owner(&state, auth, query).await?;
-    let row = find(&checkout, &account, &id).await?;
+    let owner = CheckoutOwner::resolve(&state, auth, query).await?;
+    let row = find(&checkout, owner.account(), &id).await?;
     let unavailable = || ApiError::Conflict("This top-up is unavailable for a full refund.".into());
     let processor = checkout.binding(&row).ok_or_else(unavailable)?;
-    if matches!(
-        store::hold_refund(&checkout.pool, &row).await?.as_str(),
-        "insufficient" | "unpaid"
-    ) {
+    let mut tx = owner.begin_write(&checkout).await?;
+    let status = store::hold_refund(&mut *tx, &row).await?;
+    owner.commit_authorized(tx).await?;
+    if matches!(status.as_str(), "insufficient" | "unpaid") {
         return Err(unavailable());
     }
-    let row = find(&checkout, &account, &id).await?;
+    let row = find(&checkout, owner.account(), &id).await?;
     checkout.refresh_refund(processor, &row).await?;
-    Ok(Json(checkout.view(find(&checkout, &account, &id).await?)))
+    let row = find(&checkout, owner.account(), &id).await?;
+    owner.recheck(&checkout).await?;
+    Ok(Json(checkout.view(row)))
 }
 
 async fn confirm_fixture(
@@ -521,8 +582,8 @@ async fn confirm_fixture(
     Path(id): Path<String>,
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<TopupView>> {
-    let account = owner(&state, auth, query).await?;
-    let row = find(&checkout, &account, &id).await?;
+    let owner = CheckoutOwner::resolve(&state, auth, query).await?;
+    let row = find(&checkout, owner.account(), &id).await?;
     let order = row
         .order_id
         .as_ref()
@@ -537,15 +598,19 @@ async fn confirm_fixture(
         order_id: order.clone(),
         payment_id: Some(payment.clone()),
     };
+    let mut tx = owner.begin_write(&checkout).await?;
     store::ingest(
-        &checkout.pool,
+        &mut *tx,
         processor.provider().id,
         processor.merchant(),
         &event,
     )
     .await?;
+    owner.commit_authorized(tx).await?;
     checkout.capture(processor, &row, Some(&payment)).await?;
-    Ok(Json(checkout.view(find(&checkout, &account, &id).await?)))
+    let row = find(&checkout, owner.account(), &id).await?;
+    owner.recheck(&checkout).await?;
+    Ok(Json(checkout.view(row)))
 }
 
 #[derive(Clone)]
