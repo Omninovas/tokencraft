@@ -149,6 +149,17 @@ pub(in crate::gateway_demo) async fn lock_browser_subject(
     lock_account(tx, account).await
 }
 
+/// Take the account write lock directly after the user lock, without a shared-lock upgrade.
+pub(in crate::gateway_demo) async fn lock_browser_account_write(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+    account: &AccountId,
+) -> ApiResult<()> {
+    lock_user_version(tx, &auth.user.id, auth.user.session_version).await?;
+    gateway_routing_policies::lock_for_update(&mut **tx, account).await?;
+    Ok(())
+}
+
 /// Recheck an organization administrator after the subject locks and application work.
 pub(in crate::gateway_demo) async fn lock_browser_account_admin(
     tx: &mut Transaction<'_, Postgres>,
@@ -157,6 +168,19 @@ pub(in crate::gateway_demo) async fn lock_browser_account_admin(
 ) -> ApiResult<()> {
     lock_account_role(tx, &auth.user.id, account, MemberRole::ADMINS).await?;
     lock_session(tx, &auth.user.id, &auth.session_id).await
+}
+
+/// Check current authority after releasing a read snapshot.
+pub(in crate::gateway_demo) async fn recheck_browser_account_admin(
+    pool: &sqlx::PgPool,
+    auth: &AuthContext,
+    account: &AccountId,
+) -> ApiResult<()> {
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_subject(&mut tx, auth, account).await?;
+    lock_browser_account_admin(&mut tx, auth, account).await?;
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Resolve the browser's current project role and session before committing a write.

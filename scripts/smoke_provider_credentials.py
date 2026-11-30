@@ -1,6 +1,7 @@
 """Verify pinned credential rotation and revocation across queued connector calls."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import json
 from pathlib import Path
@@ -10,10 +11,10 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from urllib.parse import urlencode, urlsplit
 
-from postgres_tools import postgres_bin
+from postgres_tools import hold_database_locks, postgres_bin
 from smoke_cell_faults import Connector, ConnectorHandler, PIXELS, eventually, serve
 from smoke_connector_recovery import wait_for_status
-from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, ready, rehearse, service
+from smoke_workflow_contract import HOST, ROOT, assert_private_response, call, command, loopback_port, ready, rehearse, service
 
 
 class Gate:
@@ -89,6 +90,109 @@ def hold_dispatch_boundary(directory, settings, account):
             assert holder.wait(timeout=5) == 0
 
 
+def credential_fixture_database(directory, settings):
+    database = urlsplit(settings["DATABASE_URL"])
+    assert database.hostname == HOST and database.path == "/postgres"
+    env = dict(settings, PGHOST=HOST, PGPORT=str(database.port), PGUSER=database.username,
+               PGPASSWORD=database.password, PGDATABASE="postgres")
+    psql = (postgres_bin() / "psql", "-XqwAt", "-v", "ON_ERROR_STOP=1")
+
+    def arguments(bindings):
+        return [piece for name, value in bindings.items() for piece in ("-v", f"{name}={value}")]
+
+    def sql(statement, **bindings):
+        return command(*psql, *arguments(bindings), "-f", "-", cwd=directory, env=env, stdin=statement + ";\n")
+
+    def hold(statement, **bindings):
+        return hold_database_locks((*psql, *arguments(bindings)), directory, env, statement)
+
+    return sql, hold
+
+
+def credential_denial_while_waiting(sql, held, marker, request, change, code):
+    with ThreadPoolExecutor(max_workers=1) as tasks:
+        with held:
+            pending = tasks.submit(request)
+            eventually(
+                lambda: sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                            "AND query LIKE '%' || :'marker' || '%')", marker=marker) == "t",
+                f"the credential operation to wait on {marker}", timeout=5,
+            )
+            change()
+        denied, headers = pending.result(timeout=8)
+    assert denied["error"]["code"] == code
+    assert "versions" not in denied and "organization_default" not in denied
+    assert_private_response(headers)
+
+
+def verify_credential_authority(port, peer, owner, account, binding, directory, settings):
+    sql, hold = credential_fixture_database(directory, settings)
+    scope = urlencode({"account_id": account})
+    project, _ = call(port, "/v1/projects?" + scope, 201, method="POST", headers=owner,
+                      body={"name": "Provider credential authority fixture"})
+    organization = binding + "?" + scope
+    scoped = binding + "?" + scope + "&" + urlencode({"project_id": project["id"]})
+    remove = binding + "/1?" + scope + "&" + urlencode({"project_id": project["id"]})
+    current_key = {"expected_version": 0, "key": token_hex(24)}
+    call(port, scoped, 204, method="PUT", headers=owner, body=current_key)
+
+    login = {"email": f"provider-keys-{token_hex(8)}@example.test", "password": token_hex(24)}
+    invitation, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                         body={"email": login["email"], "role": "admin"})
+    member, _ = call(port, "/v1/auth/signup", 201, method="POST", body={**login, "invitation": invitation["code"]})
+
+    def login_admin():
+        _, headers = call(peer, "/v1/auth/login", 200, method="POST", body=login)
+        return {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+
+    def version_state():
+        metadata = tuple(call(port, path, 200, headers=owner)[0] for path in (organization, scoped))
+        audits = sql("SELECT count(*) FROM account_audit_logs "
+                     "WHERE account_id = :'account' AND target_type = 'gateway_provider_credential'", account=account)
+        return (*metadata, audits)
+
+    def logout(auth):
+        call(peer, "/v1/auth/logout", 200, method="POST", headers=auth)
+
+    before = version_state()
+    acting = login_admin()
+    credential_denial_while_waiting(
+        sql, hold("SELECT id FROM accounts WHERE id = :'id' FOR UPDATE\n\\gset", id=account),
+        "FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
+        lambda: call(port, organization, 401, method="PUT", headers=acting, timeout=12,
+                     body={"expected_version": 1, "key": token_hex(24)}),
+        lambda: logout(acting), "unauthorized",
+    )
+    assert version_state() == before
+
+    acting = login_admin()
+    credential_denial_while_waiting(
+        sql, hold("SELECT version FROM gateway_provider_credentials "
+                  "WHERE account_id = :'account' AND project_id = :'project' AND version = 1 FOR UPDATE\n\\gset",
+                  account=account, project=project["id"]),
+        "UPDATE gateway_provider_credentials SET revoked_at",
+        lambda: call(port, remove, 401, method="DELETE", headers=acting, timeout=12),
+        lambda: logout(acting), "unauthorized",
+    )
+    assert version_state() == before
+
+    acting = login_admin()
+    credential_denial_while_waiting(
+        sql, hold("LOCK TABLE gateway_provider_credentials IN ACCESS EXCLUSIVE MODE;"),
+        "FROM gateway_provider_credentials",
+        lambda: call(port, scoped, 404, headers=acting, timeout=12),
+        lambda: call(peer, f"/v1/accounts/{account}/members/{member['user']['id']}", 200, method="DELETE", headers=owner),
+        "not_found",
+    )
+    assert version_state() == before
+
+    call(peer, scoped, 204, method="PUT", headers=owner, body={"expected_version": 1, "inherit": True})
+    inherited, _ = call(port, scoped, 200, headers=owner)
+    assert inherited["versions"][0]["status"] == "inheriting" and inherited["versions"][0]["version"] == 2
+    assert inherited["organization_default"] == before[0]["versions"][0]
+    print("PASS waiting provider credential changes and reads required current authority and preserved explicit inheritance")
+
+
 def verify(gateway, directory, settings, session, account, project, case):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     account_query = urlencode({"account_id": account})
@@ -110,8 +214,6 @@ def verify(gateway, directory, settings, session, account, project, case):
         }]}))
         settings["TOKENCRAFT_CONNECTORS"] = str(bindings)
         stack.enter_context(service("key-api", [gateway], directory, settings, lambda: ready(port)))
-        worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
-        stack.enter_context(service("key-worker", [gateway], directory, worker, lambda: ready(worker_port)))
 
         def principal(target):
             result, _ = call(port, f"/v1/projects/{target}/service-principals?{account_query}", 201,
@@ -152,6 +254,12 @@ def verify(gateway, directory, settings, session, account, project, case):
 
         auth = principal(project)
         save("organization", 0, account_query)
+        peer = loopback_port()
+        peer_settings = dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}")
+        with service("key-peer", [gateway], directory, peer_settings, lambda: ready(peer)):
+            verify_credential_authority(port, peer, session, account, binding, directory, settings)
+        worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
+        stack.enter_context(service("key-worker", [gateway], directory, worker, lambda: ready(worker_port)))
         save("original", 0)
         receipt, intent, gate = begin(auth, "rotate_during_poll", "poll")
         try:

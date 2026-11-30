@@ -3,7 +3,7 @@ use std::sync::Arc;
 use anyhow::{Context, ensure};
 use axum::{Extension, Json, extract::{Path, Query, State}, http::{HeaderValue, StatusCode}};
 use chrono::{DateTime, Utc};
-use db_queries::{gateway_provider_credentials as db_keys, gateway_requests::RequestScope, gateway_routing_policies};
+use db_queries::{gateway_provider_credentials as db_keys, gateway_requests::{read_snapshot, RequestScope}};
 use enums::{AuditEvent, MemberRole};
 use ids::{AccountId, GatewayProjectId};
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,8 @@ use utoipa::{IntoParams, ToSchema};
 use crate::{authz::require_account_role, error::{ApiError, ApiResult}, middleware::AuthContext, state::AppState};
 
 use super::{
-    access::parse_id, catalog::{valid_identifier, Adapter, Catalog}, catalog_refresh::CatalogStore,
+    access::{lock_browser_account_admin, lock_browser_account_write, parse_id, recheck_browser_account_admin},
+    catalog::{valid_identifier, Adapter, Catalog}, catalog_refresh::CatalogStore,
     projects::{OrganizationQuery, audit, managed_project}, providers::ProviderRuntime,
     routing_policy::Policies, sealed::SealedBytes,
 };
@@ -186,21 +187,24 @@ pub(super) async fn list(
     validate_binding(&binding)?;
     let (adapter, digest) = resolve_binding(runtime.as_deref(), &binding, requested.as_deref())?;
     let scope = db_keys::Scope { account: &account, project: project.as_ref(), binding: &binding, adapter };
-    let mut connection = state.pool.acquire().await?;
-    let digest = if digest.is_some() && can_use_binding(&mut connection, &catalog.current(), &scope).await? {
+    let mut tx = state.pool.begin().await?;
+    read_snapshot(&mut *tx).await?;
+    let digest = if digest.is_some() && can_use_binding(&mut tx, &catalog.current(), &scope).await? {
         digest
     } else {
         None
     };
-    let versions = db_keys::versions(&mut connection, scope, 25).await?.into_iter()
+    let versions = db_keys::versions(&mut tx, scope, 25).await?.into_iter()
         .map(|row| CredentialVersion::metadata(row, digest)).collect();
     let organization_default = if project.is_some() && digest.is_some() {
         let scope = db_keys::Scope { account: &account, project: None, binding: &binding, adapter };
-        db_keys::versions(&mut connection, scope, 1).await?.pop()
+        db_keys::versions(&mut tx, scope, 1).await?.pop()
             .map(|row| CredentialVersion::metadata(row, digest))
     } else {
         None
     };
+    tx.commit().await?;
+    recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(CredentialList { enabled: digest.is_some(), versions, organization_default }))
 }
 
@@ -251,8 +255,8 @@ pub(super) async fn save(
         return Err(ApiError::BadRequest("invalid provider bearer key format".into()));
     }
     let scope = || db_keys::Scope { account: &account, project: project.as_ref(), binding: &binding, adapter };
-    let mut tx = state.pool.begin().await?;
-    gateway_routing_policies::lock_for_update(&mut *tx, &account).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_account_write(&mut tx, &auth, &account).await?;
     let catalog = catalog.current();
     if super::consumer_funding::is_consumer_binding(&catalog, &binding, adapter) {
         let Some(project) = &project else { return Err(ApiError::ProviderCredentialUnavailable); };
@@ -287,6 +291,7 @@ pub(super) async fn save(
     db_keys::save(&mut tx, scope(), version, digest, encrypted.as_deref()).await?;
     audit(&mut tx, &account, &auth.user.id, AuditEvent::GatewayProviderCredentialSaved,
         "gateway_provider_credential", &format!("{}/{binding}/{version}", scope().id())).await?;
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -313,8 +318,8 @@ pub(super) async fn revoke(
     }
     let scope = db_keys::Scope { account: &account, project: project.as_ref(), binding: &binding, adapter };
     let target = format!("{}/{binding}/{version}", scope.id());
-    let mut tx = state.pool.begin().await?;
-    gateway_routing_policies::lock_for_update(&mut *tx, &account).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_account_write(&mut tx, &auth, &account).await?;
     if super::consumer_funding::is_consumer_binding(&catalog.current(), &binding, adapter) {
         let Some(project) = &project else { return Err(ApiError::ProviderCredentialUnavailable); };
         if auth.is_impersonation() || !super::consumer_funding::owner_scope(&mut tx, RequestScope {
@@ -327,6 +332,7 @@ pub(super) async fn revoke(
         audit(&mut tx, &account, &auth.user.id, AuditEvent::GatewayProviderCredentialRevoked,
             "gateway_provider_credential", &target).await?;
     }
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

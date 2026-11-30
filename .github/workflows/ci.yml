@@ -122,6 +122,8 @@ jobs:
           python3 -B scripts/smoke_chat_tool_results.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify queued provider credential rotation and revocation
         run: python3 -B scripts/smoke_provider_credentials.py target/debug/api-gateway target/debug/admin-cli
+      - name: Verify personal provider credentials and sandbox checkout
+        run: python3 -B scripts/smoke_consumer_byok.py target/debug/api-gateway target/debug/admin-cli --checkout
       - name: Verify provider cooldowns, retries, and expired leases
         run: python3 -B scripts/smoke_provider_throttle.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify rate expiry during budget contention

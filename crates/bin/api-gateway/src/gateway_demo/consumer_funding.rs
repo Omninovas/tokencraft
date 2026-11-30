@@ -8,8 +8,7 @@ use axum::{
     routing::{get, post, put},
 };
 use db_queries::{
-    gateway_credits, gateway_provider_credentials as keys, gateway_requests::RequestScope,
-    gateway_routing_policies,
+    gateway_credits, gateway_provider_credentials as keys, gateway_requests::{read_snapshot, RequestScope},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -440,14 +439,15 @@ pub(super) async fn list(
     if catalog.provider_connections.is_empty() {
         return Ok(Json(vec![]));
     }
-    let access = session_access(&state, auth, query).await?;
+    let access = session_access(&state, auth.clone(), query).await?;
     let scope = access.scope();
-    let mut conn = state.pool.acquire().await?;
-    let personal = owner_scope(&mut conn, scope, &access.actor_id, true).await?;
-    if !personal && !owner_scope(&mut conn, scope, &access.actor_id, false).await? {
+    let mut tx = state.pool.begin().await?;
+    read_snapshot(&mut *tx).await?;
+    let personal = owner_scope(&mut tx, scope, &access.actor_id, true).await?;
+    if !personal && !owner_scope(&mut tx, scope, &access.actor_id, false).await? {
         return Ok(Json(vec![]));
     }
-    let policies = Policies::load(&mut *conn, scope).await?;
+    let policies = Policies::load(&mut *tx, scope).await?;
     let mut connections = Vec::new();
     for (binding, connection) in &catalog.provider_connections {
         let offers = connection.offers(&catalog, binding).collect::<Vec<_>>();
@@ -466,7 +466,7 @@ pub(super) async fn list(
             vec![]
         };
         let slot = || key_scope(scope, binding, connection.adapter);
-        let mut versions = keys::versions(&mut conn, slot(), 1).await?;
+        let mut versions = keys::versions(&mut tx, slot(), 1).await?;
         let latest = versions.pop();
         if models.is_empty() && latest.is_none() {
             continue;
@@ -483,7 +483,7 @@ pub(super) async fn list(
                     && row.has_key
                     && binding_digest == Some(row.binding_digest.as_str()) =>
             {
-                if keys::accepted_request(&mut conn, slot(), version).await? {
+                if keys::accepted_request(&mut tx, slot(), version).await? {
                     "verified"
                 } else {
                     "saved"
@@ -504,7 +504,14 @@ pub(super) async fn list(
             status,
         });
     }
-    Ok(Json(connections))
+    tx.commit().await?;
+
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_subject(&mut tx, &auth, scope.account).await?;
+    access::lock_browser_account_admin(&mut tx, &auth, scope.account).await?;
+    let owner = owner_scope(&mut tx, scope, &access.actor_id, false).await?;
+    tx.commit().await?;
+    Ok(Json(if owner { connections } else { vec![] }))
 }
 
 fn key_scope<'a>(scope: RequestScope<'a>, binding: &'a str, adapter: Adapter) -> keys::Scope<'a> {
@@ -603,8 +610,8 @@ pub(super) async fn disconnect(
     let catalog = catalog.current();
     let (binding, connection) = find_binding(&catalog, &provider)?;
     let slot = || key_scope(scope, binding, connection.adapter);
-    let mut tx = state.pool.begin().await?;
-    gateway_routing_policies::lock_for_update(&mut *tx, scope.account).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_account_write(&mut tx, &auth, scope.account).await?;
     if !owner_scope(&mut tx, scope, &access.actor_id, false).await? {
         return Err(owner_required());
     }
@@ -627,6 +634,7 @@ pub(super) async fn disconnect(
         )
         .await?;
     }
+    access::lock_browser_account_admin(&mut tx, &auth, scope.account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

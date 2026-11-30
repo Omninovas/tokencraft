@@ -11,7 +11,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    access::{lock_browser_account_admin, lock_browser_subject, parse_id, Permission},
+    access::{lock_browser_account_admin, lock_browser_subject, parse_id, recheck_browser_account_admin, Permission},
     projects::{audit, managed_project, validate_name, OrganizationQuery},
     requests::validate_client_ref,
 };
@@ -61,11 +61,7 @@ pub async fn list(
     let keys = gateway_projects::list_keys(&mut *tx, &account, &project.id).await?;
     tx.commit().await?;
 
-    // Recheck against current rows after releasing the read snapshot.
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    lock_browser_subject(&mut tx, &auth, &account).await?;
-    lock_browser_account_admin(&mut tx, &auth, &account).await?;
-    tx.commit().await?;
+    recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(Credentials {
         attached_principal_id,
         principals: principals

@@ -16,7 +16,7 @@ from urllib.parse import urlencode, urlsplit
 from postgres_tools import postgres_bin
 from smoke_cell_faults import eventually
 from smoke_connector_recovery import fixture_png, wait_for_status
-from smoke_provider_credentials import hold_dispatch_boundary
+from smoke_provider_credentials import credential_denial_while_waiting, credential_fixture_database, hold_dispatch_boundary
 from smoke_workflow_contract import ROOT, call, command, loopback_port, provision, ready, rehearse, service
 
 
@@ -26,6 +26,67 @@ BYOK = {"provider": "fal", "binding": "connected", "mode": "provider_account"}
 MANAGED = {**BYOK, "mode": "managed_credits"}
 CHAT_BYOK = {"provider": "fixture_chat", "binding": "customer-chat", "mode": "provider_account"}
 ESTIMATE = 25_000_000
+
+
+def verify_consumer_credential_authority(port, peer, directory, settings, provider_key):
+    sql, hold = credential_fixture_database(directory, settings)
+    login = {"email": f"personal-provider-{token_hex(8)}@example.test", "password": token_hex(24)}
+    user, account, _ = provision(port, **login)
+    projects, _ = call(port, f"/v1/projects?account_id={account}", 200, headers=user)
+    project, = (row["id"] for row in projects if row["is_default"])
+    scope = urlencode({"account_id": account, "project_id": project})
+    metadata = f"/v1/consumer-providers?{scope}"
+    path = f"/v1/consumer-providers/connected?{scope}"
+    key = {"expected_version": 0, "key": provider_key}
+
+    def state():
+        return sql("""
+            SELECT (SELECT count(*) FROM gateway_provider_credentials WHERE account_id = :'account'),
+                   (SELECT count(encrypted_key) FROM gateway_provider_credentials WHERE account_id = :'account'),
+                   (SELECT count(*) FROM account_audit_logs WHERE account_id = :'account'
+                      AND target_type = 'gateway_provider_credential')
+        """, account=account)
+
+    def login_again():
+        _, headers = call(peer, "/v1/auth/login", 200, method="POST", body=login)
+        return {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+
+    def logout(headers):
+        call(peer, "/v1/auth/logout", 200, method="POST", headers=headers)
+
+    credential_denial_while_waiting(
+        sql, hold("SELECT id FROM accounts WHERE id = :'id' FOR UPDATE\n\\gset", id=account),
+        "FROM accounts WHERE id = $1 FOR NO KEY UPDATE",
+        lambda: call(port, path, 401, method="PUT", headers=user, body=key, timeout=12),
+        lambda: logout(user), "unauthorized",
+    )
+    assert state() == "0|0|0"
+    user = login_again()
+    call(port, path, 204, method="PUT", headers=user, body=key)
+    assert state() == "1|1|1"
+    disconnect = {"expected_version": 1}
+    credential_denial_while_waiting(
+        sql, hold("SELECT version FROM gateway_provider_credentials "
+                  "WHERE account_id = :'account' AND project_id = :'project' FOR UPDATE\n\\gset",
+                  account=account, project=project),
+        "UPDATE gateway_provider_credentials SET revoked_at",
+        lambda: call(port, path, 401, method="DELETE", headers=user, body=disconnect, timeout=12),
+        lambda: logout(user), "unauthorized",
+    )
+    assert state() == "1|1|1"
+    user = login_again()
+    credential_denial_while_waiting(
+        sql, hold("LOCK TABLE gateway_provider_credentials IN ACCESS EXCLUSIVE MODE;"),
+        "FROM gateway_provider_credentials",
+        lambda: call(port, metadata, 401, headers=user, timeout=12),
+        lambda: logout(user), "unauthorized",
+    )
+    user = login_again()
+    call(peer, path, 204, method="DELETE", headers=user, body=disconnect)
+    assert state() == "1|0|2"
+    rows, _ = call(port, metadata, 200, headers=user)
+    assert next(row for row in rows if row["binding"] == "connected")["status"] == "disconnected"
+    print("PASS personal BYOK connect, disconnect, and metadata required a current owner session after database waits")
 
 
 def verify(gateway, directory, settings, session, account, named_project, *, owner, console=None, checkout=False):
@@ -141,6 +202,10 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
         apis.close()
         print("PASS deployed connector types do not expose personal BYOK until their bindings opt in")
         start_api()
+        peer = loopback_port()
+        peer_env = dict(env, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}")
+        with service("consumer-credential-peer", [gateway], directory, peer_env, lambda: ready(peer)):
+            verify_consumer_credential_authority(port, peer, directory, settings, credentials["FIXTURE_CUSTOMER_KEY"])
         start_worker()
         projects, _ = call(port, f"/v1/projects?account_id={account}", 200, headers=session)
         project, = (row["id"] for row in projects if row["is_default"])
