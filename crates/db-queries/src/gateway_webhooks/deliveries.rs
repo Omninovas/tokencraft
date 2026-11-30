@@ -158,19 +158,22 @@ pub async fn redrive(
         return Ok(RedriveOutcome::Queued);
     }
     let Some(receipt) = receipt else { return Ok(RedriveOutcome::Conflict) };
-    // A second statement sees the receipt after a concurrent redrive commits.
-    let replay = sqlx::query_scalar!(
-        r#"SELECT EXISTS (
-            SELECT 1 FROM gateway_webhook_deliveries d
+    // Lock the current receipt through the administrator recheck and commit.
+    let replay = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM gateway_webhook_deliveries d
             LEFT JOIN gateway_requests r ON r.id = d.request_id
             LEFT JOIN workflow_runs w ON w.id = d.workflow_run_id
             JOIN gateway_webhook_subscriptions s ON s.id = coalesce(r.webhook_subscription_id, w.webhook_subscription_id)
             WHERE s.account_id = $1 AND s.project_id = $2 AND d.id = $3
               AND d.redrive_version - 1 = $4 AND d.redrive_receipt_digest = $5
-        ) AS "replay!""#,
-        scope.account.as_str(), scope.project.as_str(), delivery.as_str(), receipt.expected_version, receipt.digest,
+            FOR SHARE OF d",
     )
-    .fetch_one(&mut **tx)
+    .bind(scope.account.as_str())
+    .bind(scope.project.as_str())
+    .bind(delivery.as_str())
+    .bind(receipt.expected_version)
+    .bind(receipt.digest)
+    .fetch_optional(&mut **tx)
     .await?;
-    Ok(if replay { RedriveOutcome::Replay } else { RedriveOutcome::Conflict })
+    Ok(if replay.is_some() { RedriveOutcome::Replay } else { RedriveOutcome::Conflict })
 }

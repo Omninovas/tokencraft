@@ -6,6 +6,7 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
+use chrono::{DateTime, Utc};
 use db_queries::{
     gateway_requests::RequestScope,
     gateway_webhooks::{self, NewSubscription, RedriveOutcome, RedriveReceipt, RotationReceipt},
@@ -14,10 +15,11 @@ use enums::AuditEvent;
 use ids::{AccountId, GatewayProjectId, GatewayWebhookDeliveryId, GatewayWebhookSubscriptionId, WorkflowAppId};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use sqlx::{Postgres, Transaction};
 use utoipa::ToSchema;
 
 use super::super::{
-    access::parse_id,
+    access::{self, parse_id},
     projects::{audit, managed_project, validate_name, OrganizationQuery},
     handlers::idempotency_key,
     requests::{valid_idempotency_key, validate_client_ref},
@@ -104,6 +106,16 @@ impl Project {
             client_ref: None,
         }
     }
+
+    async fn begin_write<'a>(
+        &self,
+        state: &'a AppState,
+        auth: &AuthContext,
+    ) -> ApiResult<Transaction<'a, Postgres>> {
+        let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+        access::lock_browser_subject(&mut tx, auth, &self.account).await?;
+        Ok(tx)
+    }
 }
 
 #[utoipa::path(
@@ -126,7 +138,8 @@ pub(in crate::gateway_demo) async fn destination_ids(
     Path(raw): Path<String>,
     Extension(config): Extension<Arc<WebhookConfig>>,
 ) -> ApiResult<Json<Vec<String>>> {
-    Project::authorized(&state, &auth, &query, &raw).await?;
+    let project = Project::authorized(&state, &auth, &query, &raw).await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &project.account).await?;
     Ok(Json(config.destination_ids().map(str::to_owned).collect()))
 }
 
@@ -192,6 +205,7 @@ pub(in crate::gateway_demo) async fn list_subscriptions(
         PAGE_SIZE as i64 + 1,
     )
     .await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &project.account).await?;
     let items = subscriptions.into_iter().map(WebhookSubscription::from).collect();
     Ok(Json(Page::from_rows(items, |row| &row.id)))
 }
@@ -219,9 +233,9 @@ pub(in crate::gateway_demo) async fn get_subscription(
 ) -> ApiResult<Json<WebhookSubscription>> {
     let project = Project::authorized(&state, &auth, &query, &raw).await?;
     let subscription = parse_id(&subscription, "subscription")?;
-    let record = gateway_webhooks::find_subscription(&state.pool, project.scope(), &subscription)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("webhook subscription not found".into()))?;
+    let record = gateway_webhooks::find_subscription(&state.pool, project.scope(), &subscription).await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &project.account).await?;
+    let record = record.ok_or_else(|| ApiError::NotFound("webhook subscription not found".into()))?;
     Ok(Json(record.into()))
 }
 
@@ -336,7 +350,7 @@ async fn issue_creation(
         .destination(&input.destination_id)
         .ok_or_else(|| ApiError::BadRequest("unknown webhook destination".into()))?;
     let id = GatewayWebhookSubscriptionId::generate();
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    let mut tx = project.begin_write(state, auth).await?;
     if let Some(app) = &workflow_app {
         if !gateway_webhooks::workflow_app_exists(&mut *tx, project.scope(), app).await? {
             return Err(ApiError::NotFound("workflow app not found in this project".into()));
@@ -354,12 +368,13 @@ async fn issue_creation(
             workflow_app_id: workflow_app.as_ref(),
         },
         receipt,
-    ).await?.ok_or_else(|| ApiError::Conflict(if receipt.is_some() {
+    ).await?;
+    let unavailable = || ApiError::Conflict(if receipt.is_some() {
         "the creation receipt is unavailable or this workflow app already has an active webhook subscription".into()
     } else {
         "this workflow app already has an active webhook subscription".into()
-    }))?;
-    if result.created {
+    });
+    if result.as_ref().is_some_and(|result| result.created) {
         audit(
             &mut tx,
             &project.account,
@@ -369,6 +384,11 @@ async fn issue_creation(
             id.as_str(),
         )
         .await?;
+    }
+    access::lock_browser_account_admin(&mut tx, auth, &project.account).await?;
+    let result = result.ok_or_else(unavailable)?;
+    if !result.created && !secret_receipt_is_fresh(&mut tx, Some(result.subscription.created_at)).await? {
+        return Err(unavailable());
     }
     tx.commit().await?;
     let subscription = result.subscription;
@@ -465,6 +485,17 @@ fn receipt_key(headers: &HeaderMap) -> ApiResult<&str> {
     Ok(key)
 }
 
+async fn secret_receipt_is_fresh(
+    tx: &mut Transaction<'_, Postgres>,
+    issued_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<bool> {
+    // Authorization can wait on a concurrent session or membership change.
+    sqlx::query_scalar("SELECT coalesce($1::timestamptz > clock_timestamp() - interval '24 hours', false)")
+        .bind(issued_at)
+        .fetch_one(&mut **tx)
+        .await
+}
+
 async fn issue_rotation(
     state: &AppState,
     auth: &AuthContext,
@@ -473,13 +504,12 @@ async fn issue_rotation(
     config: &WebhookConfig,
     receipt: Option<RotationReceipt<'_>>,
 ) -> ApiResult<Json<IssuedWebhookSubscription>> {
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    let result = gateway_webhooks::rotate_subscription(&mut tx, project.scope(), id, receipt)
-        .await?
-        .ok_or_else(|| ApiError::Conflict(
-            "subscription is missing, revoked, or the signing version or rotation window has changed".into(),
-        ))?;
-    if result.changed {
+    let mut tx = project.begin_write(state, auth).await?;
+    let result = gateway_webhooks::rotate_subscription(&mut tx, project.scope(), id, receipt).await?;
+    let unavailable = || ApiError::Conflict(
+        "subscription is missing, revoked, or the signing version or rotation window has changed".into(),
+    );
+    if result.as_ref().is_some_and(|result| result.changed) {
         audit(
             &mut tx,
             &project.account,
@@ -489,6 +519,11 @@ async fn issue_rotation(
             id.as_str(),
         )
         .await?;
+    }
+    access::lock_browser_account_admin(&mut tx, auth, &project.account).await?;
+    let result = result.ok_or_else(unavailable)?;
+    if !result.changed && !secret_receipt_is_fresh(&mut tx, result.subscription.signing_rotated_at).await? {
+        return Err(unavailable());
     }
     tx.commit().await?;
     let signing_secret = config.signing_secret(id.as_str(), result.subscription.signing_version);
@@ -521,19 +556,23 @@ pub(in crate::gateway_demo) async fn revoke(
 ) -> ApiResult<StatusCode> {
     let project = Project::authorized(&state, &auth, &query, &raw).await?;
     let id: GatewayWebhookSubscriptionId = parse_id(&subscription, "subscription_id")?;
-    let mut tx = state.pool.begin().await?;
-    if !gateway_webhooks::revoke_subscription(&mut *tx, project.scope(), &id).await? {
+    let mut tx = project.begin_write(&state, &auth).await?;
+    let revoked = gateway_webhooks::revoke_subscription(&mut *tx, project.scope(), &id).await?;
+    if revoked {
+        audit(
+            &mut tx,
+            &project.account,
+            &auth.user.id,
+            AuditEvent::GatewayWebhookChanged,
+            "gateway_webhook_subscription",
+            id.as_str(),
+        )
+        .await?;
+    }
+    access::lock_browser_account_admin(&mut tx, &auth, &project.account).await?;
+    if !revoked {
         return Err(ApiError::NotFound("active subscription not found".into()));
     }
-    audit(
-        &mut tx,
-        &project.account,
-        &auth.user.id,
-        AuditEvent::GatewayWebhookChanged,
-        "gateway_webhook_subscription",
-        id.as_str(),
-    )
-    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -578,6 +617,7 @@ pub(in crate::gateway_demo) async fn list_deliveries(
         PAGE_SIZE as i64 + 1,
     )
     .await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &project.account).await?;
     let items = deliveries.into_iter().map(WebhookDelivery::from).collect();
     Ok(Json(Page::from_rows(items, |row| &row.id)))
 }
@@ -623,6 +663,7 @@ pub(in crate::gateway_demo) async fn detail(
         .ok_or_else(|| ApiError::NotFound("delivery not found".into()))?;
     let attempts = gateway_webhooks::attempts(&mut *tx, project.scope(), &id).await?;
     tx.commit().await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &project.account).await?;
     Ok(Json(WebhookDeliveryDetail {
         delivery: delivery.into(),
         attempts: attempts.into_iter().map(Into::into).collect(),
@@ -712,26 +753,25 @@ async fn queue_redrive(
     id: &GatewayWebhookDeliveryId,
     receipt: Option<RedriveReceipt<'_>>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    match gateway_webhooks::redrive(&mut tx, project.scope(), id, receipt).await? {
-        RedriveOutcome::Conflict => return Err(ApiError::Conflict(
-            "redrive requires the current failed delivery with an active subscription".into(),
-        )),
-        RedriveOutcome::Replay => {
-            tx.commit().await?;
-            return Ok(StatusCode::NO_CONTENT);
-        }
-        RedriveOutcome::Queued => {}
+    let mut tx = project.begin_write(state, auth).await?;
+    let outcome = gateway_webhooks::redrive(&mut tx, project.scope(), id, receipt).await?;
+    if matches!(outcome, RedriveOutcome::Queued) {
+        audit(
+            &mut tx,
+            &project.account,
+            &auth.user.id,
+            AuditEvent::GatewayWebhookChanged,
+            "gateway_webhook_delivery",
+            id.as_str(),
+        )
+        .await?;
     }
-    audit(
-        &mut tx,
-        &project.account,
-        &auth.user.id,
-        AuditEvent::GatewayWebhookChanged,
-        "gateway_webhook_delivery",
-        id.as_str(),
-    )
-    .await?;
+    access::lock_browser_account_admin(&mut tx, auth, &project.account).await?;
+    if matches!(outcome, RedriveOutcome::Conflict) {
+        return Err(ApiError::Conflict(
+            "redrive requires the current failed delivery with an active subscription".into(),
+        ));
+    }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
