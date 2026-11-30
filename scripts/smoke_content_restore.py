@@ -4,6 +4,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager, ExitStack
+from dataclasses import dataclass, field
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -19,6 +20,12 @@ from smoke_connector_recovery import wait_for_status
 from smoke_workflow_contract import (
     HOST, ROOT, assert_private_response, call, command, loopback_port, provision, ready, rehearse, service, wait_for_run,
 )
+
+
+@dataclass
+class DeletePause:
+    entered: Event = field(default_factory=Event)
+    release: Event = field(default_factory=Event)
 
 
 class RestoreBucketHandler(BucketHandler):
@@ -75,6 +82,21 @@ class RestoreBucketHandler(BucketHandler):
             self.send_header("x-amz-restore", 'ongoing-request="true"')
         self.send_header("Content-Length", "0")
         self.end_headers()
+
+    def do_DELETE(self):
+        path = self.signed_path()
+        if not path:
+            self.reply(403)
+            return
+        with self.server.lock:
+            queued = self.server.delete_pauses.get(path)
+            pause = queued.pop(0) if queued else None
+        if pause:
+            pause.entered.set()
+            pause.release.wait(12)
+            self.reply(503)
+            return
+        super().do_DELETE()
 
 
 def verify_read_capacity(port, auth, bucket, primary_id, primary_history, legacy_history, audio):
@@ -224,6 +246,7 @@ def verify(gateway, directory, settings, session, account, project):
         bucket.cold, bucket.posts, bucket.heads = set(), Counter(), Counter()
         bucket.hold_get = None
         bucket.entered, bucket.release_get, bucket.checked = Event(), Event(), Event()
+        bucket.delete_pauses = {}
         bucket.hold_capacity_path, bucket.capacity_reads, bucket.release_capacity = None, 0, Event()
         stack.enter_context(serve(bucket))
         connector = Connector()
@@ -386,6 +409,80 @@ def verify(gateway, directory, settings, session, account, project):
         call(port, history + "/artifacts/0", 404, headers=auth)
         assert query(removed, "SELECT count(*) FROM gateway_content_restores WHERE request_id = :'request';") == "0"
         print("PASS request removal committed while the archive read remained stalled")
+
+        purging, purge_history, purge_paths = archived_request()
+        independent, independent_history = submit_audio()
+        first_delete = DeletePause()
+        replacement_delete = DeletePause()
+        interrupted_delete = DeletePause()
+        with bucket.lock:
+            bucket.delete_pauses[purge_paths[0]] = [first_delete, replacement_delete, interrupted_delete]
+        purge_url = f"/v1/projects/{project}/requests/{purging}/content" + admin_scope
+        claim = "SELECT retry_at FROM gateway_content_history WHERE request_id = :'request';"
+        expire_claim = ("UPDATE gateway_content_history SET retry_at = clock_timestamp() - interval '1 second' "
+                        "WHERE request_id = :'request';")
+        worker_log = directory / "restore-worker.log"
+        deferred = "content archive removal deferred"
+        previous_deferrals = worker_log.read_text().count(deferred)
+        try:
+            removed_content, _ = call(port, purge_url, 200, method="DELETE", headers=session)
+            assert first_delete.entered.wait(8), "the purge did not reach its first object"
+            replay, _ = call(peer, purge_url, 200, method="DELETE", headers=session, timeout=2)
+            assert replay == removed_content
+            assert query(purging, claim)
+            assert call(port, purge_history, 200, headers=auth)[0]["phase"] == "removed"
+            call(port, purge_history + "/artifacts/0", 404, headers=auth)
+            make_due(independent)
+            eventually(lambda: call(port, independent_history, 200, headers=auth)[0]["phase"] == "archived",
+                       "an independent archive on the same target to seal during a purge", timeout=5)
+
+            takeover_port = loopback_port()
+            takeover = dict(worker, API_GATEWAY_PORT=str(takeover_port))
+            with service("purge-takeover", [gateway], directory, takeover, lambda: ready(takeover_port)):
+                # Advance the old lease in the disposable fixture instead of waiting two minutes.
+                query(purging, expire_claim)
+                assert replacement_delete.entered.wait(6), "the replacement did not reclaim the expired purge"
+                replacement_claim = query(purging, claim)
+                assert replacement_claim and query(
+                    purging, "SELECT retry_at > clock_timestamp() FROM gateway_content_history WHERE request_id = :'request';",
+                ) == "t"
+                assert worker_log.read_text().count(deferred) == previous_deferrals
+                first_delete.release.set()
+                eventually(lambda: worker_log.read_text().count(deferred) > previous_deferrals,
+                           "the old worker to finish its failed delete", timeout=4)
+                assert query(purging, claim) == replacement_claim
+                replacement_delete.release.set()
+                eventually(lambda: query(
+                    purging, "SELECT retry_at < :'claim'::timestamptz AND retry_at > clock_timestamp() "
+                    "AND purged_at IS NULL FROM gateway_content_history WHERE request_id = :'request';",
+                    claim=replacement_claim,
+                ) == "t", "the current failed delete to schedule a retry", timeout=4)
+                with bucket.lock:
+                    assert all(path in bucket.objects for path in purge_paths)
+
+            query(purging, expire_claim)
+            assert interrupted_delete.entered.wait(6), "the next purge did not contact storage"
+            interrupted_claim = query(purging, claim)
+            assert interrupted_claim
+            archive_worker.kill()
+            assert archive_worker.wait(timeout=5) < 0
+            interrupted_delete.release.set()
+            archive_worker = stack.enter_context(
+                service("restore-worker-restarted", [gateway], directory, worker, lambda: ready(worker_port)))
+            assert query(purging, claim) == interrupted_claim
+            query(purging, expire_claim)
+            eventually(lambda: query(
+                purging, "SELECT purged_at IS NOT NULL AND retry_at IS NULL "
+                "FROM gateway_content_history WHERE request_id = :'request';",
+            ) == "t", "the restarted worker to finish the interrupted purge", timeout=6)
+        finally:
+            first_delete.release.set()
+            replacement_delete.release.set()
+            interrupted_delete.release.set()
+        with bucket.lock:
+            assert all(path not in bucket.objects for path in purge_paths)
+            assert bucket.delete_pauses.pop(purge_paths[0]) == []
+        print("PASS stalled purge left removal and sealing responsive, ignored a stale worker, and recovered after restart")
 
         kept, history, kept_paths = archived_request()
         bucket.entered.clear()

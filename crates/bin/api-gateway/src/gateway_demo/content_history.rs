@@ -48,6 +48,12 @@ struct ArchiveTarget {
     downloads: Arc<Semaphore>,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum ArchiveOperation {
+    Seal,
+    Purge,
+}
+
 impl ArchiveTarget {
     fn new(storage: Target, reads: usize, downloads: usize) -> Self {
         Self {
@@ -114,50 +120,58 @@ impl Store {
         if self.primary.storage.permits_restore() {
             restore_job::spawn(pool.clone(), Arc::clone(&self), Arc::clone(&readiness));
         }
-        // Each configured target has its own bounded work loop and retry cadence.
+        // A slow delete leaves sealing and other configured targets available.
         for target in std::iter::once(&self.primary).chain(&self.previous) {
-            let (target, pool, runtime, readiness) = (
-                Arc::clone(&target.storage), pool.clone(), Arc::clone(&runtime), Arc::clone(&readiness),
-            );
-            readiness.tasks().spawn(async move {
-                let mut timer = tokio::time::interval(Duration::from_secs(2));
-                timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                while readiness.work_tick(&mut timer).await {
-                    if let Err(error) = Self::work(&pool, &runtime, &target).await {
-                        tracing::warn!(
-                            target = target.id(),
-                            sqlstate = ?error.as_database_error().and_then(|e| e.code()),
-                            "content archive database operation deferred"
-                        );
+            for operation in [ArchiveOperation::Seal, ArchiveOperation::Purge] {
+                let (target, pool, runtime, readiness) = (
+                    Arc::clone(&target.storage), pool.clone(), Arc::clone(&runtime), Arc::clone(&readiness),
+                );
+                readiness.tasks().spawn(async move {
+                    let mut timer = tokio::time::interval(Duration::from_secs(2));
+                    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    while readiness.work_tick(&mut timer).await {
+                        let result = match operation {
+                            ArchiveOperation::Seal => Self::archive_next(&pool, &runtime, &target).await,
+                            ArchiveOperation::Purge => Self::purge_next(&pool, &target).await,
+                        };
+                        if let Err(error) = result {
+                            tracing::warn!(
+                                ?operation, target = target.id(),
+                                sqlstate = ?error.as_database_error().and_then(|e| e.code()),
+                                "content archive database operation deferred"
+                            );
+                        }
                     }
-                }
-            });
+                });
+            }
         }
     }
 
-    async fn work(
+    async fn purge_next(pool: &db::PgPool, target: &Target) -> sqlx::Result<()> {
+        let Some(job) = records::claim_purge(pool, target.id()).await? else { return Ok(()) };
+        let deleted = if let Ok(id) = request_id(&job.request_id) {
+            let mut names = vec![format!("{id}.tch")];
+            if job.media {
+                names.extend(ARTIFACT_SLOTS.map(|slot| artifact_name(&id, slot)));
+            }
+            target.purge(names).await.is_ok()
+        } else {
+            false
+        };
+        records::finish_purge(pool, target.id(), &job, deleted).await?;
+        if !deleted {
+            tracing::warn!("content archive removal deferred");
+        }
+        Ok(())
+    }
+
+    async fn archive_next(
         pool: &db::PgPool,
         runtime: &ProviderRuntime,
         target: &Target,
     ) -> sqlx::Result<()> {
         let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-        if let Some(job) = records::claim_purge(&mut tx, target.id()).await? {
-            let deleted = if let Ok(id) = request_id(&job.request_id) {
-                let mut names = vec![format!("{id}.tch")];
-                if job.media {
-                    names.extend(ARTIFACT_SLOTS.map(|slot| artifact_name(&id, slot)));
-                }
-                target.purge(names).await.is_ok()
-            } else {
-                false
-            };
-            if deleted {
-                records::purged(&mut tx, &job.request_id).await?;
-            } else {
-                records::defer(&mut tx, &job.request_id).await?;
-                tracing::warn!("content archive removal deferred");
-            }
-        } else if let Some(job) = records::claim_archive(&mut tx, target.id()).await? {
+        if let Some(job) = records::claim_archive(&mut tx, target.id()).await? {
             // The request lock serializes sealing with administrator deletion and expiry.
             if let Some((manifest, files)) = Self::seal(target, pool, runtime, &mut tx, &job).await? {
                 for (slot, checksum) in files {
