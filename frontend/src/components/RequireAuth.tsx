@@ -8,9 +8,10 @@ import { useAuth } from "@/lib/auth";
  * session we bounce to /login, remembering where they were headed.
  */
 export function RequireAuth() {
-  const { user, loading } = useAuth();
+  const { user, loading, signOutStatus } = useAuth();
   const location = useLocation();
 
+  if (signOutStatus) return null;
   if (loading) {
     return (
       <div className="grid min-h-screen place-items-center bg-bg">

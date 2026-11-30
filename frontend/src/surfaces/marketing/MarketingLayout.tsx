@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Link, NavLink, Outlet, useLocation, useNavigate, useNavigationType } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigationType } from "react-router-dom";
 import { Github, LayoutDashboard, LogOut, Settings } from "lucide-react";
 import { Container, Logo, ThemeToggle } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
@@ -80,8 +80,8 @@ export default function MarketingLayout() {
  * during the initial /me probe so "Sign in" never flashes for someone who has a session.
  */
 function HeaderAuth() {
-  const { user, loading } = useAuth();
-  if (loading) return <div className="h-8 w-8" aria-hidden />;
+  const { user, loading, signOutStatus } = useAuth();
+  if (loading || signOutStatus) return <div className="h-8 w-8" aria-hidden />;
   if (!user) {
     return (
       <>
@@ -95,7 +95,6 @@ function HeaderAuth() {
 function UserMenu() {
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
-  const navigate = useNavigate();
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -115,12 +114,6 @@ function UserMenu() {
   }, [open]);
 
   if (!user) return null;
-
-  const handleLogout = async () => {
-    setOpen(false);
-    await logout();
-    navigate("/", { replace: true });
-  };
 
   const itemClass =
     "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-muted transition hover:bg-surface2 hover:text-fg";
@@ -159,7 +152,7 @@ function UserMenu() {
             User Settings
           </Link>
           <div className="my-1 border-t border-border/60" />
-          <button role="menuitem" onClick={handleLogout} className={itemClass}>
+          <button role="menuitem" onClick={() => void logout("/")} className={itemClass}>
             <LogOut className="h-4 w-4" />
             Sign out
           </button>

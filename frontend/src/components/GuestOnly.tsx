@@ -12,11 +12,12 @@ import { safeRedirectPath } from "@/lib/redirect";
  * bounced them from, else the default destination for the current form.
  */
 export function GuestOnly() {
-  const { user, loading } = useAuth();
+  const { user, loading, signOutStatus } = useAuth();
   const location = useLocation();
   const signup = useMatch("/signup");
   const [params] = useSearchParams();
 
+  if (signOutStatus) return null;
   if (loading) {
     return (
       <div className="grid min-h-screen place-items-center bg-bg">

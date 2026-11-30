@@ -17,7 +17,7 @@ import { AuthCard, Divider, SsoRow } from "./AuthCard";
  */
 export default function Join() {
   const [params] = useSearchParams();
-  const { user, loading: authLoading } = useAuth();
+  const { user, loading: authLoading, signOutStatus } = useAuth();
 
   // The code/token being redeemed — from the URL, or typed into the code form.
   const fromUrl = params.get("token") ?? params.get("code");
@@ -52,6 +52,7 @@ export default function Join() {
   }, [credential]);
 
   // Wait for the /me probe so a signed-in visitor doesn't flash the signup form.
+  if (signOutStatus) return null;
   if (resolving || authLoading) {
     return (
       <AuthCard title="Join an organization" subtitle="Looking up your invitation…" footer={null}>
@@ -117,17 +118,6 @@ function ConfirmJoin({ invite, orgName, credential, sessionEmail }: JoinProps & 
   const [err, setErr] = useState<string | null>(null);
   const mismatch = sessionEmail !== invite.email;
 
-  const switchAccount = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      await logout();
-    } catch (error) {
-      setErr(error instanceof ApiError ? error.message : "Couldn't sign out. Try again.");
-      setBusy(false);
-    }
-  };
-
   const accept = async () => {
     setBusy(true);
     setErr(null);
@@ -154,9 +144,7 @@ function ConfirmJoin({ invite, orgName, credential, sessionEmail }: JoinProps & 
       )}
       {err && <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-500">{err}</p>}
       {mismatch ? (
-        <Button className="w-full" onClick={() => void switchAccount()} disabled={busy}>
-          {busy ? "Signing out…" : "Switch account"}
-        </Button>
+        <Button className="w-full" onClick={() => void logout()}>Switch account</Button>
       ) : (
         <Button className="w-full" onClick={() => void accept()} disabled={busy}>
           {busy ? "Joining…" : `Join as ${invite.role}`}

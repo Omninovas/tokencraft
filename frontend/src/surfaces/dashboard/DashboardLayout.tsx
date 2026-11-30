@@ -1,4 +1,4 @@
-import { Link, NavLink, Outlet, useLocation, useMatch, useNavigate } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useMatch } from "react-router-dom";
 import {
   BarChart3,
   Building2,
@@ -99,7 +99,6 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
   const { current, error, loading, reload, withScope } = useOrg();
   const { project } = useProject();
   const { pathname, search, hash } = useLocation();
-  const navigate = useNavigate();
   const playground = useMatch("/playground") ? pathname + search + hash : withProject("/playground", project?.id, current?.account_id);
   const page = "/" + pathname.replace(/^\/dashboard(?:\/acct_[A-Za-z0-9]+)?\/?/i, "").split("/")[0].toLowerCase();
   const showProjectPicker = gatewayEnabled && projectPages.has(page);
@@ -108,11 +107,6 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
 
   // RequireAuth guarantees a user before this renders; the guard is just for type-safety.
   if (!user) return null;
-
-  const handleLogout = async () => {
-    await logout();
-    navigate("/", { replace: true });
-  };
 
   return (
     <div className="min-h-screen bg-bg text-fg">
@@ -170,7 +164,7 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
                 <UserAvatar user={user} className="h-9 w-9 text-sm" />
               </Link>
               <button
-                onClick={handleLogout}
+                onClick={() => void logout("/")}
                 title="Sign out"
                 className="rounded-lg p-2 text-muted transition hover:bg-surface2 hover:text-fg"
               >

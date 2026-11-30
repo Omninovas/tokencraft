@@ -1,5 +1,10 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import { api, ApiError, type ApiUser } from "./api";
+
+type SignOutStatus = "pending" | "failed" | null;
+type SignOutAttempt = { sessionId: string | null; destination?: "/"; request?: AbortController };
+const signOutTimeoutMs = 10_000;
 
 /**
  * Real auth state, backed by the api-gateway session cookie. Wraps the whole app;
@@ -13,10 +18,11 @@ type AuthContextValue = {
   /** Connected SSO providers ("google", …) from /me — login-method factoids in settings. */
   ssoProviders: string[];
   loading: boolean;
+  signOutStatus: SignOutStatus;
   login: (email: string, password: string) => Promise<ApiUser>;
   /** `invitation` (code or token) redeems an invite during signup — see api.signup. */
   signup: (email: string, password: string, displayName?: string, invitation?: string) => Promise<ApiUser>;
-  logout: () => Promise<void>;
+  logout: (destination?: "/") => Promise<void>;
   /** Re-fetch `/me` (e.g. after changing email so `email_verified` refreshes). */
   refresh: () => Promise<void>;
 };
@@ -25,6 +31,7 @@ const AuthCtx = createContext<AuthContextValue>({
   user: null,
   ssoProviders: [],
   loading: true,
+  signOutStatus: null,
   login: async () => {
     throw new Error("AuthProvider missing");
   },
@@ -38,9 +45,14 @@ const AuthCtx = createContext<AuthContextValue>({
 const signedOut = { user: null, ssoProviders: [] as string[] };
 
 export function AuthProvider({ children }: { children: ReactNode }) {
+  const navigate = useNavigate();
   const [session, setSession] = useState<Pick<AuthContextValue, "user" | "ssoProviders">>(signedOut);
   const [loading, setLoading] = useState(true);
+  const [signOutStatus, setSignOutStatus] = useState<SignOutStatus>(null);
+  const sessionId = useRef<string | null>(null);
   const sessionRead = useRef<AbortController | null>(null);
+  const signOutAttempt = useRef<SignOutAttempt | null>(null);
+  const sessionEvents = useRef<BroadcastChannel | null>(null);
 
   const cancelSessionRead = useCallback(() => {
     sessionRead.current?.abort();
@@ -48,16 +60,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const refresh = useCallback(async () => {
+    if (signOutAttempt.current) return;
     cancelSessionRead();
     const controller = new AbortController();
     sessionRead.current = controller;
     try {
       const result = await api.me(controller.signal);
       if (sessionRead.current === controller) {
+        sessionId.current = result.session_id;
         setSession({ user: result.user, ssoProviders: result.sso_providers });
       }
     } catch (error) {
       if (sessionRead.current === controller && error instanceof ApiError && error.status === 401) {
+        sessionId.current = null;
         setSession(signedOut);
       }
     } finally {
@@ -70,10 +85,39 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     void refresh();
-    return cancelSessionRead;
+    return () => {
+      cancelSessionRead();
+      signOutAttempt.current?.request?.abort();
+    };
   }, [cancelSessionRead, refresh]);
 
-  const signedIn = useCallback((user: ApiUser) => {
+  useEffect(() => {
+    if (typeof BroadcastChannel !== "function") return;
+    let channel: BroadcastChannel;
+    try { channel = new BroadcastChannel("tokencraft:session"); }
+    catch { return; }
+    sessionEvents.current = channel;
+    channel.onmessage = ({ data }) => {
+      if (typeof data !== "string" || signOutAttempt.current) return;
+      if (sessionId.current === data) {
+        cancelSessionRead();
+        sessionId.current = null;
+        setSession(signedOut);
+        setLoading(false);
+      } else if (!sessionId.current && sessionRead.current) {
+        // A probe started before the other tab signed out may still be returning.
+        void refresh();
+      }
+    };
+    return () => {
+      sessionEvents.current = null;
+      channel.close();
+    };
+  }, [cancelSessionRead, refresh]);
+
+  const signedIn = useCallback(({ user, session_id }: { user: ApiUser; session_id: string }) => {
+    if (signOutAttempt.current) return;
+    sessionId.current = session_id;
     setSession({ user, ssoProviders: [] });
     setLoading(false);
     // Login and signup return identity immediately. Fetch avatar and SSO details separately.
@@ -81,29 +125,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [refresh]);
 
   const login = useCallback(async (email: string, password: string) => {
-    const { user } = await api.login(email, password);
-    signedIn(user);
-    return user;
+    const result = await api.login(email, password);
+    signedIn(result);
+    return result.user;
   }, [signedIn]);
 
   const signup = useCallback(async (email: string, password: string, displayName?: string, invitation?: string) => {
-    const { user } = await api.signup(email, password, displayName, invitation);
-    signedIn(user);
-    return user;
+    const result = await api.signup(email, password, displayName, invitation);
+    signedIn(result);
+    return result.user;
   }, [signedIn]);
 
-  const logout = useCallback(async () => {
+  const logout = useCallback(async (destination?: "/") => {
+    const attempt = signOutAttempt.current ?? { sessionId: sessionId.current, destination };
+    if (attempt.request) return;
+    const request = new AbortController();
+    attempt.request = request;
+    signOutAttempt.current = attempt;
     cancelSessionRead();
+    sessionId.current = null;
+    setSession(signedOut);
+    setLoading(false);
+    setSignOutStatus("pending");
     try {
-      await api.logout();
-    } finally {
-      cancelSessionRead();
-      setSession(signedOut);
-      setLoading(false);
+      const signal = AbortSignal.any([request.signal, AbortSignal.timeout(signOutTimeoutMs)]);
+      const result = await api.logout(signal);
+      if (result?.ok !== true) throw new Error("Sign-out confirmation missing");
+    } catch (error) {
+      if (request.signal.aborted) return;
+      // A previous attempt may have revoked the session before its reply was lost.
+      if (!(error instanceof ApiError && error.status === 401)) {
+        attempt.request = undefined;
+        setSignOutStatus("failed");
+        return;
+      }
     }
-  }, [cancelSessionRead]);
+    if (request.signal.aborted) return;
+    if (attempt.sessionId) {
+      try { sessionEvents.current?.postMessage(attempt.sessionId); }
+      catch { /* The gateway has already confirmed sign-out. */ }
+    }
+    if (attempt.destination) navigate(attempt.destination, { replace: true });
+    signOutAttempt.current = null;
+    setSignOutStatus(null);
+  }, [cancelSessionRead, navigate]);
 
-  return <AuthCtx.Provider value={{ ...session, loading, login, signup, logout, refresh }}>{children}</AuthCtx.Provider>;
+  return <AuthCtx.Provider value={{ ...session, loading, signOutStatus, login, signup, logout, refresh }}>{children}</AuthCtx.Provider>;
 }
 
 export const useAuth = () => useContext(AuthCtx);

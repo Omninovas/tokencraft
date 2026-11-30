@@ -4,6 +4,7 @@ import { ThemeProvider } from "@/lib/theme";
 import { AuthProvider, useAuth } from "@/lib/auth";
 import { RequireAuth } from "@/components/RequireAuth";
 import { GuestOnly } from "@/components/GuestOnly";
+import { SignOutStatus } from "@/components/SignOutStatus";
 
 import MarketingLayout from "@/surfaces/marketing/MarketingLayout";
 import Landing from "@/surfaces/marketing/Landing";
@@ -74,7 +75,8 @@ function CompareRoute() {
 }
 
 function ProjectWorkspaceLayout() {
-  const { user, loading } = useAuth();
+  const { user, loading, signOutStatus } = useAuth();
+  if (signOutStatus) return null;
   if (loading) return <p className="p-8 text-muted" role="status">Loading…</p>;
   return user ? (
     <ThemeProvider surface="dashboard" defaultMode="dark"><DashboardLayout accountInQuery /></ThemeProvider>
@@ -104,6 +106,7 @@ function BillingRoute() {
 export default function App() {
   return (
     <AuthProvider>
+    <SignOutStatus />
     <Suspense fallback={<p className="p-8 text-muted" role="status">Loading…</p>}>
     <Routes>
       {/* ── Marketing + catalog (public) ── */}
@@ -215,14 +218,16 @@ export default function App() {
       </Route>
 
       {/* Instance administration */}
-      <Route
-        path="/admin"
-        element={
-          <ThemeProvider surface="admin" defaultMode="dark">
-            <Admin />
-          </ThemeProvider>
-        }
-      />
+      <Route element={<RequireAuth />}>
+        <Route
+          path="/admin"
+          element={
+            <ThemeProvider surface="admin" defaultMode="dark">
+              <Admin />
+            </ThemeProvider>
+          }
+        />
+      </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

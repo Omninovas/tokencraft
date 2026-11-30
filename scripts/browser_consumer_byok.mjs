@@ -216,6 +216,15 @@ try {
         ['Use my Fixture chat account']);
       await page.getByRole('link', { name: 'Connect Fixture chat' }).waitFor();
       console.log('PASS a deployed BYOK-only chat plugin appears in Playground with no hosted option');
+
+      await page.route((url) => url.pathname === '/v1/auth/logout', (route) => route.fulfill({ status: 503 }));
+      const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
+      await signOut.click();
+      await page.getByRole('alert').filter({ hasText: 'Sign-out could not be confirmed' }).waitFor();
+      await page.getByRole('button', { name: 'Retry sign out' }).waitFor();
+      assert.equal(await signOut.count(), 0);
+      assert.equal(await page.getByRole('heading', { name: 'Playground' }).count(), 0);
+      console.log('PASS failed sign-out withheld the private workspace and offered a retry');
     }
     await context.close();
   }
