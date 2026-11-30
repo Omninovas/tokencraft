@@ -2,7 +2,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from hashlib import sha256
 from itertools import count
 import json
@@ -134,7 +134,28 @@ def verify_checkout_authority(port, peer, directory, settings, owner):
                    (SELECT coalesce(sum(reserved_usd_nanos), 0) FROM gateway_credit_accounts WHERE account_id = :'account')
         """, account=account)
 
-    deny(hold("LOCK TABLE gateway_checkout_topups IN SHARE MODE;"),
+    @contextmanager
+    def hold_checkout_claims():
+        with hold("LOCK TABLE gateway_checkout_topups, gateway_checkout_events IN SHARE MODE;"):
+            def claims_waiting():
+                return int(sql("""
+                    SELECT count(*) FROM pg_stat_activity
+                    WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
+                      AND query LIKE '%FROM due WHERE%'
+                      AND (query LIKE '%UPDATE gateway_checkout_topups%'
+                           OR query LIKE '%UPDATE gateway_checkout_events%')
+                """))
+
+            # Run the owner check with the background pools of both replicas busy.
+            eventually(
+                lambda: claims_waiting() >= 4,
+                "checkout claims from both replicas to wait on the held tables",
+                timeout=5,
+            )
+            yield
+            assert claims_waiting() == 4, "checkout workers exceeded their database capacity"
+
+    deny(hold_checkout_claims(),
          "INSERT INTO gateway_checkout_topups", topups, "POST", intent)
     assert state() == "0|0|0|0|0|0"
 
@@ -184,7 +205,7 @@ def verify_checkout_authority(port, peer, directory, settings, owner):
         lambda: None, "forbidden",
     )
     assert state() == "1|1|1|1|2|0"
-    print("PASS checkout owner rechecks rolled back waiting writes and protected receipts; interrupted intents recovered once")
+    print("PASS busy checkout workers left room for owner rechecks, and interrupted intents recovered once")
 
 
 def verify_checkout_link_claim(port, peer, directory, owner):

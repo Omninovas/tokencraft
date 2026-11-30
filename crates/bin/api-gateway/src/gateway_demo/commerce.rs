@@ -74,6 +74,7 @@ pub(super) async fn capabilities(Extension(commerce): Extension<Commerce>) -> Js
 
 pub(super) struct Checkout {
     pool: db::PgPool,
+    worker_pool: db::PgPool,
     processors: Vec<Arc<dyn Processor>>,
     console: Url,
     accepting_new: bool,
@@ -145,8 +146,12 @@ impl Checkout {
             "checkout requires a canonical console origin"
         );
         Ok(Some(Arc::new(Self {
+            // Keep background reconciliation from taking all checkout connections.
             pool: PgPoolOptions::new()
-                .max_connections(4)
+                .max_connections(2)
+                .connect_lazy_with(checkout_database.clone()),
+            worker_pool: PgPoolOptions::new()
+                .max_connections(2)
                 .connect_lazy_with(checkout_database),
             processors,
             console,
@@ -190,7 +195,7 @@ impl Checkout {
                 .create(attempt(topup), return_url)
                 .await
                 .map_err(processor_error)?;
-            let mut tx = self.begin_settlement().await?;
+            let mut tx = Self::begin_settlement(&self.pool).await?;
             let stored =
                 store::store_link(&mut tx, topup, claim, &link.order, link.url.as_str()).await?;
             tx.commit().await?;
@@ -226,20 +231,24 @@ impl Checkout {
         )
         .await?
         {
-            self.process_refund(processor, &claim).await?;
+            Self::process_refund(&self.pool, processor, &claim).await?;
         }
         Ok(())
     }
 
-    async fn process_refund(&self, processor: &dyn Processor, claim: &ClaimedRefund) -> ApiResult<()> {
-        tokio::time::timeout(CLAIM_TIMEOUT, self.reconcile_refund(processor, claim))
+    async fn process_refund(
+        pool: &db::PgPool,
+        processor: &dyn Processor,
+        claim: &ClaimedRefund,
+    ) -> ApiResult<()> {
+        tokio::time::timeout(CLAIM_TIMEOUT, Self::reconcile_refund(pool, processor, claim))
             .await
             .context("checkout refund timed out")
             .map_err(processor_error)?
     }
 
     async fn reconcile_refund(
-        &self,
+        pool: &db::PgPool,
         processor: &dyn Processor,
         claim: &ClaimedRefund,
     ) -> ApiResult<()> {
@@ -260,14 +269,14 @@ impl Checkout {
             })
             .await
             .map_err(processor_error)?;
-        let mut tx = self.begin_settlement().await?;
+        let mut tx = Self::begin_settlement(pool).await?;
         store::observe_refund(&mut tx, claim, &refund.id, refund.state.as_str()).await?;
         tx.commit().await?;
         Ok(())
     }
 
-    async fn begin_settlement(&self) -> sqlx::Result<Transaction<'static, Postgres>> {
-        let mut tx = self.pool.begin().await?;
+    async fn begin_settlement(pool: &db::PgPool) -> sqlx::Result<Transaction<'static, Postgres>> {
+        let mut tx = pool.begin().await?;
         sqlx::query("SET LOCAL statement_timeout = '12s'")
             .execute(&mut *tx)
             .await?;
@@ -312,7 +321,7 @@ impl Checkout {
             if !readiness.accepts_work() {
                 break;
             }
-            let Some(claim) = store::claim_due_event(&self.pool, id, merchant).await? else {
+            let Some(claim) = store::claim_due_event(&self.worker_pool, id, merchant).await? else {
                 break;
             };
             match tokio::time::timeout(CLAIM_TIMEOUT, self.reconcile_event(processor, &claim)).await {
@@ -333,10 +342,10 @@ impl Checkout {
             if !readiness.accepts_work() {
                 break;
             }
-            let Some(claim) = store::claim_due_refund(&self.pool, id, merchant, None).await? else {
+            let Some(claim) = store::claim_due_refund(&self.worker_pool, id, merchant, None).await? else {
                 break;
             };
-            if let Err(error) = self.process_refund(processor, &claim).await {
+            if let Err(error) = Self::process_refund(&self.worker_pool, processor, &claim).await {
                 tracing::warn!(?error, "checkout refund will be retried");
             }
         }
@@ -350,7 +359,7 @@ impl Checkout {
     ) -> sqlx::Result<()> {
         let (id, merchant) = (processor.provider().id, processor.merchant());
         let event = &claim.event;
-        let row = store::find_order(&self.pool, id, merchant, &event.order_id).await?;
+        let row = store::find_order(&self.worker_pool, id, merchant, &event.order_id).await?;
         let hint = event.payment_id.as_deref();
         let (done, evidence) = match &row {
             Some(row)
@@ -370,7 +379,7 @@ impl Checkout {
             None => (false, None),
         };
 
-        let mut tx = self.begin_settlement().await?;
+        let mut tx = Self::begin_settlement(&self.worker_pool).await?;
         // Lock the still-current event before writing the journal. If the
         // posting fails, PostgreSQL rolls back the acknowledgement as well.
         if !store::finish_event(&mut tx, id, merchant, claim, done).await? {
@@ -721,7 +730,7 @@ pub(super) async fn refund(
     match hold {
         RefundHold::Unavailable => return Err(unavailable()),
         RefundHold::Existing => checkout.refresh_refund(processor, &row.id).await?,
-        RefundHold::Claimed(claim) => checkout.process_refund(processor, &claim).await?,
+        RefundHold::Claimed(claim) => Checkout::process_refund(&checkout.pool, processor, &claim).await?,
     }
     let row = find(&checkout, owner.account(), &id).await?;
     owner.recheck(&checkout).await?;

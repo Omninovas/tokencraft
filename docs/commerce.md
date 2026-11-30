@@ -14,6 +14,8 @@ Apply migrations to a disposable PostgreSQL database. The shared migration histo
 
 ### Select payment providers
 
+Budget four checkout database connections per configured process. Two serve checkout requests and two serve background payment and refund reconciliation.
+
 Set `TOKENCRAFT_CHECKOUT_PROCESSOR` to a single ID or a comma-separated list such as `stripe_test,square_sandbox,paypal_sandbox`. Earlier configurations that select only `fixture` or `square_sandbox` still work. The first processor is the default for new attempts. The console reads the enabled options with `GET /v1/billing/topups` and sends `processor` to `POST /v1/billing/topups`. API callers can omit it to use the default. Replaying an idempotency key keeps the original processor and merchant binding, regardless of provider order.
 
 TokenCraft records the processor return URL before sending the first link request and claims creation for up to one minute. If `POST /v1/billing/topups` returns HTTP 503, retry with the same key, pack, and processor. A replay can recover the original link using the recorded attempt and return URL. In the console, select the same pack and payment processor again. Keep the original console origin and processor settings available while outstanding attempts drain.
