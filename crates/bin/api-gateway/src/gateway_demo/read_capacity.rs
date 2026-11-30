@@ -2,6 +2,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc,
 };
+use std::time::Duration;
 
 use serde::Serialize;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -9,73 +10,136 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::{ApiError, ApiResult};
 
-// The API pool holds ten connections. Reserve the other slots for short reads,
-// admissions and worker activity when report queries are running.
-const MAX_REPORTS: usize = 4;
+// The API pool holds ten connections. Slow reads share four slots, and history
+// can use at most two of them.
+const MAX_READS: usize = 4;
+const MAX_HISTORY_READS: usize = 2;
+const CONNECTION_WAIT: Duration = Duration::from_secs(1);
 const REPORT_DEADLINE_MS: i32 = 8_000;
+const HISTORY_DEADLINE_MS: i32 = 4_000;
 
-struct Shared {
+struct Lane {
     permits: Arc<Semaphore>,
+    limit: usize,
     rejected: AtomicU64,
     timed_out: AtomicU64,
 }
 
+impl Lane {
+    fn new(limit: usize) -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(limit)),
+            limit,
+            rejected: AtomicU64::new(0),
+            timed_out: AtomicU64::new(0),
+        }
+    }
+
+    fn active(&self) -> usize {
+        self.limit - self.permits.available_permits()
+    }
+}
+
+struct Shared {
+    permits: Arc<Semaphore>,
+    usage: Lane,
+    history: Lane,
+}
+
 #[derive(Serialize)]
-pub(in crate::gateway_demo) struct ReportSignals {
+pub(super) struct ReadSignals {
     usage_reports_active: usize,
     usage_reports_capacity: usize,
     usage_reports_rejected_total: u64,
     usage_reports_timed_out_total: u64,
+    request_history_active: usize,
+    request_history_capacity: usize,
+    request_history_rejected_total: u64,
+    request_history_timed_out_total: u64,
 }
 
 #[derive(Clone)]
-pub(in crate::gateway_demo) struct ReportCapacity(Arc<Shared>);
+pub(super) struct ReadCapacity(Arc<Shared>);
 
-impl ReportCapacity {
-    pub(in crate::gateway_demo) fn new() -> Self {
+impl ReadCapacity {
+    pub(super) fn new() -> Self {
         Self(Arc::new(Shared {
-            permits: Arc::new(Semaphore::new(MAX_REPORTS)),
-            rejected: AtomicU64::new(0),
-            timed_out: AtomicU64::new(0),
+            permits: Arc::new(Semaphore::new(MAX_READS)),
+            usage: Lane::new(MAX_READS),
+            history: Lane::new(MAX_HISTORY_READS),
         }))
     }
 
-    pub(in crate::gateway_demo) fn signals(&self) -> ReportSignals {
-        ReportSignals {
-            usage_reports_active: MAX_REPORTS - self.0.permits.available_permits(),
-            usage_reports_capacity: MAX_REPORTS,
-            usage_reports_rejected_total: self.0.rejected.load(Ordering::Relaxed),
-            usage_reports_timed_out_total: self.0.timed_out.load(Ordering::Relaxed),
+    pub(super) fn signals(&self) -> ReadSignals {
+        let Shared { usage, history, .. } = &*self.0;
+        ReadSignals {
+            usage_reports_active: usage.active(),
+            usage_reports_capacity: usage.limit,
+            usage_reports_rejected_total: usage.rejected.load(Ordering::Relaxed),
+            usage_reports_timed_out_total: usage.timed_out.load(Ordering::Relaxed),
+            request_history_active: history.active(),
+            request_history_capacity: history.limit,
+            request_history_rejected_total: history.rejected.load(Ordering::Relaxed),
+            request_history_timed_out_total: history.timed_out.load(Ordering::Relaxed),
         }
     }
 
-    pub(in crate::gateway_demo) async fn read<T>(
+    pub(super) async fn usage<T>(
         &self,
         pool: &db::PgPool,
         query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
     ) -> ApiResult<T> {
-        let permit = Arc::clone(&self.0.permits).try_acquire_owned().map_err(|_| {
-            self.0.rejected.fetch_add(1, Ordering::Relaxed);
-            ApiError::UsageCapacity
-        })?;
-        let transaction = pool.begin_with("BEGIN READ ONLY").await?;
-        let mut report = ActiveReport {
-            transaction: Some(transaction),
-            permit: Some(permit),
+        self.read(pool, ReadKind::Usage, query).await
+    }
+
+    pub(super) async fn history<T>(
+        &self,
+        pool: &db::PgPool,
+        query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+    ) -> ApiResult<T> {
+        self.read(pool, ReadKind::History, query).await
+    }
+
+    async fn read<T>(
+        &self,
+        pool: &db::PgPool,
+        kind: ReadKind,
+        query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+    ) -> ApiResult<T> {
+        let (lane, deadline, timed_out) = match kind {
+            ReadKind::Usage => (&self.0.usage, REPORT_DEADLINE_MS, ApiError::UsageReportTimeout),
+            ReadKind::History => (&self.0.history, HISTORY_DEADLINE_MS, ApiError::RequestHistoryTimeout),
         };
-        let transaction = report.transaction.as_mut().expect("report transaction");
+        let reject = || {
+            lane.rejected.fetch_add(1, Ordering::Relaxed);
+            match kind {
+                ReadKind::Usage => ApiError::UsageCapacity,
+                ReadKind::History => ApiError::RequestHistoryCapacity,
+            }
+        };
+        let lane_permit = Arc::clone(&lane.permits).try_acquire_owned().map_err(|_| reject())?;
+        let shared_permit = Arc::clone(&self.0.permits).try_acquire_owned().map_err(|_| reject())?;
+        let transaction = tokio::time::timeout(CONNECTION_WAIT, pool.begin_with("BEGIN READ ONLY"))
+            .await.map_err(|_| reject())??;
+        let mut active = ActiveRead {
+            transaction: Some(transaction),
+            permits: Some((lane_permit, shared_permit)),
+        };
+        let transaction = active.transaction.as_mut().expect("read transaction");
         // Report windows and filter selectivity vary across calls using the same prepared query.
         sqlx::query(
             "SELECT set_config('statement_timeout',
                        LEAST($1, COALESCE(NULLIF(setting::int, 0), $1))::text, true),
-                    set_config('plan_cache_mode', 'force_custom_plan', true)
+                    set_config('plan_cache_mode', CASE WHEN $2 THEN 'force_custom_plan'
+                               ELSE current_setting('plan_cache_mode') END, true)
              FROM pg_settings WHERE name = 'statement_timeout'",
         )
-        .bind(REPORT_DEADLINE_MS)
+        .bind(deadline)
+        .bind(matches!(kind, ReadKind::Usage))
         .execute(&mut **transaction)
         .await?;
         let result = query(transaction).await;
-        report.finish().await?;
+        active.finish().await?;
         result.map_err(|error| {
             if error
                 .as_database_error()
@@ -83,8 +147,8 @@ impl ReportCapacity {
                 .as_deref()
                 == Some("57014")
             {
-                self.0.timed_out.fetch_add(1, Ordering::Relaxed);
-                ApiError::UsageReportTimeout
+                lane.timed_out.fetch_add(1, Ordering::Relaxed);
+                timed_out
             } else {
                 error.into()
             }
@@ -92,28 +156,34 @@ impl ReportCapacity {
     }
 }
 
-struct ActiveReport {
-    transaction: Option<Transaction<'static, Postgres>>,
-    permit: Option<OwnedSemaphorePermit>,
+#[derive(Clone, Copy)]
+enum ReadKind {
+    Usage,
+    History,
 }
 
-impl ActiveReport {
+struct ActiveRead {
+    transaction: Option<Transaction<'static, Postgres>>,
+    permits: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
+}
+
+impl ActiveRead {
     async fn finish(mut self) -> sqlx::Result<()> {
         self.transaction
             .take()
-            .expect("report transaction")
+            .expect("read transaction")
             .rollback()
             .await
     }
 }
 
-impl Drop for ActiveReport {
+impl Drop for ActiveRead {
     fn drop(&mut self) {
-        if let (Some(transaction), Some(permit)) = (self.transaction.take(), self.permit.take()) {
+        if let (Some(transaction), Some(permits)) = (self.transaction.take(), self.permits.take()) {
             // PostgreSQL may still be running the statement after the client leaves.
             tokio::spawn(async move {
                 let _ = transaction.rollback().await;
-                drop(permit);
+                drop(permits);
             });
         }
     }
@@ -137,13 +207,13 @@ mod tests {
             .execute(&mut *holder)
             .await
             .unwrap();
-        let capacity = ReportCapacity::new();
+        let capacity = ReadCapacity::new();
         let report = tokio::spawn({
             let pool = pool.clone();
             let capacity = capacity.clone();
             async move {
                 capacity
-                    .read(&pool, async |connection| {
+                    .usage(&pool, async |connection| {
                         let plan: String = sqlx::query_scalar("SHOW plan_cache_mode")
                             .fetch_one(&mut *connection)
                             .await?;

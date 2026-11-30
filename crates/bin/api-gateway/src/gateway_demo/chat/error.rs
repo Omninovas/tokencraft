@@ -182,7 +182,8 @@ impl From<ApiError> for ChatError {
                 "service_unavailable",
                 message,
             ),
-            ApiError::UsageCapacity | ApiError::UsageReportTimeout => (
+            ApiError::UsageCapacity | ApiError::UsageReportTimeout
+            | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout => (
                 error.status(), error.code(), error.message().into(),
             ),
             ApiError::ExportCapacity => (

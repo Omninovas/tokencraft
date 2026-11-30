@@ -49,13 +49,12 @@ The collector uses Python 3.11+ with SQLite JSON support. DB sampling also needs
 | **gpu** | GPU count, max utilization and temperature, and summed used/free framebuffer memory | Attach an NVIDIA DCGM Exporter **GET /metrics** URL to a compute target by **gpu_for**. Expose it on a private network. The collector reads bounded physical GPU series and omits device identifiers. |
 
 On API and combined replicas, **Capacity and checks** shows occupied Usage
-report slots and cumulative rejections and timeouts since process start.
-The authenticated Prometheus feed exports `tokencraft_monitor_usage_reports_active`
-and `tokencraft_monitor_usage_reports_capacity` as gauges, and
-`tokencraft_monitor_usage_reports_rejected_total` and
-`tokencraft_monitor_usage_reports_timed_out_total` as counters. Use an
-increase over a time window to account for process restarts. An older API or
-worker-only replica has no report series.
+and request history slots, along with cumulative rejections and timeouts.
+The two workloads share four slots. History can use up to two.
+The authenticated Prometheus feed exports the `_active` and `_capacity`
+gauges and the `_rejected_total` and `_timed_out_total` counters under
+`tokencraft_monitor_usage_reports` and `tokencraft_monitor_request_history`.
+Use an increase over a time window to account for process restarts.
 
 All probes use GET, enforce verified HTTPS for remote endpoints, and decline redirects. For local development, literal loopback HTTP is supported. The plugin endpoint uses **Authorization: Bearer** with the plugin-specific monitor token. Wrong or missing tokens return **401** when enabled. A plugin should advertise readiness only after its local server and required state are initialized. The probe credential is independent of the gateway's submission and polling credential. The endpoint performs no provider call.
 

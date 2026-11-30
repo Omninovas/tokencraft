@@ -141,6 +141,11 @@ function displayTargets() {
           "report rejections " + value(signals.usage_reports_rejected_total),
           "report timeouts " + value(signals.usage_reports_timed_out_total));
       }
+      if (signals.request_history_capacity != null) {
+        parts.push("history " + signals.request_history_active + " / " + signals.request_history_capacity,
+          "history rejections " + value(signals.request_history_rejected_total),
+          "history timeouts " + value(signals.request_history_timed_out_total));
+      }
       if (signals.expected_models != null)
         parts.push((signals.expected_models - signals.missing_models) + " / " + signals.expected_models + " models");
       if (signals.gpu_count != null) {

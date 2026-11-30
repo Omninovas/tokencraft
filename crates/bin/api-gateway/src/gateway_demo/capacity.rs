@@ -12,7 +12,7 @@ use super::{
     process::ProcessRole,
     providers::{ProviderRuntime, MAX_PROVIDER_TASKS, MAX_SSE_READERS},
     readiness::{Readiness, SetupChecks},
-    usage::{ReportCapacity, ReportSignals},
+    read_capacity::{ReadCapacity, ReadSignals},
 };
 
 type ProbeMac = Hmac<Sha256>;
@@ -73,7 +73,7 @@ pub(super) struct Signals {
     provider_tasks: Option<usize>,
     provider_capacity: Option<usize>,
     #[serde(flatten)]
-    usage_reports: Option<ReportSignals>,
+    reads: Option<ReadSignals>,
     local_bindings: Vec<String>,
     connector_bindings: Vec<String>,
     poll_bindings: Vec<String>,
@@ -84,7 +84,7 @@ pub(super) async fn inspect(
     Extension(access): Extension<Arc<Access>>,
     Extension(readiness): Extension<Arc<Readiness>>,
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
-    Extension(report_capacity): Extension<ReportCapacity>,
+    Extension(read_capacity): Extension<ReadCapacity>,
     headers: HeaderMap,
 ) -> Result<Json<Signals>, StatusCode> {
     if !access.authorizes(&headers) {
@@ -108,7 +108,7 @@ pub(super) async fn inspect(
         sse_capacity: streams.map(|_| MAX_SSE_READERS),
         provider_tasks: worker.map(|_| readiness.provider_tasks()),
         provider_capacity: worker.map(|_| MAX_PROVIDER_TASKS),
-        usage_reports: role.serves_api().then(|| report_capacity.signals()),
+        reads: role.serves_api().then(|| read_capacity.signals()),
         local_bindings: worker
             .map(|runtime| runtime.local_binding_digests().map(str::to_owned).collect())
             .unwrap_or_default(),

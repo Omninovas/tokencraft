@@ -16,6 +16,7 @@ use super::super::{
     providers::ProviderRuntime,
     quote::{QuoteInput, Workload},
     quote_seals::{self, QuoteSeals},
+    read_capacity::ReadCapacity,
     requests::{self, AdmissionInput, NativeProviderResult, QuoteSelection, RequestStatus, RequestView},
     routing_policy::Policies,
     usage,
@@ -199,7 +200,7 @@ pub(super) struct Gateway {
     pub catalog: Arc<CatalogStore>,
     pub quote_seals: Arc<QuoteSeals>,
     pub providers: Option<Arc<ProviderRuntime>>,
-    pub report_capacity: usage::ReportCapacity,
+    pub read_capacity: ReadCapacity,
 }
 
 impl Gateway {
@@ -328,7 +329,7 @@ impl Gateway {
     ) -> ApiResult<ScopedRead<RequestPage>> {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let scope = query.client_scope(&access)?;
-        let page = handlers::history(&self.state.pool, scope, &query).await?;
+        let page = handlers::history(&self.state.pool, &self.read_capacity, scope, &query).await?;
         let requests = page.requests.into_iter()
             .map(|request| self.status_view(&access, request, true))
             .collect::<ApiResult<_>>()?;
@@ -380,7 +381,7 @@ impl Gateway {
 
     pub async fn usage(&self, grant: &Grant, input: usage::UsageQuery) -> ApiResult<usage::UsageReport> {
         let access = self.access(grant, Permission::ReadUsage).await?;
-        usage::report_for(&self.state.pool, &self.report_capacity, &access, input).await
+        usage::report_for(&self.state.pool, &self.read_capacity, &access, input).await
     }
 
     pub async fn access(&self, grant: &Grant, permission: Permission) -> ApiResult<Access> {

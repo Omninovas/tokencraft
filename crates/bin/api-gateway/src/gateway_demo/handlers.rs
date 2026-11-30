@@ -14,6 +14,7 @@ use super::catalog::{alternate_model_id, public_model_id, valid_identifier, Cata
 use super::catalog_refresh::CatalogStore;
 use super::providers::ProviderRuntime;
 use super::quote::{Quote, QuoteInput};
+use super::read_capacity::ReadCapacity;
 use super::routing_policy::Policies;
 use super::requests::{
     self, AcceptedRequest, CostState, ModelRequestView, NativeProviderResult, RequestEvents,
@@ -586,11 +587,12 @@ fn request_diagnostic_schema() -> utoipa::openapi::Object {
 
 pub(super) async fn model_list(
     state: State<AppState>,
+    capacity: Extension<ReadCapacity>,
     caller: GatewayCaller,
     query: Query<HistoryQuery>,
     headers: HeaderMap,
 ) -> ApiResult<Json<ModelRequestPage>> {
-    let Json(page) = list(state, caller, query, headers).await?;
+    let Json(page) = list(state, capacity, caller, query, headers).await?;
     Ok(Json(ModelRequestPage {
         requests: page.requests.into_iter().map(Into::into).collect(),
         next_after: page.next_after,
@@ -606,11 +608,14 @@ pub(super) async fn model_list(
     params(HistoryQuery),
     responses(
         (status = 200, description = "Page of stored requests with cost evidence and lifecycle status.", body = RequestPage),
+        (status = 503, description = "History capacity is busy or the query exceeded its deadline.", body = crate::error::GatewayError,
+         headers(("Retry-After" = u8, description = "Seconds to wait when the replica's history slots are busy."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
 pub async fn list(
     State(state): State<AppState>,
+    Extension(capacity): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(mut query): Query<HistoryQuery>,
     headers: HeaderMap,
@@ -621,13 +626,14 @@ pub async fn list(
     };
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let scope = query.client_scope(&access)?;
-    let page = history(&state.pool, scope, &query).await?;
+    let page = history(&state.pool, &capacity, scope, &query).await?;
     access::ReadRecheck { state: &state, headers }.confirm(scope, Permission::ReadRequests).await?;
     Ok(Json(page))
 }
 
 pub(super) async fn history(
     pool: &db::PgPool,
+    capacity: &ReadCapacity,
     scope: db_queries::gateway_requests::RequestScope<'_>,
     query: &HistoryQuery,
 ) -> ApiResult<RequestPage> {
@@ -674,34 +680,31 @@ pub(super) async fn history(
             ))
         }
     };
-    let rows = list_requests(
-        pool,
-        scope,
-        RequestFilter {
-            after: after.as_ref(),
-            app_ref,
-            api_key_ref,
-            credential_id,
-            api_key_unattributed: query.api_key_unattributed,
-            client_unattributed: query.client_unattributed,
-            app_unattributed: query.app_unattributed,
-            trace_id,
-            model,
-            alternate_model: if query.exact_model {
-                None
-            } else {
-                model.and_then(alternate_model_id)
-            },
-            provider: query.provider.as_ref().map(Provider::as_str),
-            status: query.status,
-            cost_state: query.cost_state,
-            diagnostic: query.diagnostic,
-            from,
-            to,
+    let filter = RequestFilter {
+        after: after.as_ref(),
+        app_ref,
+        api_key_ref,
+        credential_id,
+        api_key_unattributed: query.api_key_unattributed,
+        client_unattributed: query.client_unattributed,
+        app_unattributed: query.app_unattributed,
+        trace_id,
+        model,
+        alternate_model: if query.exact_model {
+            None
+        } else {
+            model.and_then(alternate_model_id)
         },
-        (PAGE_SIZE + 1) as i64,
-    )
-    .await?;
+        provider: query.provider.as_ref().map(Provider::as_str),
+        status: query.status,
+        cost_state: query.cost_state,
+        diagnostic: query.diagnostic,
+        from,
+        to,
+    };
+    let rows = capacity.history(pool, async |connection| {
+        list_requests(connection, scope, filter, (PAGE_SIZE + 1) as i64).await
+    }).await?;
     let next_after = (rows.len() > PAGE_SIZE).then(|| rows[PAGE_SIZE - 1].id.clone());
     let requests = rows
         .into_iter()

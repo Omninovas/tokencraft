@@ -10,12 +10,10 @@ use serde::{Deserialize, Serialize};
 
 use super::access::{self, Access, GatewayCaller, Permission, ScopeQuery};
 use super::catalog::{alternate_model_id, valid_identifier, Provider};
+use super::read_capacity::ReadCapacity;
 use super::requests::validate_app_ref;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
-
-mod capacity;
-pub(super) use capacity::{ReportCapacity, ReportSignals};
 
 const DEFAULT_PAGE_SIZE: u16 = 50;
 const MAX_REPORT_DAYS: u16 = 92;
@@ -218,7 +216,7 @@ impl UsageReport {
 )]
 pub async fn report(
     State(state): State<AppState>,
-    Extension(capacity): Extension<ReportCapacity>,
+    Extension(capacity): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(mut query): Query<UsageQuery>,
     headers: HeaderMap,
@@ -237,7 +235,7 @@ pub async fn report(
 
 pub(super) async fn report_for(
     pool: &db::PgPool,
-    capacity: &ReportCapacity,
+    capacity: &ReadCapacity,
     access: &Access,
     query: UsageQuery,
 ) -> ApiResult<UsageReport> {
@@ -278,7 +276,7 @@ pub(super) async fn report_for(
         after_unattributed,
     };
     let mut rows = capacity
-        .read(pool, async |connection| {
+        .usage(pool, async |connection| {
             report_usage(connection, scope, filter, i64::from(page_size) + 2).await
         })
         .await?

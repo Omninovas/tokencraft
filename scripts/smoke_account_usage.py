@@ -358,6 +358,56 @@ def verify_usage_capacity(port, directory, settings, owner, scope, request_id, s
     print("PASS private probe tracked report occupancy, rejections, and timeouts while request traffic stayed ready")
 
 
+def verify_history_capacity(port, directory, settings, owner, scope):
+    _, lock, waiting = project_fixture_database(directory, settings)
+    query = "?" + urlencode(scope)
+    requests = "/v1/requests" + query
+    models = "/v1/model-requests" + query
+    usage = "/v1/usage" + query
+    projects = "/v1/projects?" + urlencode({"account_id": scope["account_id"]})
+    expected, _ = call(port, requests, 200, headers=owner)
+    assert expected["requests"]
+
+    def signals():
+        token = {"Authorization": "Bearer " + settings["TOKENCRAFT_CAPACITY_TOKEN"]}
+        payload, headers = call(port, "/internal/capacity", 200, headers=token, timeout=2)
+        assert_private_response(headers)
+        history = tuple(payload["request_history_" + field]
+                        for field in ("active", "capacity", "rejected_total", "timed_out_total"))
+        return history, payload["usage_reports_active"]
+
+    (active, capacity, rejected, timed_out), reports = signals()
+    assert (active, capacity, reports) == (0, 2, 0)
+    with ThreadPoolExecutor(max_workers=4) as clients:
+        with lock("LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+            started = monotonic()
+            pages = [clients.submit(call, port, path, 503, headers=owner, timeout=8) for path in (requests, models)]
+            waiting("WITH page AS MATERIALIZED", minimum=2)
+            busy, headers = call(port, models, 503, headers=owner, timeout=2)
+            assert busy["error"]["code"] == "request_history_capacity" and headers["Retry-After"] == "2"
+            assert_private_response(headers)
+            call(port, requests + "&from=2026-01-01", 400, headers=owner, timeout=2)
+            reports = [clients.submit(call, port, usage, 200, headers=owner, timeout=10) for _ in range(2)]
+            waiting("WITH scoped_requests AS", minimum=2)
+            excess, headers = call(port, usage, 503, headers=owner, timeout=2)
+            assert excess["error"]["code"] == "usage_capacity" and headers["Retry-After"] == "2"
+            assert_private_response(headers)
+            assert signals() == ((2, 2, rejected + 1, timed_out), 2)
+            call(port, "/ready", 200, timeout=2)
+            call(port, projects, 200, headers=owner, timeout=2)
+            for page in pages:
+                error, headers = page.result(timeout=6)
+                assert error["error"]["code"] == "request_history_timeout" and "requests" not in error
+                assert "Retry-After" not in headers
+                assert_private_response(headers)
+            assert 3.8 <= monotonic() - started < 7
+        assert all(report.result(timeout=4)[0]["totals"]["requests"] == len(expected["requests"]) for report in reports)
+    assert call(port, requests, 200, headers=owner)[0] == expected
+    history, reports = signals()
+    assert history == (0, 2, rejected + 1, timed_out + 2) and reports == 0
+    print("PASS both history routes shared two slots, timed out under a database lock, and left capacity for Usage and project reads")
+
+
 def verify_staff_usage_authority(port, directory, settings, owner, revoke):
     _, lock, waiting = project_fixture_database(directory, settings)
     with ThreadPoolExecutor(max_workers=1) as clients:
@@ -717,6 +767,7 @@ def verify(gateway, admin, directory, settings, owner, account, project):
 
         verify_usage_capacity(port, directory, settings, owner, scope, first["id"],
                               lambda: submit_as_owner("Synthetic submission while reports wait"))
+        verify_history_capacity(port, directory, settings, owner, scope)
         verify_staff_usage_authority(port, directory, settings, owner,
                                      lambda: command(admin, "staff", "revoke", user_id, cwd=directory, env=settings))
         get(admin_path, owner, 403)

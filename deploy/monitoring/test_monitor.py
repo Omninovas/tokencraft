@@ -159,12 +159,14 @@ class Sources(unittest.TestCase):
         with self.assertRaises(ValueError):
             replica_sample(payload, "gateway")
 
-    def test_usage_report_signals_export_known_aggregate_metrics(self):
+    def test_read_capacity_signals_export_known_aggregate_metrics(self):
         target = {"id": "gateway-a", "cell": "lab", "kind": "gateway",
                   "url": "http://127.0.0.1:4000/internal/capacity", "token": "fixture"}
         original = {"ready": True, "role": "api"}
-        reports = {"usage_reports_active": 4, "usage_reports_capacity": 4,
-                   "usage_reports_rejected_total": 21, "usage_reports_timed_out_total": 2}
+        reports = {"usage_reports_active": 2, "usage_reports_capacity": 4,
+                   "usage_reports_rejected_total": 21, "usage_reports_timed_out_total": 2,
+                   "request_history_active": 2, "request_history_capacity": 2,
+                   "request_history_rejected_total": 3, "request_history_timed_out_total": 1}
 
         def probe(payload):
             return observe_target(target, lambda *_: (200, json.dumps(payload).encode()))[0]
@@ -186,7 +188,8 @@ class Sources(unittest.TestCase):
         self.assertEqual(older["status"], "up")
         self.assertTrue(reports.keys().isdisjoint(older["signals"]))
         for invalid in ({"usage_reports_active": 5}, {"usage_reports_capacity": None},
-                        {"usage_reports_rejected_total": True}, {"usage_reports_timed_out_total": -1}):
+                        {"usage_reports_rejected_total": True}, {"usage_reports_timed_out_total": -1},
+                        {"request_history_active": 3}, {"request_history_timed_out_total": -1}):
             self.assertEqual(probe({**original, **reports, **invalid})["status"], "unknown")
         with self.assertRaisesRegex(ValueError, "requires an API role"):
             replica_sample(json.dumps({**original, **reports, "role": "worker"}), "worker")

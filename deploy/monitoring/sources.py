@@ -24,8 +24,9 @@ INSTANCE_ID = re.compile(r"[0-9a-f]{32}")
 BINDING_KINDS = ("local", "connector", "poll", "lookup")
 KINDS = {"gateway", "worker", "combined", "plugin", "compute", "upstream", "gpu"}
 REPLICA_ROLES = {"gateway": "api", "worker": "worker", "combined": "combined"}
-USAGE_REPORT_GAUGES = ("usage_reports_active", "usage_reports_capacity")
-USAGE_REPORT_COUNTERS = ("usage_reports_rejected_total", "usage_reports_timed_out_total")
+READ_CAPACITY_PREFIXES = ("usage_reports", "request_history")
+READ_CAPACITY_GAUGES = ("active", "capacity")
+READ_CAPACITY_COUNTERS = ("rejected_total", "timed_out_total")
 CHECKS = {"database", "migrations", "worker", "provider_worker", "artifact_storage"}
 CHECK_STATES = {"checking", "ready", "unavailable", "not_configured", "external"}
 DRAIN_COUNTS = ("unresolved_requests", "active_workflows", "pending_webhooks")
@@ -337,13 +338,16 @@ def replica_sample(payload, kind):
     result = {}
     for key in ("sse_readers", "sse_capacity", "provider_tasks", "provider_capacity"):
         result[key] = None if value.get(key) is None else require_int(value[key], key, 0, 65536)
-    if any(key in value for key in (*USAGE_REPORT_GAUGES, *USAGE_REPORT_COUNTERS)):
+    for prefix in READ_CAPACITY_PREFIXES:
+        fields = tuple(f"{prefix}_{name}" for name in (*READ_CAPACITY_GAUGES, *READ_CAPACITY_COUNTERS))
+        if not any(key in value for key in fields):
+            continue
         if kind == "worker":
-            raise ValueError("report capacity requires an API role")
-        active, capacity = USAGE_REPORT_GAUGES
+            raise ValueError("read capacity requires an API role")
+        active, capacity, *counters = fields
         result[capacity] = require_int(value.get(capacity), capacity, 1, 65536)
         result[active] = require_int(value.get(active), active, 0, result[capacity])
-        for key in USAGE_REPORT_COUNTERS:
+        for key in counters:
             result[key] = require_int(value.get(key), key, 0, 2**53 - 1)
     instance_id = value.get("instance_id")
     if instance_id is not None:

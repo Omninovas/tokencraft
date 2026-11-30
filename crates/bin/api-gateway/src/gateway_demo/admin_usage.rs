@@ -10,7 +10,7 @@ use self::report::{AccountUsage, AdminWindow, KeyUsage, ProjectUsage};
 use ids::{AccountId, ApiKeyId, GatewayProjectId, GatewayProjectKeyId};
 use serde::{Deserialize, Serialize};
 
-use super::{access::{parse_id, recheck_staff}, usage::{ReportCapacity, ReportWindow}};
+use super::{access::{parse_id, recheck_staff}, read_capacity::ReadCapacity, usage::ReportWindow};
 use crate::{error::{ApiError, ApiResult}, middleware::AuthContext, state::AppState};
 
 const PAGE_SIZE: usize = 40;
@@ -73,7 +73,7 @@ fn require_operator(auth: &AuthContext) -> ApiResult<()> {
 )]
 pub async fn accounts(
     State(state): State<AppState>,
-    Extension(capacity): Extension<ReportCapacity>,
+    Extension(capacity): Extension<ReadCapacity>,
     auth: AuthContext,
     Query(query): Query<AdminQuery>,
 ) -> ApiResult<PageResponse<AccountUsage>> {
@@ -81,7 +81,7 @@ pub async fn accounts(
     let after = query.after.as_deref().map(|id| parse_id::<AccountId>(id, "after")).transpose()?;
     let window = query.window()?;
     let rows = capacity
-        .read(&state.pool, async |connection| {
+        .usage(&state.pool, async |connection| {
             report::accounts(connection, window, after.as_ref().map(AccountId::as_str), (PAGE_SIZE + 1) as i64).await
         })
         .await?;
@@ -97,7 +97,7 @@ pub async fn accounts(
 )]
 pub async fn projects(
     State(state): State<AppState>,
-    Extension(capacity): Extension<ReportCapacity>,
+    Extension(capacity): Extension<ReadCapacity>,
     auth: AuthContext,
     Path(account): Path<String>,
     Query(query): Query<AdminQuery>,
@@ -107,7 +107,7 @@ pub async fn projects(
     let after = query.after.as_deref().map(|id| parse_id::<GatewayProjectId>(id, "after")).transpose()?;
     let window = query.window()?;
     let rows = capacity
-        .read(&state.pool, async |connection| {
+        .usage(&state.pool, async |connection| {
             report::projects(connection, &account, window, after.as_ref().map(GatewayProjectId::as_str), (PAGE_SIZE + 1) as i64).await
         })
         .await?;
@@ -123,7 +123,7 @@ pub async fn projects(
 )]
 pub async fn keys(
     State(state): State<AppState>,
-    Extension(capacity): Extension<ReportCapacity>,
+    Extension(capacity): Extension<ReadCapacity>,
     auth: AuthContext,
     Path((account, project)): Path<(String, String)>,
     Query(query): Query<AdminQuery>,
@@ -136,7 +136,7 @@ pub async fn keys(
     }
     let window = query.window()?;
     let rows = capacity
-        .read(&state.pool, async |connection| {
+        .usage(&state.pool, async |connection| {
             report::keys(connection, &account, &project, window, query.after.as_deref(), (PAGE_SIZE + 1) as i64).await
         })
         .await?;

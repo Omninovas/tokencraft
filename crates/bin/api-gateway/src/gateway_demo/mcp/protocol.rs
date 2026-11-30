@@ -15,7 +15,7 @@ use utoipa::{IntoParams, PartialSchema};
 use super::{oauth, tools::Gateway, SharedSettings};
 use super::super::{
     access::Permission, catalog::Provider, catalog_refresh::CatalogStore, handlers::HistoryQuery,
-    providers::ProviderRuntime, quote_seals::QuoteSeals, usage::{GroupBy, ReportCapacity, UsageQuery},
+    providers::ProviderRuntime, quote_seals::QuoteSeals, read_capacity::ReadCapacity, usage::{GroupBy, UsageQuery},
 };
 use crate::{error::{ApiError, ApiResult}, state::AppState};
 
@@ -56,7 +56,7 @@ pub(super) async fn handle(
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Extension(quote_seals): Extension<Arc<QuoteSeals>>,
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
-    Extension(report_capacity): Extension<ReportCapacity>,
+    Extension(read_capacity): Extension<ReadCapacity>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
@@ -130,7 +130,7 @@ pub(super) async fn handle(
             }
             let empty = json!({});
             let args = params.get("arguments").unwrap_or(&empty);
-            let gateway = Gateway { state, catalog, providers, quote_seals, report_capacity };
+            let gateway = Gateway { state, catalog, providers, quote_seals, read_capacity };
             tool.call(id, &gateway, &settings, &grant, &headers, args).await
         }
         _ => error(Some(id), -32601, "Method not found"),
@@ -455,7 +455,8 @@ fn tool_result<T: Serialize>(id: ValueId, outcome: ApiResult<T>) -> Response {
                     crate::error::ADMISSIONS_PAUSED_MESSAGE,
                 ),
                 ApiError::ProviderCredentialUnavailable => crate::error::PROVIDER_CREDENTIAL_MESSAGE.into(),
-                ApiError::UsageCapacity | ApiError::UsageReportTimeout => error.message().into(),
+                ApiError::UsageCapacity | ApiError::UsageReportTimeout
+                | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout => error.message().into(),
                 ApiError::ExportCapacity => crate::error::EXPORT_CAPACITY_MESSAGE.into(),
                 ApiError::ArtifactDownloadCapacity => crate::error::ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE.into(),
                 ApiError::PasswordCapacity => crate::error::PASSWORD_CAPACITY_MESSAGE.into(),

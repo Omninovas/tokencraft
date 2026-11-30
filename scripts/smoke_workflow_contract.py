@@ -1452,6 +1452,24 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
         assert delegated.result(timeout=6)[0]["result"]["structuredContent"]["totals"] == report["totals"]
     print("PASS MCP and HTTP Usage share one replica's report capacity and recover together")
 
+    history_url = "/v1/requests?" + urlencode({"account_id": account, "project_id": project})
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        with hold_database_locks((*psql, "-q"), directory, pg_env,
+                                 "LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+            read = clients.submit(call, port, history_url, 200, headers=session, timeout=8)
+            delegated = clients.submit(tool, active, "list_requests", 200)
+            wait_for_reads("gateway_usage_observations", "WITH page AS MATERIALIZED", minimum=2)
+            http_busy, headers = call(port, history_url, 503, headers=session, timeout=2)
+            assert http_busy["error"]["code"] == "request_history_capacity" and headers["Retry-After"] == "2"
+            assert_private_response(headers)
+            mcp_busy, headers = tool(active, "list_requests", 200)
+            assert_private_response(headers)
+            assert mcp_busy["result"]["isError"] and "structuredContent" not in mcp_busy["result"]
+            assert mcp_busy["result"]["content"][0]["text"] == "request history is busy. Retry after 2 seconds."
+        assert any(row["id"] == request_id for row in read.result(timeout=4)[0]["requests"])
+        assert any(row["request_id"] == request_id for row in delegated.result(timeout=4)[0]["result"]["structuredContent"]["requests"])
+    print("PASS MCP and HTTP request history share slots, report backpressure, and recover the same scoped request")
+
     expiry = directory / "mcp-result-expiry.sql"
     expiry.write_text("""
         UPDATE gateway_provider_runs SET result_expires_at = clock_timestamp() - interval '1 second'
@@ -3061,6 +3079,8 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
         exported, _ = call(port, "/metrics", 200, headers=auth)
         assert b'tokencraft_monitor_usage_reports_capacity{cell="fixture",target="fixture-api",kind="gateway"} 4' in exported
         assert b'tokencraft_monitor_usage_reports_capacity{cell="fixture",target="fixture-worker"' not in exported
+        assert b'tokencraft_monitor_request_history_capacity{cell="fixture",target="fixture-api",kind="gateway"} 2' in exported
+        assert b'tokencraft_monitor_request_history_capacity{cell="fixture",target="fixture-worker"' not in exported
         assert b"tokencraft_monitor_workflow_outcome_succeeded" in exported
         assert b'tokencraft_monitor_compute_rate_limited{cell="fixture",target="fixture-primary"} 1' in exported
         overview, _ = call(port, "/api/overview", 200, headers=auth)
