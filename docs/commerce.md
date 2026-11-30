@@ -66,6 +66,8 @@ The [payment plugin guide](../plugins/providers/payment/README.md) describes the
 
 ## Pause and recover
 
+Payment event and refund workers claim independently. They stop taking new work when the gateway loses database readiness or receives a shutdown signal. Claimed work shares the gateway's 18-second shutdown drain window. A replacement replica can recover work after its lease expires.
+
 Set `TOKENCRAFT_PAUSE_NEW_CHECKOUTS=true` on all API replicas and use the existing managed-admission pause. Keep the processor configuration and checkout login available while prior top-ups, refunds and inference holds drain. The checkout pause permits retrying a recorded intent. Reconcile all outstanding attempts and retained webhook observations before turning the commerce setting off. Keep the database and processor references for audit and recovery. Activate production with a separate verified database and compatible migration lineage.
 
 ## Verify both modes from one build

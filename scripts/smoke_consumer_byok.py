@@ -236,21 +236,39 @@ def verify_checkout_link_claim(port, peer, directory, owner):
     print("PASS checkout link creation had one claimant and recovered the original attempt and return URL across replicas")
 
 
+def new_fixture_topup(port):
+    headers, account, _ = provision(port)
+    scope = "?" + urlencode({"account_id": account})
+    topup, _ = call(port, "/v1/billing/topups" + scope, 200, method="POST",
+                    headers={**headers, "Idempotency-Key": "fixture-topup"},
+                    body={"amount_cents": 1000, "processor": "fixture"})
+    return account, topup["id"], headers, scope
+
+
+def enqueue_fixture_payment(sql, id):
+    sql("""
+        INSERT INTO gateway_checkout_events (processor, merchant, event_id, order_id, payment_id)
+        VALUES ('fixture', 'tokencraft-test', :'id', :'id', 'fixture-' || :'id')
+    """, id=id)
+
+
+def reserve_fixture_refund(port, sql):
+    account, id, headers, scope = new_fixture_topup(port)
+    path = f"/v1/billing/topups/{id}"
+    credited, _ = call(port, path + "/confirm-fixture" + scope, 200, method="POST", headers=headers)
+    assert credited["status"] == "credited"
+    assert sql("""
+        BEGIN;
+        SELECT gateway_checkout_hold_refund(:'id', :'account');
+        UPDATE gateway_checkout_topups SET refund_retry_at = clock_timestamp() + interval '1 hour'
+        WHERE id = :'id';
+        COMMIT
+    """, id=id, account=account) == "pending"
+    return account, id, path, scope, headers
+
+
 def verify_checkout_inbox(port, directory, owner):
     sql, hold = credential_fixture_database(directory, owner)
-
-    def new_topup():
-        headers, account, _ = provision(port)
-        topup, _ = call(port, "/v1/billing/topups?" + urlencode({"account_id": account}),
-                        200, method="POST", headers={**headers, "Idempotency-Key": "inbox-claim"},
-                        body={"amount_cents": 1000, "processor": "fixture"})
-        return account, topup["id"]
-
-    def enqueue(id):
-        sql("""
-            INSERT INTO gateway_checkout_events (processor, merchant, event_id, order_id, payment_id)
-            VALUES ('fixture', 'tokencraft-test', :'id', :'id', 'fixture-' || :'id')
-        """, id=id)
 
     def state(id):
         return sql("""
@@ -263,9 +281,9 @@ def verify_checkout_inbox(port, directory, owner):
         sql("UPDATE gateway_checkout_events SET retry_at = clock_timestamp() WHERE event_id = :'id'", id=id)
         eventually(lambda: state(id) == "t|f|1", "a replica to recover the event", timeout=5)
 
-    blocked_account, blocked = new_topup()
-    _, other = new_topup()
-    _, superseded = new_topup()
+    blocked_account, blocked, _, _ = new_fixture_topup(port)
+    _, other, _, _ = new_fixture_topup(port)
+    _, superseded, _, _ = new_fixture_topup(port)
     sql("INSERT INTO gateway_credit_accounts (account_id) VALUES (:'account') ON CONFLICT DO NOTHING",
         account=blocked_account)
     capture_waits = """SELECT pid FROM pg_stat_activity
@@ -273,9 +291,9 @@ def verify_checkout_inbox(port, directory, owner):
           AND query LIKE 'SELECT gateway_checkout_capture(%'"""
     with hold("SELECT account_id FROM gateway_credit_accounts WHERE account_id = :'account' FOR UPDATE\n\\gset",
               account=blocked_account):
-        enqueue(blocked)
+        enqueue_fixture_payment(sql, blocked)
         eventually(lambda: sql(capture_waits), "checkout capture to wait on the locked wallet", timeout=5)
-        enqueue(other)
+        enqueue_fixture_payment(sql, other)
         eventually(lambda: state(other) == "t|f|1", "another replica to process the next event", timeout=5)
         assert state(blocked) == "f|t|0"
         assert sql(f"SELECT pg_cancel_backend(pid) FROM ({capture_waits}) waiting") == "t"
@@ -286,23 +304,32 @@ def verify_checkout_inbox(port, directory, owner):
     reconcile(blocked)
     assert state(other) == "t|f|1"
 
-    lookup_waits = """SELECT pid FROM pg_stat_activity
-        WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
-          AND query LIKE 'SELECT * FROM gateway_checkout_topups WHERE processor = %'"""
-    with ExitStack() as replacement:
-        with hold("LOCK TABLE gateway_checkout_topups IN ACCESS EXCLUSIVE MODE;"):
-            enqueue(superseded)
-            eventually(lambda: sql(lookup_waits), "the claimed event to wait before settlement", timeout=5)
-            replacement.enter_context(hold("""UPDATE gateway_checkout_events
-                SET retry_at = clock_timestamp() + interval '1 hour' WHERE event_id = :'id';""",
-                commit=True, id=superseded))
-        finish_waits = """SELECT pid FROM pg_stat_activity
-            WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
-              AND query LIKE 'UPDATE gateway_checkout_events SET%'"""
-        eventually(lambda: sql(finish_waits), "settlement to wait on the replacement lease", timeout=5)
-        finishing = int(sql(finish_waits))
-    eventually(lambda: sql("SELECT xact_start IS NULL FROM pg_stat_activity WHERE pid = :pid",
-                            pid=finishing) == "t", "the superseded claim to finish", timeout=5)
+    sql("""
+        CREATE FUNCTION checkout_fixture_delay_ack() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(8174022);
+            RETURN NULL;
+        END
+        $$;
+        CREATE TRIGGER checkout_fixture_delay_ack BEFORE UPDATE OF processed_at
+        ON gateway_checkout_events FOR EACH STATEMENT EXECUTE FUNCTION checkout_fixture_delay_ack()
+    """)
+    try:
+        with hold("SELECT pg_advisory_xact_lock(8174022) AS barrier\n\\gset"):
+            enqueue_fixture_payment(sql, superseded)
+            finish_waits = """SELECT pid FROM pg_stat_activity
+                WHERE usename = 'tokencraft_checkout' AND wait_event = 'advisory'
+                  AND query LIKE 'UPDATE gateway_checkout_events SET%'"""
+            eventually(lambda: sql(finish_waits), "settlement to wait before acknowledging the event", timeout=5)
+            finishing = int(sql(finish_waits))
+            sql("""UPDATE gateway_checkout_events SET retry_at = clock_timestamp() + interval '1 hour'
+                   WHERE event_id = :'id'""", id=superseded)
+        eventually(lambda: sql("SELECT xact_start IS NULL FROM pg_stat_activity WHERE pid = :pid",
+                                pid=finishing) == "t", "the superseded claim to finish", timeout=5)
+    finally:
+        sql("""DROP TRIGGER checkout_fixture_delay_ack ON gateway_checkout_events;
+               DROP FUNCTION checkout_fixture_delay_ack()""")
     assert state(superseded) == "f|t|0"
     reconcile(superseded)
     print("PASS checkout replicas skipped claimed events, rejected stale claims, and recovered interrupted postings exactly once")
@@ -310,25 +337,6 @@ def verify_checkout_inbox(port, directory, owner):
 
 def verify_checkout_refund_claim(port, peer, directory, owner):
     sql, hold = credential_fixture_database(directory, owner)
-
-    def reserve_topup():
-        headers, account, _ = provision(port)
-        scope = "?" + urlencode({"account_id": account})
-        topup, _ = call(port, "/v1/billing/topups" + scope, 200, method="POST",
-                        headers={**headers, "Idempotency-Key": "refund-claim"},
-                        body={"amount_cents": 1000, "processor": "fixture"})
-        id = topup["id"]
-        path = f"/v1/billing/topups/{id}"
-        credited, _ = call(port, path + "/confirm-fixture" + scope, 200, method="POST", headers=headers)
-        assert credited["status"] == "credited"
-        assert sql("""
-            BEGIN;
-            SELECT gateway_checkout_hold_refund(:'id', :'account');
-            UPDATE gateway_checkout_topups SET refund_retry_at = clock_timestamp() + interval '1 hour'
-            WHERE id = :'id';
-            COMMIT
-        """, id=id, account=account) == "pending"
-        return account, id, path, scope, headers
 
     def state(id):
         return sql("""
@@ -341,8 +349,8 @@ def verify_checkout_refund_claim(port, peer, directory, owner):
     def make_due(id):
         sql("UPDATE gateway_checkout_topups SET refund_retry_at = clock_timestamp() WHERE id = :'id'", id=id)
 
-    account, blocked, path, scope, headers = reserve_topup()
-    _, other, _, _, _ = reserve_topup()
+    account, blocked, path, scope, headers = reserve_fixture_refund(port, sql)
+    _, other, _, _, _ = reserve_fixture_refund(port, sql)
     pending, refunded = "pending|10000000000|10000000000|0", "refunded|0|0|1"
     settlement_waits = """SELECT pid FROM pg_stat_activity
         WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
@@ -366,6 +374,78 @@ def verify_checkout_refund_claim(port, peer, directory, owner):
     eventually(lambda: state(blocked) == refunded, "a replica to recover the interrupted refund", timeout=5)
     assert state(other) == refunded
     print("PASS browser and worker shared the refund claim; interrupted settlement preserved one hold until recovery")
+
+
+def verify_checkout_lifecycle(port, api, directory, owner, restart):
+    sql, hold = credential_fixture_database(directory, owner)
+
+    def payment_state(id):
+        return sql("""
+            SELECT e.processed_at IS NOT NULL, e.processed_at IS NULL AND e.retry_at > clock_timestamp(),
+                   (SELECT count(*) FROM gateway_credit_postings WHERE source_ref = 'checkout:' || :'id')
+            FROM gateway_checkout_events e WHERE e.event_id = :'id'
+        """, id=id)
+
+    def is_ready():
+        return call(port, "/ready", (200, 503))[0]["ready"]
+
+    def reconnect_runtime():
+        sql("SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'tokencraft_runtime'")
+
+    _, paused, _, _ = new_fixture_topup(port)
+    sql("ALTER ROLE tokencraft_runtime SET default_transaction_read_only = on")
+    try:
+        reconnect_runtime()
+        eventually(lambda: not is_ready(), "checkout API to withdraw readiness", timeout=12)
+        enqueue_fixture_payment(sql, paused)
+        sleep(2.4)  # Observe at least one checkout tick with the runtime role read-only.
+        paused_state = payment_state(paused)
+        assert paused_state == "f|f|0", f"Checkout claimed work before readiness recovered: {paused_state}"
+    finally:
+        sql("ALTER ROLE tokencraft_runtime RESET default_transaction_read_only")
+        reconnect_runtime()
+    eventually(is_ready, "checkout API to observe a writable database", timeout=12)
+    eventually(lambda: payment_state(paused) == "t|f|1", "checkout to resume the queued payment", timeout=5)
+    print("PASS checkout left payment events queued while the API lost database readiness and resumed them on recovery")
+
+    account, blocked, _, _ = new_fixture_topup(port)
+    _, refund, _, _, _ = reserve_fixture_refund(port, sql)
+    _, deferred, _, _ = new_fixture_topup(port)
+    sql("INSERT INTO gateway_credit_accounts (account_id) VALUES (:'account') ON CONFLICT DO NOTHING", account=account)
+
+    def listener_closed():
+        try:
+            call(port, "/ready", (200, 503), timeout=0.3)
+        except ConnectionRefusedError:
+            return True
+        except OSError:
+            return False
+        return False
+
+    with hold("SELECT account_id FROM gateway_credit_accounts WHERE account_id = :'account' FOR UPDATE\n\\gset",
+              account=account):
+        enqueue_fixture_payment(sql, blocked)
+        capture_waits = """SELECT pid FROM pg_stat_activity
+            WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
+              AND query LIKE 'SELECT gateway_checkout_capture(%'"""
+        eventually(lambda: sql(capture_waits), "payment settlement to wait on the locked wallet", timeout=5)
+        sql("UPDATE gateway_checkout_topups SET refund_retry_at = clock_timestamp() WHERE id = :'id'", id=refund)
+        eventually(lambda: sql("SELECT refund_status FROM gateway_checkout_topups WHERE id = :'id'",
+                               id=refund) == "refunded", "the same replica to settle an independent refund", timeout=5)
+        assert payment_state(blocked) == "f|t|0"
+
+        api.terminate()
+        eventually(listener_closed, "checkout API to close its listener", timeout=3)
+        sleep(0.25)
+        assert api.poll() is None, "checkout API exited before recording the claimed payment"
+        enqueue_fixture_payment(sql, deferred)
+
+    assert api.wait(timeout=8) == 0
+    assert payment_state(blocked) == "t|f|1"
+    assert payment_state(deferred) == "f|f|0"
+    restart()
+    eventually(lambda: payment_state(deferred) == "t|f|1", "the next gateway to settle the deferred payment", timeout=5)
+    print("PASS one checkout replica settled an independent refund, drained its claimed payment, and left new work for restart")
 
 
 def verify(gateway, directory, settings, session, account, named_project, *, owner, console=None, checkout=False):
@@ -470,7 +550,7 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
                     for binding in package["bindings"]:
                         binding.pop("consumer_byok", None)
                     config[field] = write_json(field.lower() + ".json", package)
-            apis.enter_context(service(f"consumer-api-{next(api_runs)}", [gateway], directory, config, lambda: ready(port)))
+            return apis.enter_context(service(f"consumer-api-{next(api_runs)}", [gateway], directory, config, lambda: ready(port)))
 
         def start_worker():
             config = dict(env, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
@@ -480,7 +560,7 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
         assert call(port, f"/v1/consumer-providers?account_id={account}", 200, headers=session)[0] == []
         apis.close()
         print("PASS deployed connector types do not expose personal BYOK until their bindings opt in")
-        start_api()
+        api = start_api()
         peer = loopback_port()
         peer_env = dict(env, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}")
         with service("consumer-credential-peer", [gateway], directory, peer_env, lambda: ready(peer)):
@@ -490,6 +570,12 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
                 verify_checkout_link_claim(port, peer, directory, owner)
                 verify_checkout_inbox(port, directory, owner)
                 verify_checkout_refund_claim(port, peer, directory, owner)
+        if checkout:
+            def restart_after_drain():
+                apis.close()
+                start_api()
+
+            verify_checkout_lifecycle(port, api, directory, owner, restart_after_drain)
         start_worker()
         projects, _ = call(port, f"/v1/projects?account_id={account}", 200, headers=session)
         project, = (row["id"] for row in projects if row["is_default"])

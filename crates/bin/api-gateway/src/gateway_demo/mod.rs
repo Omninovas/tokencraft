@@ -539,7 +539,7 @@ pub(crate) fn spawn_background_tasks(pool: db::PgPool, config: &DemoConfig) {
     // Worker replicas also evaluate rates when admitting workflow steps.
     config.catalog.spawn();
     if let Some(checkout) = &config.checkout {
-        Arc::clone(checkout).spawn(config.readiness.shutdown().cancellation_token());
+        Arc::clone(checkout).spawn(Arc::clone(&config.readiness));
     }
     if let Some(storage) = config.providers.as_ref().and_then(|runtime| runtime.artifact_storage.as_ref()) {
         Arc::clone(storage).spawn(pool.clone(), Arc::clone(&config.readiness), config.role.runs_workers());

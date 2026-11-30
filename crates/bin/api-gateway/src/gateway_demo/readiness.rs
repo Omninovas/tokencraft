@@ -84,10 +84,6 @@ pub(crate) struct Shutdown {
 }
 
 impl Shutdown {
-    pub(super) fn cancellation_token(&self) -> CancellationToken {
-        self.stop.clone()
-    }
-
     pub(crate) fn begin(&self) {
         self.stop.cancel();
         self.tasks.close();

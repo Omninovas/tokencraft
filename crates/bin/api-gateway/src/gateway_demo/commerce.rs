@@ -17,9 +17,13 @@ use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Postgres, Transaction};
-use tokio_util::sync::CancellationToken;
 
-use super::{access::{Access, ScopeQuery}, consumer_funding, requests::valid_idempotency_key};
+use super::{
+    access::{Access, ScopeQuery},
+    consumer_funding,
+    readiness::Readiness,
+    requests::valid_idempotency_key,
+};
 use crate::{
     auth::service::sha256_hex,
     error::{ApiError, ApiResult},
@@ -30,6 +34,12 @@ use crate::{
 const PACKS: &[i64] = &[1000, 2500, 5000];
 // Keep gateway work within the database's 60-second claims.
 const CLAIM_TIMEOUT: Duration = Duration::from_secs(50);
+
+#[derive(Clone, Copy, Debug)]
+enum CheckoutQueue {
+    Events,
+    Refunds,
+}
 
 #[derive(Clone, Copy, Serialize, utoipa::ToSchema)]
 pub(super) struct Commerce {
@@ -264,35 +274,43 @@ impl Checkout {
         Ok(tx)
     }
 
-    pub(super) fn spawn(self: Arc<Self>, stop: CancellationToken) {
-        for processor in self.processors.iter().cloned() {
-            let checkout = Arc::clone(&self);
-            let stop = stop.clone();
-            tokio::spawn(async move {
-                let mut tick = tokio::time::interval(Duration::from_secs(2));
-                tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-                loop {
-                    tokio::select! {
-                        _ = stop.cancelled() => break,
-                        _ = tick.tick() => {}
+    pub(super) fn spawn(self: Arc<Self>, readiness: Arc<Readiness>) {
+        for processor in &self.processors {
+            for queue in [CheckoutQueue::Events, CheckoutQueue::Refunds] {
+                let checkout = Arc::clone(&self);
+                let processor = Arc::clone(processor);
+                let readiness = Arc::clone(&readiness);
+                readiness.tasks().spawn(async move {
+                    let mut tick = tokio::time::interval(Duration::from_secs(2));
+                    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    while readiness.work_tick(&mut tick).await {
+                        let processor = processor.as_ref();
+                        let result = match queue {
+                            CheckoutQueue::Events => {
+                                checkout.process_events(processor, &readiness).await
+                            }
+                            CheckoutQueue::Refunds => {
+                                checkout.process_refunds(processor, &readiness).await
+                            }
+                        };
+                        if let Err(error) = result {
+                            tracing::warn!(%error, ?queue, processor = processor.provider().id, "checkout work will be retried");
+                        }
                     }
-                    if let Err(error) = checkout.process_events(processor.as_ref(), &stop).await {
-                        tracing::warn!(%error, processor = processor.provider().id, "checkout inbox will be retried");
-                    }
-                }
-            });
+                });
+            }
         }
     }
 
     async fn process_events(
         &self,
         processor: &dyn Processor,
-        stop: &CancellationToken,
+        readiness: &Readiness,
     ) -> sqlx::Result<()> {
         let (id, merchant) = (processor.provider().id, processor.merchant());
         for _ in 0..10 {
-            if stop.is_cancelled() {
-                return Ok(());
+            if !readiness.accepts_work() {
+                break;
             }
             let Some(claim) = store::claim_due_event(&self.pool, id, merchant).await? else {
                 break;
@@ -302,9 +320,18 @@ impl Checkout {
                 Err(_) => tracing::warn!(processor = id, "checkout event timed out"),
             }
         }
+        Ok(())
+    }
+
+    async fn process_refunds(
+        &self,
+        processor: &dyn Processor,
+        readiness: &Readiness,
+    ) -> sqlx::Result<()> {
+        let (id, merchant) = (processor.provider().id, processor.merchant());
         for _ in 0..5 {
-            if stop.is_cancelled() {
-                return Ok(());
+            if !readiness.accepts_work() {
+                break;
             }
             let Some(claim) = store::claim_due_refund(&self.pool, id, merchant, None).await? else {
                 break;
