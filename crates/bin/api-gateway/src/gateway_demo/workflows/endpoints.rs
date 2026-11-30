@@ -171,6 +171,14 @@ impl RunAuthority<'_> {
         }
     }
 
+    async fn recheck_read(&self, pool: &sqlx::PgPool, scope: db::Scope<'_>) -> ApiResult<()> {
+        let mut tx = pool.begin().await?;
+        self.lock_subject(&mut tx, scope, management::missing).await?;
+        self.lock_write(&mut tx, scope, Permission::Read, false).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     fn actor(&self) -> &str {
         match self {
             Self::App(key) => key.principal.as_str(),
@@ -273,7 +281,7 @@ impl Reader {
         self.actor().is_none_or(|actor| row.version.is_some() && row.actor_id == actor)
     }
 
-    fn write_authority<'a>(&'a self, session: Option<&'a AuthContext>) -> ApiResult<RunAuthority<'a>> {
+    fn authority<'a>(&'a self, session: Option<&'a AuthContext>) -> ApiResult<RunAuthority<'a>> {
         if let Some(key) = self.key.as_ref() {
             return Ok(RunAuthority::App(key));
         }
@@ -337,10 +345,10 @@ pub(super) struct Receipt {
     replayed: bool,
 }
 
-fn run_url(path: &WorkflowPath, run: &WorkflowRunId) -> String {
+fn run_url(scope: db::Scope<'_>, run: &WorkflowRunId) -> String {
     format!(
         "/v1/projects/{}/workflow-endpoints/{}/runs/{run}",
-        path.project, path.workflow
+        scope.project, scope.workflow
     )
 }
 
@@ -350,13 +358,7 @@ fn receipt(
     workflow_version: Option<i32>,
     replayed: bool,
 ) -> ApiResult<Response> {
-    let mut status_url = run_url(
-        &WorkflowPath {
-            project: scope.project.clone(),
-            workflow: scope.workflow.clone(),
-        },
-        &id,
-    );
+    let mut status_url = run_url(scope, &id);
     if workflow_version.is_none() {
         status_url.push_str(&format!("?account_id={}", scope.account));
     }
@@ -565,7 +567,7 @@ pub(super) async fn upload(
         project: &path.project, workflow: &path.workflow,
     };
     let reader = access.reader(auth.as_ref(), query, Permission::Submit).await?;
-    let authority = reader.write_authority(auth.as_ref())?;
+    let authority = reader.authority(auth.as_ref())?;
     let scope = access.scope(&reader.account);
     // Hold the slot through encryption and commit as those operations also retain upload bytes.
     let Ok(_slot) = security.upload_slots.try_acquire() else {
@@ -727,9 +729,10 @@ pub(super) async fn list_runs(
         project: &path.project,
     };
     project.authorize(false).await?;
-    Ok(Json(
-        db::list_runs(&state.pool, project.scope(&path.workflow)).await?,
-    ))
+    let scope = project.scope(&path.workflow);
+    let runs = db::list_runs(&state.pool, scope).await?;
+    RunAuthority::Browser(&auth).recheck_read(&state.pool, scope).await?;
+    Ok(Json(runs))
 }
 
 #[derive(Serialize)]
@@ -830,7 +833,9 @@ pub(super) async fn status(
     let reader = access
         .reader(auth.as_ref(), query, Permission::Read)
         .await?;
-    let row = db::find_run(&state.pool, access.scope(&reader.account), &path.run)
+    let scope = access.scope(&reader.account);
+    let authority = reader.authority(auth.as_ref())?;
+    let row = db::find_run(&state.pool, scope, &path.run)
         .await?
         .filter(|row| reader.can_read(row))
         .ok_or_else(management::missing)?;
@@ -847,6 +852,7 @@ pub(super) async fn status(
         .get(header::IF_NONE_MATCH)
         .is_some_and(|value| value == &tag)
     {
+        authority.recheck_read(&state.pool, scope).await?;
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
     }
     let expired = row.status == "expired";
@@ -860,13 +866,7 @@ pub(super) async fn status(
     } else {
         None
     };
-    let location = run_url(
-        &WorkflowPath {
-            project: path.project,
-            workflow: path.workflow,
-        },
-        &row.id,
-    );
+    let location = run_url(scope, &row.id);
     let outputs = if row.status == "succeeded" && reader.read_outputs {
         progress
             .as_ref()
@@ -914,6 +914,7 @@ pub(super) async fn status(
             }
         }
     }
+    authority.recheck_read(&state.pool, scope).await?;
     if include_execution {
         Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(view)).into_response())
     } else {
@@ -940,7 +941,7 @@ pub(super) async fn cancel(
         .reader(auth.as_ref(), query, Permission::Cancel)
         .await?;
     let scope = access.scope(&reader.account);
-    let authority = reader.write_authority(auth.as_ref())?;
+    let authority = reader.authority(auth.as_ref())?;
     let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     authority.lock_subject(&mut tx, scope, invalid_credential).await?;
     let outcome = db::cancel_run(

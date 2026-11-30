@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState, type Ref } from "react";
+import { useCallback, useEffect, useRef, useState, type Ref } from "react";
 import { Play, RefreshCw } from "lucide-react";
 import { ArtifactButton } from "@/components/ArtifactButton";
 import { ApiError } from "@/lib/api";
 import { errorMessage, type ProjectScope } from "@/lib/gateway";
+import { useScopedPolling } from "@/lib/useScopedPolling";
 import { workflowApi, workflowOutputPath } from "./api";
 import { usd } from "./editor";
 import { Dialog } from "./IntentDialog";
@@ -197,8 +198,9 @@ export function Status({ status }: { status: RunSummary["status"] }) {
   return <span className={`wf-status wf-status-${status}`}>{statusLabel[status]}</span>;
 }
 
-function RunDetails({ scope, workflow, run, graph, heading, onCancel, onReuse }: {
-  scope: ProjectScope; workflow: string; run: Run; graph: Graph; heading: Ref<HTMLHeadingElement>; onCancel: () => Promise<void>;
+function RunDetails({ scope, workflow, run, graph, heading, stale, onCancel, onReuse }: {
+  scope: ProjectScope; workflow: string; run: Run; graph: Graph; heading: Ref<HTMLHeadingElement>; stale: boolean;
+  onCancel: (signal: AbortSignal) => Promise<void>;
   onReuse?: () => void;
 }) {
   const [error, setError] = useState("");
@@ -208,7 +210,7 @@ function RunDetails({ scope, workflow, run, graph, heading, onCancel, onReuse }:
     <div className="wf-muted">{run.execution?.title && `${run.execution.title} · `}
       {run.workflow_version === null ? `Draft ${run.draft_revision}` : `Version ${run.workflow_version}`}</div>
     {run.client_ref && <p className="wf-muted break-all">Client <code>{run.client_ref}</code></p>}
-    {run.status === "succeeded" && onReuse && <div><button type="button" className="wf-button" onClick={onReuse}>
+    {run.status === "succeeded" && onReuse && <div><button type="button" className="wf-button" disabled={stale} onClick={onReuse}>
       Test with reused steps
     </button></div>}
     <RunTimeline scope={scope} run={run} graph={graph} />
@@ -224,10 +226,11 @@ function RunDetails({ scope, workflow, run, graph, heading, onCancel, onReuse }:
       </div>)}
     </div>}
     {!TERMINAL.has(run.status) && <div>
-      <button className="wf-button wf-danger" disabled={busy} type="button" onClick={async () => {
+      <button className="wf-button wf-danger" disabled={busy || stale} type="button" onClick={async () => {
         setBusy(true); setError("");
-        try { await onCancel(); }
-        catch (failure) { setError(errorMessage(failure)); }
+        const deadline = AbortSignal.timeout(10_000);
+        try { await onCancel(deadline); }
+        catch (failure) { setError(deadline.aborted ? "Timed out confirming cancellation." : errorMessage(failure)); }
         finally { setBusy(false); }
       }}>Cancel run</button>
       {error && <p role="alert" className="wf-error">{error}</p>}
@@ -240,12 +243,24 @@ export function Runs({ scope, id, graph, selected, onSelect, onReuse }: {
   onReuse?: () => void;
 }) {
   const [list, setList] = useState<RunSummary[]>();
-  const [run, setRun] = useState<Run>();
-  const [runError, setRunError] = useState<{ id: string; message: string }>();
   const timelineHeading = useRef<HTMLHeadingElement>(null);
-  const [error, setError] = useState("");
+  const [listError, setListError] = useState("");
   const [refresh, setRefresh] = useState(0);
-  const openRun = Boolean(run && run.id === selected);
+  const readRun = useCallback(async (scope: ProjectScope, runId: string, signal: AbortSignal) => {
+    const run = await workflowApi.run(scope, id, runId, signal);
+    if (run?.id !== runId || !Object.hasOwn(statusLabel, run.status)) {
+      throw new ApiError(0, "invalid_workflow_status", "The gateway returned an invalid run status.");
+    }
+    return {
+      data: run, validator: null,
+      delay: TERMINAL.has(run.status) ? null : run.status === "reconciling" ? 5_000 : 2_000,
+    };
+  }, [id]);
+  const { data: run, loading, error: runError, retrying, failureStatus } = useScopedPolling(scope, selected ?? null, readRun, {
+    version: id, refreshKey: refresh, timeoutMessage: "Timed out reading the workflow run.",
+  });
+  const openRun = Boolean(run);
+  const showList = failureStatus !== 401 && failureStatus !== 403 && !listError;
 
   useEffect(() => {
     if (openRun) timelineHeading.current?.focus();
@@ -253,57 +268,56 @@ export function Runs({ scope, id, graph, selected, onSelect, onReuse }: {
 
   useEffect(() => {
     const controller = new AbortController();
-    workflowApi.runs(scope, id, controller.signal).then(setList).catch((failure) => {
-      if (!controller.signal.aborted) setError(errorMessage(failure));
+    const deadline = AbortSignal.timeout(10_000);
+    const signal = AbortSignal.any([controller.signal, deadline]);
+    workflowApi.runs(scope, id, signal).then((runs) => {
+      signal.throwIfAborted();
+      if (!Array.isArray(runs)) throw new Error("The gateway returned invalid run history.");
+      setList(runs);
+      setListError("");
+    }).catch((failure) => {
+      if (controller.signal.aborted) return;
+      setList(undefined);
+      setListError(deadline.aborted ? "Timed out reading recent runs." : errorMessage(failure));
     });
     return () => controller.abort();
   }, [scope, id, refresh]);
 
   useEffect(() => {
-    if (!selected) return;
-    const controller = new AbortController();
-    let handle: number | undefined;
-    const requested = selected;
-    setRunError(undefined);
-    async function observe() {
-      try {
-        const current = await workflowApi.run(scope, id, requested, controller.signal);
-        if (controller.signal.aborted) return;
-        setRun(current);
-        setRunError(undefined);
-        setList((previous) => previous?.map((item) => item.id === current.id ? { ...item, status: current.status } : item));
-        if (!TERMINAL.has(current.status)) handle = window.setTimeout(() => void observe(), 2000);
-      } catch (failure) {
-        if (controller.signal.aborted) return;
-        setRunError({ id: requested, message: errorMessage(failure) });
-        if (!(failure instanceof ApiError) || failure.status === 0 || failure.status === 429 || failure.status >= 500) {
-          handle = window.setTimeout(() => void observe(), 5000);
-        } else {
-          setRun((current) => current?.id === requested ? undefined : current);
-        }
-      }
-    }
-    void observe();
-    return () => { controller.abort(); if (handle !== undefined) window.clearTimeout(handle); };
-  }, [scope, id, selected, refresh]);
+    if (!run) return;
+    setList((previous) => previous?.some((item) => item.id === run.id && item.status !== run.status)
+      ? previous.map((item) => item.id === run.id ? { ...item, status: run.status } : item)
+      : previous);
+  }, [run]);
+
+  function reload() {
+    setListError("");
+    setRefresh((value) => value + 1);
+  }
 
   return <div className="wf-grid">
     <section className="wf-panel">
       <div className="wf-panel-heading"><h3>Recent runs</h3><button type="button" className="wf-button wf-small"
-        onClick={() => { setError(""); setRefresh((value) => value + 1); }}><RefreshCw size={14} /> Refresh</button></div>
-      {error && <p className="wf-error" role="alert">{error}</p>}
-      {list?.map((item) => <button key={item.id} type="button" className="wf-run-row"
+        onClick={reload}><RefreshCw size={14} /> Refresh</button></div>
+      {listError && <p className="wf-error" role="alert">{listError}</p>}
+      {showList && !list && <p className="wf-muted" role="status">Loading recent runs…</p>}
+      {showList && list?.map((item) => <button key={item.id} type="button" className="wf-run-row"
         aria-pressed={item.id === selected} onClick={() => onSelect(item.id)}>
         <span><code>{item.id}</code><small>{item.version === null ? `Draft ${item.draft_revision}` : `Version ${item.version}`}</small></span>
-        <Status status={item.status} />
+        <Status status={run?.id === item.id ? run.status : item.status} />
       </button>)}
-      {list?.length === 0 && <p className="wf-muted">Run a draft or call a published endpoint to see results here.</p>}
+      {showList && list?.length === 0 && <p className="wf-muted">Run a draft or call a published endpoint to see results here.</p>}
     </section>
-    {!openRun && runError?.id === selected && runError && <div className="wf-panel"><p className="wf-error" role="alert">{runError.message}</p></div>}
-    {run && openRun && <RunDetails key={`${scope.account_id}/${scope.project_id}/${id}/${run.id}`}
-      scope={scope} workflow={id} run={run} graph={graph}
-      heading={timelineHeading} onReuse={onReuse} onCancel={async () => {
-      await workflowApi.cancel(scope, id, run.id); setRefresh((value) => value + 1);
-    }} />}
+    {selected && <div className="wf-stack">
+      {loading && <p className="wf-panel wf-muted" role="status">Loading run timeline…</p>}
+      {runError && <p className="wf-panel wf-error" role="alert">
+        {runError}{retrying && (run ? " Showing the last confirmed timeline while reconnecting." : " Reconnecting…")}
+      </p>}
+      {run && <RunDetails key={run.id} scope={scope} workflow={id} run={run} graph={graph} stale={Boolean(runError)}
+        heading={timelineHeading} onReuse={onReuse} onCancel={async (signal) => {
+          try { await workflowApi.cancel(scope, id, run.id, signal); }
+          finally { reload(); }
+        }} />}
+    </div>}
   </div>;
 }

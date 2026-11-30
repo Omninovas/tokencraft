@@ -771,7 +771,7 @@ def test_during_tool_pause(port, session, tool_path, tool_body, delivery, query_
     return slow
 
 
-def verify_workflow_credential_writes(port, peer, session, account, workflow, png, query_db, hold_rows):
+def verify_workflow_credential_writes(port, peer, session, account, workflow, png, query_db, hold_rows, hold_run_reads):
     project, workflow_id = workflow
     base = f"/v1/projects/{project}"
     manage = f"{base}/workflows/{workflow_id}"
@@ -800,18 +800,18 @@ def verify_workflow_credential_writes(port, peer, session, account, workflow, pn
             workflow=workflow_id, account=account,
         )
 
-    def blocked_write(path, key, body, headers, lock, marker, *, expires=False):
+    def blocked_write(path, key, body, headers, lock, marker, *, expires=False, method="POST"):
         before = admission_state()
         with ThreadPoolExecutor(max_workers=1) as tasks:
             with lock:
-                result = tasks.submit(call, port, path, 401, method="POST", body=body,
+                result = tasks.submit(call, port, path, 401, method=method, body=body,
                                       headers={**auth(key), **headers}, timeout=12)
                 deadline = monotonic() + 5
                 waiting = ("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
                            "AND query LIKE '%' || :'marker' || '%'")
                 while query_db(waiting, marker=marker) != "1":
                     if monotonic() >= deadline:
-                        raise AssertionError(f"Workflow write did not wait on {marker}")
+                        raise AssertionError(f"Workflow request did not wait on {marker}")
                     sleep(0.04)
                 if expires:
                     query_db("UPDATE workflow_keys SET expires_at = clock_timestamp() WHERE id = :'key'",
@@ -822,6 +822,7 @@ def verify_workflow_credential_writes(port, peer, session, account, workflow, pn
             denied, denied_headers = result.result(timeout=10)
         assert denied["error"]["code"] == "unauthorized", denied
         assert_private_response(denied_headers)
+        assert denied_headers["ETag"] is None
         assert admission_state() == before
 
     file_headers = {"Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(png).hexdigest()}
@@ -841,16 +842,21 @@ def verify_workflow_credential_writes(port, peer, session, account, workflow, pn
     key = rotate()
     replay, _ = call(peer, runs, 200, method="POST", body=body, headers={**auth(key), **original})
     assert replay == {**accepted, "replayed": True}
+    _, initial = call(port, accepted["status_url"], 200, headers=auth(key))
+    blocked_write(accepted["status_url"], key, None, {"If-None-Match": initial["ETag"]},
+                  hold_run_reads(), "FROM workflow_runs WHERE account_id", method="GET")
+    key = rotate()
+    empty, _ = call(peer, accepted["status_url"], 304, headers={**auth(key), "If-None-Match": initial["ETag"]})
+    assert empty == b""
     cancel = accepted["status_url"] + "/cancel"
     run_lock = hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=accepted["id"])
     blocked_write(cancel, key, None, {}, run_lock, "UPDATE workflow_runs SET status = 'canceled'")
     assert query_db("SELECT status FROM workflow_runs WHERE id = :'id'", id=accepted["id"]) == "queued"
     call(peer, cancel, 204, method="POST", headers=auth(rotate()))
-    print("PASS revoked workflow keys rolled back waiting runs and cancellations, expired keys could not upload, "
-          "and a rotated key recovered the original receipt")
+    print("PASS revoked workflow keys denied waiting reads, runs and cancellations, and rotated keys recovered receipts")
 
 
-def verify_browser_workflow_writes(port, peer, owner, account, project, workflow, png, query_db, hold_rows):
+def verify_browser_workflow_writes(port, peer, owner, account, project, workflow, png, query_db, hold_rows, hold_run_reads):
     query = f"?account_id={account}"
     base = f"/v1/projects/{project}"
     manage = f"{base}/workflows/{workflow}"
@@ -965,6 +971,14 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
     replay, _ = call(peer, trials, 200, method="POST", body=trial, headers={**member, **retry})
     assert replay == {**admitted, "replayed": True}
     run_path = admitted["status_url"].split("?", 1)[0]
+    blocked(member, "GET", run_path + query + "&include_execution=true", None, hold_run_reads(), "FROM workflow_runs WHERE account_id")
+    member = login()
+    blocked(member, "GET", manage + "/runs" + query, None, hold_run_reads(), "created_at FROM workflow_runs",
+            change=lambda: grant("billing_viewer"))
+    grant("developer")
+    call(peer, run_path + query + "&include_execution=true", 200, headers=member)
+    call(peer, manage + "/runs" + query, 200, headers=member)
+    print("PASS run status and history checked current browser authority after waiting for the database")
     run_lock = hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=admitted["id"])
     blocked(member, "POST", run_path + "/cancel" + query, None, run_lock, "UPDATE workflow_runs SET status = 'canceled'")
     assert query_db("SELECT status FROM workflow_runs WHERE id = :'id'", id=admitted["id"]) == "queued"
@@ -995,7 +1009,7 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
 
 
 def verify_workflow(port, peer, session, account, project, stop_worker, restart_worker, receiver, check_rollout,
-                    submit_trial, query_db, hold_rows):
+                    submit_trial, query_db, hold_rows, hold_run_reads):
     project_path = f"/v1/projects/{project}"
     query = f"?account_id={account}"
     tools, _ = call(port, project_path + "/workflow-tools" + query + "&verify=fixture-delivery", 200, headers=session)
@@ -1119,8 +1133,8 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     assert len(workflow_events) == 2
     print("PASS canceled run queued one durable event with the delivery worker stopped")
     verify_workflow_operations(port, session, auth, query, project, sibling_project["id"])
-    verify_workflow_credential_writes(port, peer, session, account, (project, draft["id"]), png, query_db, hold_rows)
-    verify_browser_workflow_writes(port, peer, session, account, project, draft["id"], png, query_db, hold_rows)
+    verify_workflow_credential_writes(port, peer, session, account, (project, draft["id"]), png, query_db, hold_rows, hold_run_reads)
+    verify_browser_workflow_writes(port, peer, session, account, project, draft["id"], png, query_db, hold_rows, hold_run_reads)
     check_rollout(sibling_project["id"], binding["revision"])
 
     sibling, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=session, body={
@@ -3292,6 +3306,11 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
                     "LOCK TABLE gateway_routing_policies, gateway_client_budgets IN ACCESS EXCLUSIVE MODE;",
                 )
 
+            def hold_run_reads():
+                return hold_database_locks(
+                    (*psql, "-q"), directory, pg_env, "LOCK TABLE workflow_runs IN ACCESS EXCLUSIVE MODE;",
+                )
+
             @contextmanager
             def hold_budget(account):
                 with subprocess.Popen([*psql, "-q", "-v", f"account={account}"], cwd=directory, env=pg_env,
@@ -3353,7 +3372,7 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
 
             test_path, trial = verify_workflow(
                 api_port, peer_port, session, account, project, workers.close, start_worker, receiver,
-                check_rollout, submit_trial, query_db, hold_rows)
+                check_rollout, submit_trial, query_db, hold_rows, hold_run_reads)
             verify_project_catalog(api_port, session, account, project)
             verify_workflow_conditions(api_port, peer_port, session, account, project, query_db)
 

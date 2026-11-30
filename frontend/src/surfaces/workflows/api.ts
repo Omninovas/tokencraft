@@ -79,11 +79,13 @@ export const workflowApi = {
     gatewayRequest<WorkflowRequestParent | null>(
       `${projectRoot(scope)}/workflow-activity/parents/${encodeURIComponent(request)}${scopeSuffix(scope)}`, { signal }),
   runs: (scope: ProjectScope, id: string, signal?: AbortSignal) =>
-    gatewayRequest<RunSummary[]>(`${consoleRoot(scope, id)}/runs${scopeSuffix(scope)}`, { signal }),
+    gatewayRequest<RunSummary[]>(`${consoleRoot(scope, id)}/runs${scopeSuffix(scope)}`, { signal, cache: "no-store", redirect: "error" }),
   run: (scope: ProjectScope, workflow: string, run: string, signal?: AbortSignal) =>
-    gatewayRequest<Run>(`${workflowEndpoint(scope, workflow)}/runs/${encodeURIComponent(run)}${scopeSuffix(scope)}&include_execution=true`, { signal }),
-  cancel: (scope: ProjectScope, workflow: string, run: string) =>
-    gatewayRequest<void>(`${workflowEndpoint(scope, workflow)}/runs/${encodeURIComponent(run)}/cancel${scopeSuffix(scope)}`, { method: "POST" }),
+    gatewayRequest<Run>(`${workflowEndpoint(scope, workflow)}/runs/${encodeURIComponent(run)}${scopeSuffix(scope)}&include_execution=true`,
+      { signal, cache: "no-store", redirect: "error" }),
+  cancel: (scope: ProjectScope, workflow: string, run: string, signal: AbortSignal) =>
+    gatewayRequest<void>(`${workflowEndpoint(scope, workflow)}/runs/${encodeURIComponent(run)}/cancel${scopeSuffix(scope)}`,
+      { method: "POST", signal, redirect: "error" }),
   openApi: (scope: ProjectScope, workflow: string) =>
     gatewayRequest<{ "x-workflow-example-inputs"?: Record<string, InvocationInput>; "x-workflow-upload-inputs"?: Record<string, string> }>(`${workflowEndpoint(scope, workflow)}/openapi.json${scopeSuffix(scope)}`),
   keys: (scope: ProjectScope, id: string, signal?: AbortSignal) =>
