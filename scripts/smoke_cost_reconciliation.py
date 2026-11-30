@@ -46,6 +46,11 @@ class Supplier(ConnectorHandler):
             rows = [row for request in ids for row in self.server.billing_rows.get(request, [])]
             cycle = any(request in self.server.cursor_cycles for request in ids)
             slow = self.server.slow_billing_id in ids
+            held = self.server.held_billing_id in ids
+        if held:
+            self.server.held_billing_started.set()
+            self.server.release_billing.wait(8)
+            return self.reply(200, {"billing_events": rows, "has_more": False, "next_cursor": None})
         if slow:
             page = int(query.get("cursor", ["0"])[0])
             self.server.slow_billing_started.set()
@@ -166,6 +171,8 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
     supplier.cursor_cycles = set()
     supplier.slow_billing_id = None
     supplier.slow_billing_started = Event()
+    supplier.held_billing_id = None
+    supplier.held_billing_started, supplier.release_billing = Event(), Event()
     supplier.bad_artifacts = set()
     supplier.old_receipts = set()
     with ExitStack() as services, ExitStack() as workers:
@@ -388,6 +395,35 @@ def verify(gateway, directory, settings, session, account, project, *, owner):
                   request=slow["id"]) == "0"
         assert db("SELECT fal_healthy FROM gateway_cost_reconciliation_backfill") == "f"
         print("PASS native evidence progressed during fal paging; the batch deadline drained without posting partial charges")
+
+        workers.close()
+        request = exact["id"]
+        with supplier.lock:
+            supplier.held_billing_id = supplier_id(request)
+        recheck(request)
+        try:
+            worker()
+            assert supplier.held_billing_started.wait(12), "No in-flight billing read for correction"
+            correction = {"expected_revision": 1, "amount_usd_nanos": "105000000",
+                          "evidence_ref": "revised-fixture-invoice"}
+            posting, _ = call(port, f"/v1/projects/{project}/requests/{request}/settlements?account_id={account}",
+                              201, method="POST", headers={**session, "Idempotency-Key": "newer-invoice"},
+                              body=correction)
+            assert posting["revision"] == 2 and posting["delta_usd_nanos"] == "25000000"
+            set_bills(request, [105_000_000])
+            with supplier.lock:
+                supplier.held_billing_id = None
+        finally:
+            supplier.release_billing.set()
+        updated = case(request, "variance")
+        assert updated["amount_usd_nanos"] == "105000000"
+        assert updated["evidence"]["charge"]["amount_usd_nanos"] == "105000000"
+        assert db("""SELECT count(*) FROM gateway_cost_reconciliation_history
+                  WHERE request_id = :'request' AND state IN ('conflicting_charge', 'ambiguous_charge')""",
+                  request=request) == "0"
+        assert db("SELECT count(*) FROM gateway_supplier_settlements WHERE request_id = :'request'",
+                  request=request) == "2"
+        print("PASS a settlement correction superseded an in-flight lookup and triggered a fresh check")
 
 
 def main():

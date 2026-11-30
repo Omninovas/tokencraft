@@ -651,6 +651,8 @@ async fn record(
     }
     let evidence_digest = evidence.as_ref().map(|value| digest(value.to_string()));
     if let (Some(amount), Some(evidence_ref)) = (provider_charge, evidence_digest.as_deref()) {
+        // The settlement trigger advances the generation. This transaction still owns
+        // the case row, so it can publish the posting and its projection together.
         let request = GatewayRequestId::from_trusted(check.request_id.clone());
         let idempotency_digest = digest(format!("adapter_billing:{evidence_ref}"));
         settlements::append(

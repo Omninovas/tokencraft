@@ -12,6 +12,8 @@ Automatic posting is scoped to the configured binding revision, a managed fal qu
 
 Within each claimed batch, non-fal cases are recorded as their evidence becomes available. Fal pagination has one ten-second deadline across all pages. An incomplete lookup is retried through the existing cost queue and contributes no partial settlement.
 
+Schema 141 makes a changed request outcome or a manual settlement immediately eligible for rechecking. These changes invalidate an earlier billing claim so a stale response cannot delay the next check or replace the alert with outdated evidence. Schema 140 workers can overlap after migration.
+
 ## Triage an alert
 
 | Alert | What to check |

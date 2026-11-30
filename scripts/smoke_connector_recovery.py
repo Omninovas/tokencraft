@@ -226,6 +226,10 @@ def verify_read_views(port, peer, session, account, project, first, second, firs
 
 
 def verify_recovery(gateway, directory, settings, session, account, project, *, webhooks=True, receipt_lookup=False):
+    from smoke_cell_faults import eventually
+    from smoke_provider_credentials import credential_fixture_database
+
+    db, _ = credential_fixture_database(directory, settings)
     token = token_hex(32)
     port = int(settings["API_GATEWAY_PORT"])
     peer = loopback_port()
@@ -327,6 +331,13 @@ def verify_recovery(gateway, directory, settings, session, account, project, *, 
             else:
                 assert all("completion" not in job for job in connector.jobs.values())
 
+        request = second["id"]
+        schedule = db("""UPDATE gateway_cost_reconciliation SET next_check_at = clock_timestamp() + interval '1 hour'
+                        WHERE request_id = :'request' RETURNING lease_version, next_check_at""", request=request)
+        previous_generation, _ = schedule.split("|")
+        db("UPDATE gateway_requests SET uncertain_at = uncertain_at WHERE id = :'request'", request=request)
+        assert db("""SELECT lease_version, next_check_at FROM gateway_cost_reconciliation
+                  WHERE request_id = :'request'""", request=request) == schedule
         connector.hold_second.set()
         connector.corrected.set()
         with worker("replacement-worker"):
@@ -335,6 +346,11 @@ def verify_recovery(gateway, directory, settings, session, account, project, *, 
             connector.hold_second.clear()
             wait_for_status(peer, second, second_client, "succeeded", 22)
             assert read_image(port, second, second_client) == connector.images["second"]
+            eventually(lambda: db("""SELECT state = 'native_charge_only' AND lease_version > :version
+                                   FROM gateway_cost_reconciliation WHERE request_id = :'request'""",
+                                  version=previous_generation, request=request) == "t",
+                       "the recovered outcome to wake its billing case", timeout=8)
+        print("PASS terminal recovery woke the existing cost case; a no-op update kept its schedule")
         print("PASS scoped exports recorded a recovered receipt before terminal completion")
         for label, auth in (("first", first_client), ("second", second_client)):
             usage, _ = call(peer, "/v1/usage", 200, headers=auth)
