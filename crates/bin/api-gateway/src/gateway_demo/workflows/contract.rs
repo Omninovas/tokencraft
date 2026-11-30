@@ -110,7 +110,12 @@ pub(super) fn document(graph: &Graph, endpoint: &str, version: i32) -> Value {
                     "operationId":"getWorkflowRun", "x-workflow-required-scope":"runs:read",
                     "description":"Read a run owned by this application. Outputs also require outputs:read.",
                     "parameters":[{"in":"header","name":"If-None-Match","schema":{"type":"string"}}],
-                    "responses":{"200":status,"304":{"description":"Status unchanged","headers":{"ETag":{"schema":{"type":"string"}}}},"default":gateway_error}
+                    "responses":{
+                        "200":status,
+                        "304":{"description":"Status unchanged","headers":{"ETag":{"schema":{"type":"string"}}}},
+                        "503":retry_response("Workflow status reads are busy. Retry the same read."),
+                        "default":gateway_error
+                    }
                 }
             },
             (format!("{run}/cancel")):{

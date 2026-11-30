@@ -31,6 +31,7 @@ static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Sem
 static CATALOG_RATE_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static INPUT_ASSET_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static RECEIPT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
+static STATUS_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
 
 struct Lane {
     permits: Arc<Semaphore>,
@@ -83,6 +84,10 @@ pub(super) struct ReadSignals {
     receipt_reads_capacity: usize,
     receipt_reads_rejected_total: u64,
     receipt_reads_timed_out_total: u64,
+    status_reads_active: usize,
+    status_reads_capacity: usize,
+    status_reads_rejected_total: u64,
+    status_reads_timed_out_total: u64,
 }
 
 #[derive(Clone)]
@@ -121,6 +126,10 @@ impl ReadCapacity {
             receipt_reads_capacity: RECEIPT_READS.limit,
             receipt_reads_rejected_total: RECEIPT_READS.rejected.load(Ordering::Relaxed),
             receipt_reads_timed_out_total: RECEIPT_READS.timed_out.load(Ordering::Relaxed),
+            status_reads_active: STATUS_READS.active(),
+            status_reads_capacity: STATUS_READS.limit,
+            status_reads_rejected_total: STATUS_READS.rejected.load(Ordering::Relaxed),
+            status_reads_timed_out_total: STATUS_READS.timed_out.load(Ordering::Relaxed),
         }
     }
 
@@ -195,6 +204,13 @@ pub(super) async fn input_asset_read<T>(
     scoped_read(pool, &INPUT_ASSET_READS, || ApiError::InputAssetCapacity, query).await
 }
 
+pub(super) async fn status_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    scoped_read(pool, &STATUS_READS, || ApiError::StatusReadBusy, query).await
+}
+
 async fn scoped_read<T>(
     pool: &db::PgPool,
     lane: &Lane,
@@ -207,24 +223,52 @@ async fn scoped_read<T>(
         active.finish().await?;
         result
     };
-    tokio::time::timeout(SCOPED_READ_WAIT, read).await.map_err(|_| {
-        lane.timed_out.fetch_add(1, Ordering::Relaxed);
-        busy()
-    })?
+    within_scoped_deadline(lane, &busy, read).await
 }
 
-pub(super) async fn begin_receipt_read(pool: &db::PgPool) -> ApiResult<ActiveRead> {
-    // A receipt check must see admissions that committed while it waited on a lock.
-    begin_scoped_read(pool, &RECEIPT_READS, || ApiError::ReceiptRecoveryBusy,
-        "BEGIN ISOLATION LEVEL READ COMMITTED",
-    ).await
+#[derive(Clone, Copy)]
+pub(super) enum LockingRead {
+    Receipt,
+    Status,
 }
 
-pub(super) async fn within_receipt_deadline<T>(read: impl Future<Output = ApiResult<T>>) -> ApiResult<T> {
-    tokio::time::timeout(SCOPED_READ_WAIT, read).await.map_err(|_| {
-        RECEIPT_READS.timed_out.fetch_add(1, Ordering::Relaxed);
-        ApiError::ReceiptRecoveryBusy
-    })?
+impl LockingRead {
+    fn lane(self) -> &'static Lane {
+        match self {
+            Self::Receipt => &RECEIPT_READS,
+            Self::Status => &STATUS_READS,
+        }
+    }
+
+    fn busy(self) -> ApiError {
+        match self {
+            Self::Receipt => ApiError::ReceiptRecoveryBusy,
+            Self::Status => ApiError::StatusReadBusy,
+        }
+    }
+
+    pub(super) async fn begin(self, pool: &db::PgPool) -> ApiResult<ActiveRead> {
+        // Read the latest committed data after waiting for another transaction.
+        begin_scoped_read(pool, self.lane(), || self.busy(), "BEGIN ISOLATION LEVEL READ COMMITTED").await
+    }
+
+    pub(super) async fn within_deadline<T>(self, read: impl Future<Output = ApiResult<T>>) -> ApiResult<T> {
+        within_scoped_deadline(self.lane(), || self.busy(), read).await
+    }
+}
+
+async fn within_scoped_deadline<T>(
+    lane: &Lane,
+    busy: impl Fn() -> ApiError,
+    read: impl Future<Output = ApiResult<T>>,
+) -> ApiResult<T> {
+    match tokio::time::timeout(SCOPED_READ_WAIT, read).await {
+        Ok(Err(ApiError::DatabaseWait(_))) | Err(_) => {
+            lane.timed_out.fetch_add(1, Ordering::Relaxed);
+            Err(busy())
+        }
+        Ok(result) => result,
+    }
 }
 
 async fn begin_scoped_read(

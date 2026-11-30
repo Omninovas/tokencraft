@@ -17,7 +17,7 @@ use sqlx::{Postgres, Transaction};
 
 use super::super::{
     access as native_access, artifacts, catalog_refresh::CatalogStore, handlers, providers::ProviderRuntime, requests,
-    routing_policy::Policies,
+    read_capacity::LockingRead, routing_policy::Policies,
 };
 use super::graph::{Graph, InputValues, MediaReference, Output, Value, ValueType};
 use super::management::{self, ConsoleQuery, Project};
@@ -171,17 +171,9 @@ impl RunAuthority<'_> {
         }
     }
 
-    async fn recheck_read(&self, pool: &sqlx::PgPool, scope: db::Scope<'_>) -> ApiResult<()> {
-        if let Self::Browser(auth) = self {
-            return management::recheck_console_read(pool, auth, RequestScope {
-                account: scope.account, project: scope.project, client_ref: None,
-            }).await;
-        }
-        let mut tx = pool.begin().await?;
-        self.lock_subject(&mut tx, scope, management::missing).await?;
-        self.lock_write(&mut tx, scope, Permission::Read, false).await?;
-        tx.commit().await?;
-        Ok(())
+    async fn recheck_read(&self, tx: &mut Transaction<'_, Postgres>, scope: db::Scope<'_>) -> ApiResult<()> {
+        self.lock_subject(tx, scope, management::missing).await?;
+        self.lock_write(tx, scope, Permission::Read, false).await
     }
 
     fn actor(&self) -> &str {
@@ -708,8 +700,9 @@ pub(super) async fn test_receipt(
     }
     let digest = security.digest(key.as_bytes());
     let scope = project.scope(&path.workflow);
-    let (replay, checked_at) = super::super::read_capacity::within_receipt_deadline(async {
-        let mut read = super::super::read_capacity::begin_receipt_read(&state.pool).await?;
+    let capacity = LockingRead::Receipt;
+    let (replay, checked_at) = capacity.within_deadline(async {
+        let mut read = capacity.begin(&state.pool).await?;
         let tx = read.transaction();
         project.lock_subject(tx).await?;
         // Admission holds the workflow row until commit. Check the session and then read the receipt.
@@ -833,7 +826,6 @@ pub(super) async fn status(
     headers: HeaderMap,
     Extension(security): Extension<Arc<Security>>,
 ) -> ApiResult<Response> {
-    let console_account = query.account_id.clone();
     let include_execution = query.include_execution;
     let access = AccessInput {
         pool: &state.pool,
@@ -847,7 +839,28 @@ pub(super) async fn status(
         .await?;
     let scope = access.scope(&reader.account);
     let authority = reader.authority(auth.as_ref())?;
-    let row = db::find_run(&state.pool, scope, &path.run)
+    let capacity = LockingRead::Status;
+    capacity.within_deadline(async {
+        let mut read = capacity.begin(&state.pool).await?;
+        let response = render_status(
+            read.transaction(), scope, &path.run, &reader, authority, &headers, &security, include_execution,
+        ).await;
+        read.finish().await?;
+        response
+    }).await
+}
+
+async fn render_status(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: db::Scope<'_>,
+    run: &WorkflowRunId,
+    reader: &Reader,
+    authority: RunAuthority<'_>,
+    headers: &HeaderMap,
+    security: &Security,
+    include_execution: bool,
+) -> ApiResult<Response> {
+    let row = db::find_run(&mut **tx, scope, run)
         .await?
         .filter(|row| reader.can_read(row))
         .ok_or_else(management::missing)?;
@@ -864,17 +877,17 @@ pub(super) async fn status(
         .get(header::IF_NONE_MATCH)
         .is_some_and(|value| value == &tag)
     {
-        authority.recheck_read(&state.pool, scope).await?;
+        authority.recheck_read(tx, scope).await?;
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
     }
     let expired = row.status == "expired";
-    let progress = match runner::State::read(&security, &row) {
+    let progress = match runner::State::read(security, &row) {
         Err(_) if expired => None,
         result => result?,
     };
     let graph = management::decode(row.graph.clone())?;
     let execution = if include_execution {
-        Some(execution::read(&state.pool, &row, &graph, progress.as_ref()).await?)
+        Some(execution::read(tx, &row, &graph, progress.as_ref()).await?)
     } else {
         None
     };
@@ -918,15 +931,15 @@ pub(super) async fn status(
         view.error = Some("run_deadline_exceeded".into());
     }
     if reader.key.is_none() {
-        if let (Some(account), Some(outputs)) = (console_account, &mut view.outputs) {
+        if let Some(outputs) = &mut view.outputs {
             for output in outputs.values_mut() {
                 if let PublicOutput::Media { download_url, .. } = output {
-                    download_url.push_str(&format!("?account_id={account}"));
+                    download_url.push_str(&format!("?account_id={}", scope.account));
                 }
             }
         }
     }
-    authority.recheck_read(&state.pool, scope).await?;
+    authority.recheck_read(tx, scope).await?;
     if include_execution {
         Ok(([(header::CACHE_CONTROL, "private, no-store")], Json(view)).into_response())
     } else {

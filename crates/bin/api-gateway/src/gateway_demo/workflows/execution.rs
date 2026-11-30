@@ -48,7 +48,7 @@ struct RequestEvidence {
 }
 
 pub(super) async fn read(
-    pool: &db::PgPool,
+    connection: &mut sqlx::PgConnection,
     row: &Run,
     graph: &Graph,
     progress: Option<&runner::State>,
@@ -72,7 +72,7 @@ pub(super) async fn read(
     .bind(row.workflow_id.as_str())
     .bind(scope.client_ref)
     .bind(&digests)
-    .fetch_all(pool)
+    .fetch_all(connection)
     .await?
     .into_iter()
     .map(|row| (row.idempotency_digest.clone(), row))

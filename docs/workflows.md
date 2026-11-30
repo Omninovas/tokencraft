@@ -43,6 +43,8 @@ In the Runs view, the console verifies the output's SHA-256 before saving it. It
 
 The run timeline pauses background polling while its tab is hidden and stops after the run reaches a terminal state. If a status read fails temporarily, the console labels the last confirmed timeline and respects the gateway's `Retry-After` before reconnecting. Refresh reads both recent runs and the selected timeline.
 
+If run status returns `503 status_read_busy`, keep the previous `ETag` and repeat the same read after `Retry-After`.
+
 Each new draft test or published run consumes one credit from the [organization submission quota](capacity.md#enforce-limits-where-identity-and-state-are-available). Each newly admitted generation step consumes a credit from the same quota. Replays and rejected runs use no new credit. On `429 submission_rate_limit`, wait for the numeric `Retry-After` and retry with the same body and idempotency key. If the worker reaches the quota while admitting a generation step, it waits and retries under the existing run deadline.
 
 If a draft test loses its response, use **Recover test receipt**. While the editor is open, it can retry with the original inputs and key. After a reload in the same tab, it sends a read-only lookup using the saved key. The console saves the key and timestamp for the signed-in user and workflow in tab storage. Check **Runs** before dismissing an unresolved test.

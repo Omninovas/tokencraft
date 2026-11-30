@@ -1141,8 +1141,9 @@ pub(super) async fn recover_receipt(
     };
     // A lookup must observe any submission already holding this key's admission
     // lock before reporting it missing. Clients can then recover safely after expiry.
-    super::read_capacity::within_receipt_deadline(async {
-        let mut read = super::read_capacity::begin_receipt_read(pool).await?;
+    let capacity = super::read_capacity::LockingRead::Receipt;
+    capacity.within_deadline(async {
+        let mut read = capacity.begin(pool).await?;
         let transaction = read.transaction();
         gateway_requests::lock_admission_key(&mut **transaction, key).await?;
         access.lock_mutation_subject(transaction).await?;
@@ -1227,6 +1228,14 @@ pub async fn get<'e, E: sqlx::PgExecutor<'e>>(
         .await?
         .ok_or_else(|| ApiError::NotFound("request not found".into()))?;
     RequestView::try_from(row)
+}
+
+pub(super) async fn read_status(
+    pool: &db::PgPool,
+    scope: RequestScope<'_>,
+    id: &GatewayRequestId,
+) -> ApiResult<RequestView> {
+    super::read_capacity::status_read(pool, async |connection| get(connection, scope, id).await).await
 }
 
 pub async fn cancel(

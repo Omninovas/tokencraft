@@ -1443,6 +1443,7 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     def change_token_during_read(tokens, path, fields, *, name="get_result"):
         table, prefix = {
             "get_result": ("gateway_provider_runs", "SELECT p.response_payload AS "),
+            "get_request": ("gateway_requests", "WITH page AS MATERIALIZED"),
             "get_usage": ("gateway_usage_observations", "WITH scoped_requests AS"),
         }[name]
         with ThreadPoolExecutor(max_workers=1) as clients:
@@ -1515,6 +1516,24 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
         assert any(row["id"] == request_id for row in read.result(timeout=4)[0]["requests"])
         assert any(row["request_id"] == request_id for row in delegated.result(timeout=4)[0]["result"]["structuredContent"]["requests"])
     print("PASS MCP and HTTP request history share slots, report backpressure, and recover the same scoped request")
+
+    active = change_token_during_read(active, "/token", {
+        "grant_type": "refresh_token", "refresh_token": active["refresh_token"],
+    }, name="get_request")
+    status_url = f"/v1/requests/{request_id}?" + urlencode({"account_id": account, "project_id": project})
+    with ThreadPoolExecutor(max_workers=4) as clients:
+        with hold_database_locks((*psql, "-q"), directory, pg_env,
+                                 "LOCK TABLE gateway_requests IN ACCESS EXCLUSIVE MODE;"):
+            reads = [clients.submit(call, port, status_url, 200, headers=session, timeout=4) for _ in range(3)]
+            delegated = clients.submit(tool, active, "get_request", 200)
+            wait_for_reads("gateway_requests", "WITH page AS MATERIALIZED", minimum=4)
+            busy, headers = tool(active, "get_request", 200)
+            assert_private_response(headers)
+            assert busy["result"]["isError"] and "structuredContent" not in busy["result"]
+            assert busy["result"]["content"][0]["text"] == "Status reads are busy. Retry the same read in 2 seconds."
+        assert all(read.result(timeout=4)[0]["id"] == request_id for read in reads)
+        assert delegated.result(timeout=4)[0]["result"]["structuredContent"] == status
+    print("PASS native and MCP status shared capacity, checked rotated OAuth access, and resumed the same read")
 
     expiry = directory / "mcp-result-expiry.sql"
     expiry.write_text("""
@@ -1629,7 +1648,59 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
           "and preserved first-use provisioning and revocation")
 
 
-def verify_admission_isolation(port, peer, query_db, hold_budget):
+def verify_status_isolation(port, session, native, workflow, account, project, query_db, hold_status_tables):
+    native_path = native["status_url"]
+    model_path = native_path.replace("/v1/requests/", "/v1/model-requests/", 1)
+    events_path = f"/v1/requests/{native['id']}/events?account_id={account}&project_id={project}"
+    workflow_path = workflow["status_url"]
+    execution_path = workflow_path + "&include_execution=true"
+    initial, native_headers = call(port, native_path, 200, headers=session)
+    run, workflow_headers = call(port, workflow_path, 200, headers=session)
+    _, model_headers = call(port, model_path, 200, headers=session)
+    native_validator = {**session, "If-None-Match": native_headers["ETag"]}
+    model_validator = {**session, "If-None-Match": model_headers["ETag"]}
+    run_validator = {**session, "If-None-Match": workflow_headers["ETag"]}
+
+    def waiters():
+        return int(query_db("""
+            SELECT count(*) FROM pg_locks
+            WHERE NOT granted AND mode = 'AccessShareLock'
+              AND relation IN ('gateway_requests'::regclass, 'workflow_runs'::regclass)
+        """))
+
+    with ThreadPoolExecutor(max_workers=10) as tasks, hold_status_tables():
+        reads = [(native_path, native_validator), (model_path, model_validator),
+                 (workflow_path, run_validator), (execution_path, session)]
+        waiting = [tasks.submit(call, port, url, 503, headers=headers, timeout=4) for url, headers in reads]
+        until = monotonic() + 1.5
+        while waiters() < 4 and monotonic() < until:
+            sleep(0.04)
+        assert waiters() == 4
+        waiting += [tasks.submit(call, port, events_path, 503, headers=session, timeout=4) for _ in range(6)]
+        for _ in range(5):
+            sleep(0.04)
+            observed = waiters()
+            assert observed == 4, f"{observed} status and event reads waited on the held tables"
+        call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
+        for pending in waiting:
+            error, headers = pending.result(timeout=4)
+            assert error["error"]["code"] == "status_read_busy"
+            assert headers.get_all("Retry-After") == ["2"] and "ETag" not in headers
+            assert_private_response(headers)
+
+    for url, headers in ((native_path, native_validator), (model_path, model_validator), (workflow_path, run_validator)):
+        unchanged, response = call(port, url, 304, headers=headers)
+        assert unchanged == b"" and response["ETag"] == headers["If-None-Match"]
+        assert_private_response(response)
+    assert call(port, native_path, 200, headers=session)[0] == initial
+    assert call(port, workflow_path, 200, headers=session)[0] == run
+    assert call(port, events_path, 200, headers=session)[0]["id"] == native["id"]
+    execution, _ = call(port, execution_path, 200, headers=session)
+    assert execution["id"] == workflow["id"] and execution["execution"]["nodes"]
+    print("PASS native, model, event, and workflow polling shared four database slots and preserved validators")
+
+
+def verify_admission_isolation(port, peer, query_db, hold_budget, hold_status_tables):
     session, account, project = provision(port)
     other, other_account, other_project = provision(port)
     spare, spare_account, spare_project = provision(port)
@@ -1733,6 +1804,7 @@ def verify_admission_isolation(port, peer, query_db, hold_budget):
     assert state().split("|")[:2] == ["1", "1"]
     print("PASS request and draft admissions respected organization and replica capacity, "
           "preserved another tenant's admission, and recovered each retry exactly once")
+    verify_status_isolation(port, session, accepted, run, account, project, query_db, hold_status_tables)
 
 
 def verify_admission_credentials(port, peer, psql, directory, pg_env, query_db, hold_budget):
@@ -3619,7 +3691,13 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
             assert denied.returncode and "permission denied for table gateway_admission_control" in denied.stderr
             verify_policy_administration(api_port, peer_port, query_db, hold_rows, hold_policy_reads)
             verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
-            verify_admission_isolation(api_port, peer_port, query_db, hold_budget)
+            def hold_status_tables():
+                return hold_database_locks(
+                    (*psql, "-q"), directory, pg_env,
+                    "LOCK TABLE gateway_requests, workflow_runs IN ACCESS EXCLUSIVE MODE;",
+                )
+
+            verify_admission_isolation(api_port, peer_port, query_db, hold_budget, hold_status_tables)
             verify_admission_credentials(api_port, peer_port, psql, directory, pg_env, query_db, hold_budget)
             verify_cancellation_authority(api_port, peer_port, query_db, hold_rows)
             mcp_port = loopback_port()

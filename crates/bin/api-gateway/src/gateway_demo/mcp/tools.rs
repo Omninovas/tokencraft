@@ -324,7 +324,7 @@ impl Gateway {
 
     pub(super) async fn load_status(&self, grant: &Grant, input: RequestInput) -> ApiResult<ScopedRead<Status>> {
         let access = self.access(grant, Permission::ReadRequests).await?;
-        let request = requests::get(&self.state.pool, access.scope(), &input.request_id).await?;
+        let request = requests::read_status(&self.state.pool, access.scope(), &input.request_id).await?;
         let client_ref = request.client_ref.clone();
         let output = self.status_view(&access, request, true)?;
         Ok(ScopedRead { output, initial: access, client_ref })

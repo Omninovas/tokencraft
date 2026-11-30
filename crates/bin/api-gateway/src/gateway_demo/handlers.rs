@@ -374,6 +374,8 @@ pub(super) fn missing_receipt(checked_at: DateTime<Utc>) -> ApiResult<Response> 
                 ("Retry-After" = u32, description = "Suggested delay in seconds while the request is queued or running."),
             )),
         (status = 404, description = "Request is outside scope or unavailable.", body = crate::error::GatewayError),
+        (status = 503, description = "Request status is busy. Retry the same read.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
@@ -396,7 +398,7 @@ async fn scoped_detail(
     headers: HeaderMap,
 ) -> ApiResult<RequestView> {
     let access = access::resolve(state, caller, scope, Permission::ReadRequests).await?;
-    let request = requests::get(&state.pool, access.scope(), &parse_request_id(raw)?).await?;
+    let request = requests::read_status(&state.pool, access.scope(), &parse_request_id(raw)?).await?;
     let actual = RequestScope {
         client_ref: request.client_ref.as_deref(),
         ..access.scope()
@@ -412,6 +414,8 @@ async fn scoped_detail(
     responses(
         (status = 200, description = "Ordered request timeline.", body = RequestEvents),
         (status = 404, description = "Request is outside scope or unavailable.", body = crate::error::GatewayError),
+        (status = 503, description = "Request timeline is busy. Retry the same read.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
