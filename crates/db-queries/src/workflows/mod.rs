@@ -80,6 +80,7 @@ pub struct AppKey {
 }
 
 pub struct Credential {
+    pub key_id: WorkflowKeyId,
     pub account_id: AccountId,
     pub project_id: GatewayProjectId,
     pub workflow_id: WorkflowId,
@@ -161,6 +162,9 @@ pub use list_keys::*;
 
 mod find_credential;
 pub use find_credential::*;
+
+mod lock_credential;
+pub use lock_credential::*;
 
 mod insert_app;
 pub use insert_app::*;

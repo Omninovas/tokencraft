@@ -83,11 +83,55 @@ impl Permission {
 
 const KEY_PREFIX: &str = "tc_workflow_";
 
+fn invalid_credential() -> ApiError {
+    ApiError::Unauthorized("invalid workflow credential".into())
+}
+
+fn require_scope(scopes: &[String], permission: Permission) -> ApiResult<()> {
+    if !scopes.iter().any(|scope| scope == permission.value()) {
+        return Err(ApiError::Forbidden(format!("requires {}", permission.value())));
+    }
+    Ok(())
+}
+
+fn require_reuse(scopes: &[String]) -> ApiResult<()> {
+    if [Permission::Read, Permission::Outputs]
+        .into_iter()
+        .any(|permission| !scopes.iter().any(|scope| scope == permission.value()))
+    {
+        return Err(ApiError::Forbidden("reuse requires runs:read and outputs:read".into()));
+    }
+    Ok(())
+}
+
+struct AppKey {
+    principal: WorkflowAppId,
+    key: WorkflowKeyId,
+}
+
+impl AppKey {
+    async fn lock(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        scope: db::Scope<'_>,
+        permission: Permission,
+        reusing: bool,
+    ) -> ApiResult<()> {
+        let scopes = db::lock_credential(tx, scope, &self.principal, &self.key)
+            .await?
+            .ok_or_else(invalid_credential)?;
+        require_scope(&scopes, permission)?;
+        if reusing {
+            require_reuse(&scopes)?;
+        }
+        Ok(())
+    }
+}
+
 struct App {
     account: AccountId,
-    principal: WorkflowAppId,
-    read_outputs: bool,
-    digest: String,
+    key: AppKey,
+    scopes: Vec<String>,
 }
 
 struct AccessInput<'a> {
@@ -100,37 +144,27 @@ struct AccessInput<'a> {
 
 impl AccessInput<'_> {
     async fn app(&self, permission: Permission) -> ApiResult<App> {
-        let invalid = || ApiError::Unauthorized("invalid workflow credential".into());
-        let value = handlers::single_header(self.headers, "authorization")?.ok_or_else(invalid)?;
-        let (scheme, secret) = value.split_once(' ').ok_or_else(invalid)?;
+        let value = handlers::single_header(self.headers, "authorization")?.ok_or_else(invalid_credential)?;
+        let (scheme, secret) = value.split_once(' ').ok_or_else(invalid_credential)?;
         let raw = secret
             .strip_prefix(KEY_PREFIX)
             .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
-            .ok_or_else(invalid)?;
+            .ok_or_else(invalid_credential)?;
         if !scheme.eq_ignore_ascii_case("bearer") {
-            return Err(invalid());
+            return Err(invalid_credential());
         }
         let digest = self.security.digest(raw.as_bytes());
         let app = db::find_credential(self.pool, &digest)
             .await?
-            .ok_or_else(invalid)?;
+            .ok_or_else(invalid_credential)?;
         if &app.project_id != self.project || &app.workflow_id != self.workflow {
             return Err(management::missing());
         }
-        if !app.scopes.iter().any(|value| value == permission.value()) {
-            return Err(ApiError::Forbidden(format!(
-                "requires {}",
-                permission.value()
-            )));
-        }
+        require_scope(&app.scopes, permission)?;
         Ok(App {
             account: app.account_id,
-            principal: app.app_id,
-            read_outputs: app
-                .scopes
-                .iter()
-                .any(|value| value == Permission::Outputs.value()),
-            digest,
+            key: AppKey { principal: app.app_id, key: app.key_id },
+            scopes: app.scopes,
         })
     }
 
@@ -144,8 +178,8 @@ impl AccessInput<'_> {
             let app = self.app(permission).await?;
             return Ok(Reader {
                 account: app.account,
-                actor: Some(app.principal),
-                read_outputs: app.read_outputs,
+                key: Some(app.key),
+                read_outputs: app.scopes.iter().any(|scope| scope == Permission::Outputs.value()),
             });
         }
         let auth = session
@@ -165,7 +199,7 @@ impl AccessInput<'_> {
         .await?;
         Ok(Reader {
             account: query.account_id,
-            actor: None,
+            key: None,
             read_outputs: true,
         })
     }
@@ -181,15 +215,17 @@ impl AccessInput<'_> {
 
 struct Reader {
     account: AccountId,
-    actor: Option<WorkflowAppId>,
+    key: Option<AppKey>,
     read_outputs: bool,
 }
 
 impl Reader {
+    fn actor(&self) -> Option<&str> {
+        self.key.as_ref().map(|key| key.principal.as_str())
+    }
+
     fn can_read(&self, row: &db::Run) -> bool {
-        self.actor
-            .as_ref()
-            .is_none_or(|actor| row.version.is_some() && row.actor_id == actor.as_str())
+        self.actor().is_none_or(|actor| row.version.is_some() && row.actor_id == actor)
     }
 }
 
@@ -219,7 +255,7 @@ impl Origin<'_> {
     fn actor(&self) -> &str {
         match self {
             Self::Test { actor, .. } => actor,
-            Self::App(app) => app.principal.as_str(),
+            Self::App(app) => app.key.principal.as_str(),
         }
     }
 
@@ -319,33 +355,25 @@ async fn admit(
     let row = db::lock_workflow(&mut *tx, args.scope)
         .await?
         .ok_or_else(management::missing)?;
-    let application = if let Origin::App(app) = &args.origin {
-        let credential = db::find_credential(&mut *tx, &app.digest)
-            .await?
-            .filter(|key| key.app_id == app.principal)
-            .ok_or_else(|| ApiError::Unauthorized("invalid workflow credential".into()))?;
-        if !credential.scopes.iter().any(|scope| scope == Permission::Submit.value()) {
-            return Err(ApiError::Forbidden("requires runs:submit".into()));
-        }
-        let mut uses_named_output = false;
+    let mut requires_output_access = reuse_run_id.is_some();
+    let app = if let Origin::App(app) = &args.origin {
         for input in inputs.values() {
             match input {
                 Value::MediaReference(MediaReference::Artifact { .. }) => {
                     return Err(ApiError::Forbidden("workflow applications must use a named workflow output".into()));
                 }
-                Value::MediaReference(MediaReference::WorkflowOutput { .. }) => uses_named_output = true,
+                Value::MediaReference(MediaReference::WorkflowOutput { .. }) => requires_output_access = true,
                 _ => {}
             }
         }
-        if (reuse_run_id.is_some() || uses_named_output) && [Permission::Read, Permission::Outputs].iter().any(|permission| {
-            !credential.scopes.iter().any(|scope| scope == permission.value())
-        }) {
-            return Err(ApiError::Forbidden("reuse requires runs:read and outputs:read".into()));
+        if requires_output_access {
+            require_reuse(&app.scopes)?;
         }
-        Some(&app.principal)
+        Some(&app.key)
     } else {
         None
     };
+    let application = app.map(|key| &key.principal);
     if let Some(replay) = db::find_replay(
         &mut *tx,
         db::ReplayLookup {
@@ -356,6 +384,9 @@ async fn admit(
     )
     .await?
     {
+        if let Some(app) = app {
+            app.lock(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
+        }
         if replay.intent_digest != intent_digest {
             return Err(ApiError::Conflict(
                 "the idempotency key belongs to a different invocation".into(),
@@ -467,6 +498,9 @@ async fn admit(
     if retry_after > 0 {
         return Err(ApiError::SubmissionRateLimit(retry_after));
     }
+    if let Some(app) = app {
+        app.lock(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
+    }
     tx.commit().await?;
     receipt(&args, id, version, false)
 }
@@ -490,7 +524,7 @@ pub(super) async fn upload(
         None
     };
     let (account, actor) = if let Some(app) = &app {
-        (app.account.clone(), app.principal.as_str())
+        (app.account.clone(), app.key.principal.as_str())
     } else {
         let reader = access.reader(auth.as_ref(), query, Permission::Submit).await?;
         let actor = auth.as_ref().ok_or_else(runner::unavailable)?.user.id.as_str();
@@ -504,11 +538,11 @@ pub(super) async fn upload(
     };
     let pending = uploads::receive(&parts.headers, body).await?;
     let mut tx = state.pool.begin().await?;
+    if app.is_some() && !gateway_routing_policies::lock_active_for_admission(&mut *tx, scope.account).await? {
+        return Err(invalid_credential());
+    }
     let workflow = db::lock_workflow(&mut *tx, scope).await?.ok_or_else(management::missing)?;
-    let definition = if let Some(app) = &app {
-        db::find_credential(&mut *tx, &app.digest).await?
-            .filter(|key| key.app_id == app.principal)
-            .ok_or_else(|| ApiError::Unauthorized("invalid workflow credential".into()))?;
+    let definition = if app.is_some() {
         let version = workflow.active_version.filter(|_| !workflow.paused)
             .ok_or_else(|| ApiError::Conflict("the workflow endpoint is unavailable".into()))?;
         db::find_version(&mut *tx, scope, version).await?.ok_or_else(management::missing)?.graph
@@ -519,6 +553,9 @@ pub(super) async fn upload(
         return Err(ApiError::BadRequest("the workflow has no request input for this media type".into()));
     }
     let receipt = pending.store(&mut tx, &security, scope, actor).await?;
+    if let Some(app) = &app {
+        app.key.lock(&mut tx, scope, Permission::Submit, false).await?;
+    }
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(receipt)).into_response())
 }
@@ -733,7 +770,7 @@ pub(super) async fn status(
         .await?
         .filter(|row| reader.can_read(row))
         .ok_or_else(management::missing)?;
-    let include_execution = include_execution && reader.actor.is_none();
+    let include_execution = include_execution && reader.key.is_none();
     let etag = format!(
         "\"{}-{}-{}-{}\"",
         row.id,
@@ -804,7 +841,7 @@ pub(super) async fn status(
     if expired {
         view.error = Some("run_deadline_exceeded".into());
     }
-    if reader.actor.is_none() {
+    if reader.key.is_none() {
         if let (Some(account), Some(outputs)) = (console_account, &mut view.outputs) {
             for output in outputs.values_mut() {
                 if let PublicOutput::Media { download_url, .. } = output {
@@ -843,15 +880,23 @@ pub(super) async fn cancel(
         .await?
         .filter(|row| reader.can_read(row))
         .ok_or_else(management::missing)?;
+    let mut tx = state.pool.begin().await?;
+    if reader.key.is_some() && !gateway_routing_policies::lock_active_for_admission(&mut *tx, scope.account).await? {
+        return Err(invalid_credential());
+    }
     let canceled = db::cancel_run(
-        &state.pool,
+        &mut *tx,
         db::CancelRun {
             scope,
             id: &path.run,
-            actor: reader.actor.as_ref().map(WorkflowAppId::as_str),
+            actor: reader.actor(),
         },
     )
     .await?;
+    if let Some(key) = reader.key.as_ref() {
+        key.lock(&mut tx, scope, Permission::Cancel, false).await?;
+    }
+    tx.commit().await?;
     if canceled {
         let content = runner::State::read(&security, &row)?;
         if let Some(step) = content.as_ref().and_then(|value| value.steps.last()) {
@@ -928,7 +973,7 @@ pub(super) async fn asset(
         .await?;
     if current.account != reader.account || !db::output_available(
         &state.pool, access.scope(&current.account), &path.run, row.revision,
-        current.actor.as_ref().map(WorkflowAppId::as_str),
+        current.actor(),
     ).await? {
         return Err(management::missing());
     }

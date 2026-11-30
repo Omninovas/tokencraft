@@ -770,8 +770,87 @@ def test_during_tool_pause(port, session, tool_path, tool_body, delivery, query_
     return slow
 
 
+def verify_workflow_credential_writes(port, peer, session, account, workflow, png, query_db, hold_rows):
+    project, workflow_id = workflow
+    base = f"/v1/projects/{project}"
+    manage = f"{base}/workflows/{workflow_id}"
+    endpoint = f"{base}/workflow-endpoints/{workflow_id}"
+    query = f"?account_id={account}"
+    scopes = ["runs:submit", "runs:read", "runs:cancel"]
+    app, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=session,
+                  body={"name": "Credential contention fixture", "days": 1, "scopes": scopes})
+
+    def rotate():
+        return call(peer, f"{manage}/apps/{app['app_id']}/keys{query}", 201, method="POST", headers=session,
+                    body={"days": 1})[0]
+
+    def auth(key):
+        return {"Authorization": "Bearer " + key["secret"]}
+
+    def workflow_lock():
+        return hold_rows("SELECT id FROM workflows WHERE id = :'id' FOR UPDATE", id=workflow_id)
+
+    def admission_state():
+        return query_db(
+            "SELECT (SELECT count(*) FROM workflow_runs WHERE workflow_id = :'workflow'), "
+            "(SELECT credit FROM gateway_submission_limits WHERE account_id = :'account'), "
+            "(SELECT count(*) FROM workflow_uploads WHERE workflow_id = :'workflow'), "
+            "(SELECT coalesce(sum(budget_reserved_usd_nanos), 0) FROM workflow_runs WHERE workflow_id = :'workflow')",
+            workflow=workflow_id, account=account,
+        )
+
+    def blocked_write(path, key, body, headers, lock, marker, *, expires=False):
+        before = admission_state()
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with lock:
+                result = tasks.submit(call, port, path, 401, method="POST", body=body,
+                                      headers={**auth(key), **headers}, timeout=12)
+                deadline = monotonic() + 5
+                waiting = ("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                           "AND query LIKE '%' || :'marker' || '%'")
+                while query_db(waiting, marker=marker) != "1":
+                    if monotonic() >= deadline:
+                        raise AssertionError(f"Workflow write did not wait on {marker}")
+                    sleep(0.04)
+                if expires:
+                    query_db("UPDATE workflow_keys SET expires_at = clock_timestamp() WHERE id = :'key'",
+                             key=key["key_id"])
+                else:
+                    call(peer, f"{manage}/keys/{key['key_id']}{query}", 204, method="DELETE",
+                         headers=session, timeout=3)
+            denied, denied_headers = result.result(timeout=10)
+        assert denied["error"]["code"] == "unauthorized", denied
+        assert_private_response(denied_headers)
+        assert admission_state() == before
+
+    file_headers = {"Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(png).hexdigest()}
+    uploads = endpoint + "/uploads"
+    runs = endpoint + "/runs"
+    workflow_query = "FROM workflows WHERE account_id = "
+    blocked_write(uploads, app, png, file_headers, workflow_lock(), workflow_query, expires=True)
+    key = rotate()
+    uploaded, _ = call(port, uploads, 201, method="POST", body=png, headers={**auth(key), **file_headers})
+    body = {"inputs": {"image": {"upload_id": uploaded["upload_id"]}}}
+    original = {"Idempotency-Key": token_hex(16)}
+    accepted, _ = call(port, runs, 202, method="POST", body=body, headers={**auth(key), **original})
+    quota = hold_rows("SELECT credit FROM gateway_submission_limits WHERE account_id = :'id' FOR UPDATE", id=account)
+    blocked_write(runs, key, body, {"Idempotency-Key": token_hex(16)}, quota, "gateway_consume_submission_credit")
+    key = rotate()
+    blocked_write(runs, key, body, original, workflow_lock(), workflow_query)
+    key = rotate()
+    replay, _ = call(peer, runs, 200, method="POST", body=body, headers={**auth(key), **original})
+    assert replay == {**accepted, "replayed": True}
+    cancel = accepted["status_url"] + "/cancel"
+    run_lock = hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=accepted["id"])
+    blocked_write(cancel, key, None, {}, run_lock, "UPDATE workflow_runs SET status = 'canceled'")
+    assert query_db("SELECT status FROM workflow_runs WHERE id = :'id'", id=accepted["id"]) == "queued"
+    call(peer, cancel, 204, method="POST", headers=auth(rotate()))
+    print("PASS revoked workflow keys rolled back waiting runs and cancellations, expired keys could not upload, "
+          "and a rotated key recovered the original receipt")
+
+
 def verify_workflow(port, peer, session, account, project, stop_worker, restart_worker, receiver, check_rollout,
-                    submit_trial):
+                    submit_trial, query_db, hold_rows):
     project_path = f"/v1/projects/{project}"
     query = f"?account_id={account}"
     tools, _ = call(port, project_path + "/workflow-tools" + query + "&verify=fixture-delivery", 200, headers=session)
@@ -895,6 +974,7 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     assert len(workflow_events) == 2
     print("PASS canceled run queued one durable event with the delivery worker stopped")
     verify_workflow_operations(port, session, auth, query, project, sibling_project["id"])
+    verify_workflow_credential_writes(port, peer, session, account, (project, draft["id"]), png, query_db, hold_rows)
     check_rollout(sibling_project["id"], binding["revision"])
 
     sibling, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=session, body={
@@ -2524,6 +2604,10 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
                 script.write_text(statement + ";\n")
                 return command(*psql, *args, "-f", script, cwd=directory, env=pg_env)
 
+            def hold_rows(statement, **values):
+                args = [argument for key, value in values.items() for argument in ("-v", f"{key}={value}")]
+                return hold_database_locks((*psql, "-q", *args), directory, pg_env, statement + "\n\\gset")
+
             @contextmanager
             def hold_budget(account):
                 with subprocess.Popen([*psql, "-q", "-v", f"account={account}"], cwd=directory, env=pg_env,
@@ -2577,7 +2661,7 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
 
             test_path, trial = verify_workflow(
                 api_port, peer_port, session, account, project, workers.close, start_worker, receiver,
-                check_rollout, submit_trial)
+                check_rollout, submit_trial, query_db, hold_rows)
             verify_project_catalog(api_port, session, account, project)
             verify_workflow_conditions(api_port, peer_port, session, account, project, query_db)
 
