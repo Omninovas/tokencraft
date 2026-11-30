@@ -112,9 +112,12 @@ pub async fn get(
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<PolicyView>> {
     let (account, project) = managed_target(&state, &auth, query).await?;
-    let mut conn = state.pool.acquire().await?;
-    let revision = current(&mut *conn, &account, project.as_ref()).await?;
-    Ok(Json(view(&mut conn, &account, project.as_ref(), revision).await?))
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+    let revision = current(&mut *tx, &account, project.as_ref()).await?;
+    let report = view(&mut tx, &account, project.as_ref(), revision).await?;
+    tx.commit().await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
+    Ok(Json(report))
 }
 
 #[derive(Serialize)]
@@ -218,8 +221,8 @@ pub async fn update(
 ) -> ApiResult<Json<PolicyView>> {
     let (account, project) = managed_target(&state, &auth, query).await?;
     update.policy.validate(&catalog.current())?;
-    let mut tx = state.pool.begin().await?;
-    storage::lock_for_update(&mut *tx, &account).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_account_write(&mut tx, &auth, &account).await?;
     let prior = current(&mut *tx, &account, project.as_ref()).await?;
     if prior.revision != update.expected_revision {
         return Err(ApiError::Conflict(
@@ -230,31 +233,41 @@ pub async fn update(
     update.policy.excluded_connections.clone_from(&prior.policy.excluded_connections);
     update.policy.compute_order.clone_from(&prior.policy.compute_order);
     let next = prior.next(update.policy)?;
+    save_revision(&mut tx, &auth, &account, project.as_ref(), &next).await?;
+    let report = view(&mut tx, &account, project.as_ref(), next).await?;
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
+    tx.commit().await?;
+    Ok(Json(report))
+}
+
+/// Append the revision and its audit record under the account write lock.
+pub(super) async fn save_revision(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    auth: &AuthContext,
+    account: &AccountId,
+    project: Option<&GatewayProjectId>,
+    next: &Revision,
+) -> ApiResult<()> {
     let encoded = serde_json::to_value(&next.policy)
         .map_err(|_| ApiError::Internal("could not encode routing policy".into()))?;
     storage::insert(
-        &mut *tx,
-        &account,
-        project.as_ref(),
+        &mut **tx,
+        account,
+        project,
         next.revision,
         &encoded,
         &auth.user.id,
     )
     .await?;
     projects::audit(
-        &mut tx,
-        &account,
+        tx,
+        account,
         &auth.user.id,
         AuditEvent::GatewayRoutingPolicyChanged,
         "gateway_routing_policy",
-        project
-            .as_ref()
-            .map_or(account.as_str(), GatewayProjectId::as_str),
+        project.map_or(account.as_str(), GatewayProjectId::as_str),
     )
-    .await?;
-    let view = view(&mut *tx, &account, project.as_ref(), next).await?;
-    tx.commit().await?;
-    Ok(Json(view))
+    .await
 }
 
 #[derive(Deserialize)]
@@ -304,6 +317,7 @@ pub async fn preview(
     let quote = catalog.scoped_quote(draft.input, scope, &policies, &availability, QuoteTarget::Any)?;
     let mut quote = route_performance::rank(&state.pool, scope, &catalog, providers.as_deref(), quote).await?;
     quote.include_model_rating(&state.pool, &catalog).await;
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(quote.into_preview()))
 }
 

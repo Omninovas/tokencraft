@@ -11,7 +11,6 @@ use db_queries::{
         client_budgets::{self, ClientBudget},
         monthly_budget, RequestScope,
     },
-    gateway_routing_policies,
 };
 use enums::AuditEvent;
 use ids::{AccountId, GatewayProjectId};
@@ -19,6 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::ToSchema;
 
 use super::{
+    access,
     projects::{managed_project, OrganizationQuery},
     requests::validate_client_ref,
     routing_policy::MAX_MONTHLY_BUDGET_NANOS,
@@ -107,6 +107,7 @@ pub(super) async fn list(
     )
     .await?;
     let next_after = (rows.len() > PAGE_SIZE).then(|| rows[PAGE_SIZE - 1].client_ref.clone());
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(BudgetPage {
         budgets: rows.into_iter().take(PAGE_SIZE).map(Into::into).collect(),
         next_after,
@@ -134,6 +135,7 @@ pub(super) async fn get(
     let budget = current(&mut tx, &account, &project.id, client_ref).await?;
     let report = view(&mut tx, &account, &project.id, budget).await?;
     tx.commit().await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(report))
 }
 
@@ -166,7 +168,7 @@ pub(super) async fn update(
         return Err(ApiError::BadRequest("monthly estimated budget must be between $0 and $1,000,000".into()));
     }
     let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    gateway_routing_policies::lock_for_update(&mut *tx, &account).await?;
+    access::lock_browser_account_write(&mut tx, &auth, &account).await?;
     let mut budget = current(&mut tx, &account, &project.id, client_ref).await?;
     if budget.revision != input.expected_revision {
         return Err(ApiError::Conflict("client budget changed; reload its current revision".into()));
@@ -195,6 +197,7 @@ pub(super) async fn update(
         .await?;
     }
     let report = view(&mut tx, &account, &project.id, budget).await?;
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(Json(report))
 }

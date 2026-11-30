@@ -1734,6 +1734,124 @@ def verify_member_submission_authority(port, peer, mcp_port, query_db, hold_rows
     print("PASS rotated and revoked MCP tokens could not admit work or replay receipts, and reconnection recovered the receipt")
 
 
+def verify_policy_administration(port, peer, query_db, hold_rows, hold_policy_reads):
+    owner, account, project = provision(port)
+    login = {"email": f"routing-admin-{token_hex(8)}@example.test", "password": token_hex(24)}
+    invite, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                     body={"email": login["email"], "role": "admin"})
+    member, _ = call(port, "/v1/auth/signup", 201, method="POST", body={**login, "invitation": invite["code"]})
+    account_query = "?" + urlencode({"account_id": account})
+    project_query = "?" + urlencode({"account_id": account, "project_id": project})
+    org_policy = "/v1/routing-policy" + account_query
+    project_policy = "/v1/routing-policy" + project_query
+    history = "/v1/routing-policy/history" + project_query
+    sharing = "/v1/provider-access"
+    compute = "/v1/compute-providers" + project_query
+    budgets = f"/v1/projects/{project}/client-budgets"
+    client = budgets + "/studio-fixture" + account_query
+    connection = "self_hosted/openai_compatible_chat/fixture-chat"
+    partner = "openrouter/openai_compatible_chat/fixture-partner"
+    cap = {"expected_revision": 0, "policy": {"monthly_estimated_budget_usd_nanos": 25_000_000}}
+    share = {"connection_id": connection, "expected_revision": 0,
+             "change": {"kind": "share", "projects": [project]}}
+    exclude = {"connection_id": partner, "expected_revision": 0, "change": {"kind": "exclude", "excluded": True}}
+    fallback = {"expected_revision": 0, "binding": "fixture-chat", "order": ["standby", "primary"]}
+    budget = {"expected_revision": 0, "limit_usd_nanos": 5_000_000}
+
+    def login_admin():
+        _, headers = call(peer, "/v1/auth/login", 200, method="POST", body=login)
+        return {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+
+    def state():
+        return query_db("""
+            SELECT (SELECT count(*) FROM gateway_routing_policies WHERE account_id = :'id'),
+                   (SELECT count(*) FROM gateway_client_budgets WHERE account_id = :'id'),
+                   (SELECT count(*) FROM account_audit_logs WHERE account_id = :'id'
+                      AND event IN ('gateway_routing_policy_changed', 'gateway_client_budget_changed'))
+        """, id=account)
+
+    def waiting(marker, expected=1):
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            count = query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                             "AND query LIKE '%' || :'marker' || '%'", marker=marker)
+            if int(count) == expected:
+                return
+            sleep(0.04)
+        raise AssertionError(f"Expected {expected} policy requests to wait on {marker}")
+
+    def denied(request, code):
+        body, headers = request.result(timeout=8)
+        assert body["error"]["code"] == code
+        assert "revision" not in body and "budgets" not in body
+        assert_private_response(headers)
+
+    before = state()
+    with ThreadPoolExecutor(max_workers=1) as tasks:
+        for path, body in (
+            (org_policy, cap),
+            (sharing + account_query, share),
+            (sharing + project_query, exclude),
+            (sharing + project_query, {**exclude, "change": {"kind": "exclude", "excluded": False}}),
+            (compute, fallback),
+            (compute, {**fallback, "order": None}),
+            (client, budget),
+            (client, {**budget, "limit_usd_nanos": None}),
+        ):
+            acting = login_admin()
+            with hold_rows("SELECT id FROM accounts WHERE id = :'id' FOR UPDATE", id=account):
+                request = tasks.submit(call, port, path, 401, method="PUT", headers=acting, body=body, timeout=12)
+                waiting("FROM accounts WHERE id = $1 FOR NO KEY UPDATE")
+                call(peer, "/v1/auth/logout", 200, method="POST", headers=acting)
+            denied(request, "unauthorized")
+            assert state() == before
+
+    def update(path, body, expected=200):
+        return call(peer, path, expected, method="PUT", headers=owner, body=body)[0]
+
+    assert update(sharing + account_query, share)["revision"] == 1
+    assert update(sharing + project_query, exclude)["revision"] == 1
+    assert update(compute, {**fallback, "expected_revision": 1}) == 2
+    project_saved = update(project_policy, {**cap, "expected_revision": 2})
+    assert project_saved["revision"] == 3
+    assert project_saved["policy"]["excluded_connections"] == [partner]
+    assert project_saved["policy"]["compute_order"] == {"fixture-chat": fallback["order"]}
+    org_saved = update(org_policy, {**cap, "expected_revision": 1})
+    assert org_saved["policy"]["connection_projects"] == {connection: [project]}
+    update(compute, {**fallback, "expected_revision": 1}, 409)
+    assert update(client, budget)["limit_usd_nanos"] == budget["limit_usd_nanos"]
+    recorded = state()
+    assert recorded == "5|1|6"
+    assert update(compute, {**fallback, "expected_revision": 3}) == 3
+    assert update(sharing + project_query, {**exclude, "expected_revision": 3})["revision"] == 3
+    assert update(client, {**budget, "expected_revision": 1})["revision"] == 1
+    assert state() == recorded
+    print("PASS waiting routing, sharing, fallback, and client budget changes followed the current administrator")
+
+    preview = {"layer": "project", "policy": {}, "input": {
+        "model": "fixture-chat", "workload": {"kind": "text", "max_input_tokens": 256, "max_output_tokens": 32},
+    }}
+    paths = [
+        ("GET", project_policy, None), ("GET", history, None), ("GET", compute, None),
+        ("POST", "/v1/routing-policy/preview" + project_query, preview),
+        ("GET", budgets + account_query, None), ("GET", client, None),
+    ]
+    for method, path, body in paths:
+        call(port, path, 200, method=method, body=body, headers=owner)
+    acting = login_admin()
+    with ThreadPoolExecutor(max_workers=len(paths)) as tasks:
+        with hold_policy_reads():
+            reads = [tasks.submit(call, port, path, 404, method=method, body=body, headers=acting, timeout=12)
+                     for method, path, body in paths]
+            waiting("FROM gateway_routing_policies", 4)
+            waiting("FROM gateway_client_budgets", 2)
+            call(peer, f"/v1/accounts/{account}/members/{member['user']['id']}", 200, method="DELETE", headers=owner)
+        for read in reads:
+            denied(read, "not_found")
+    assert state() == recorded
+    print("PASS private routing history, previews, compute inventory, and budget reports rechecked a removed administrator")
+
+
 def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget, suspend_account):
     owner_email = f"workflow-smoke-{token_hex(8)}@example.test"
     session, account, project = provision(port, email=owner_email)
@@ -3053,6 +3171,12 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
                 args = [argument for key, value in values.items() for argument in ("-v", f"{key}={value}")]
                 return hold_database_locks((*psql, "-q", *args), directory, pg_env, statement + "\n\\gset")
 
+            def hold_policy_reads():
+                return hold_database_locks(
+                    (*psql, "-q"), directory, pg_env,
+                    "LOCK TABLE gateway_routing_policies, gateway_client_budgets IN ACCESS EXCLUSIVE MODE;",
+                )
+
             @contextmanager
             def hold_budget(account):
                 with subprocess.Popen([*psql, "-q", "-v", f"account={account}"], cwd=directory, env=pg_env,
@@ -3091,6 +3215,7 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
             denied = subprocess.run([admin, "admissions", "pause"], cwd=directory, env=settings,
                                     capture_output=True, text=True, timeout=10)
             assert denied.returncode and "permission denied for table gateway_admission_control" in denied.stderr
+            verify_policy_administration(api_port, peer_port, query_db, hold_rows, hold_policy_reads)
             verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
             verify_admission_credentials(api_port, peer_port, psql, directory, pg_env, query_db, hold_budget)
             verify_cancellation_authority(api_port, peer_port, query_db, hold_rows)

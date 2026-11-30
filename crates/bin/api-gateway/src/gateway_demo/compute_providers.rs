@@ -1,20 +1,19 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use axum::{extract::{Query, State}, Extension, Json};
-use db_queries::{gateway_requests::RequestScope, gateway_routing_policies as storage};
-use enums::AuditEvent;
+use db_queries::gateway_requests::RequestScope;
 use ids::{AccountId, GatewayProjectId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    access::ScopeQuery,
+    access::{self, ScopeQuery},
     catalog::{valid_identifier, Catalog},
     catalog_refresh::CatalogStore,
-    projects::{self, OrganizationQuery},
+    projects::OrganizationQuery,
     provider_access::managed_account,
     providers::{local_chat::compute::{EndpointConfig, TargetView}, ProviderRuntime},
     routing_policy::Policies,
-    routing_settings::{current, managed_target},
+    routing_settings::{current, managed_target, save_revision},
 };
 use crate::{error::{ApiError, ApiResult}, middleware::AuthContext, state::AppState};
 
@@ -62,6 +61,7 @@ pub(super) async fn inventory(
                 order: revision.policy.compute_order.get(&stack.name).cloned(),
             })
         }).collect();
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(Inventory { revision: revision.revision, pools }))
 }
 
@@ -96,28 +96,24 @@ pub(super) async fn update(
             return Err(ApiError::BadRequest("select one to four distinct targets in this pool".into()));
         }
     }
-    let mut tx = state.pool.begin().await?;
-    storage::lock_for_update(&mut *tx, &account).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_account_write(&mut tx, &auth, &account).await?;
     let mut prior = current(&mut *tx, &account, Some(&project)).await?;
     if prior.revision != input.expected_revision {
         return Err(ApiError::Conflict("routing policy changed; refresh compute fallback".into()));
     }
-    if prior.policy.compute_order.get(&input.binding) == input.order.as_ref() {
-        return Ok(Json(prior.revision));
+    if prior.policy.compute_order.get(&input.binding) != input.order.as_ref() {
+        match input.order {
+            Some(order) => { prior.policy.compute_order.insert(input.binding, order); }
+            None => { prior.policy.compute_order.remove(&input.binding); }
+        }
+        prior.revision = prior.revision.checked_add(1)
+            .ok_or_else(|| ApiError::Internal("routing revision is out of range".into()))?;
+        save_revision(&mut tx, &auth, &account, Some(&project), &prior).await?;
     }
-    match input.order {
-        Some(order) => { prior.policy.compute_order.insert(input.binding, order); }
-        None => { prior.policy.compute_order.remove(&input.binding); }
-    }
-    let revision = prior.revision.checked_add(1)
-        .ok_or_else(|| ApiError::Internal("routing revision is out of range".into()))?;
-    let policy = serde_json::to_value(&prior.policy)
-        .map_err(|_| ApiError::Internal("could not encode routing policy".into()))?;
-    storage::insert(&mut *tx, &account, Some(&project), revision, &policy, &auth.user.id).await?;
-    projects::audit(&mut tx, &account, &auth.user.id, AuditEvent::GatewayRoutingPolicyChanged,
-        "gateway_routing_policy", project.as_str()).await?;
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
-    Ok(Json(revision))
+    Ok(Json(prior.revision))
 }
 
 #[derive(Deserialize)]
@@ -179,6 +175,7 @@ pub(super) async fn preview(
                 .map_err(|error| ApiError::BadRequest(error.to_string()))?;
         }
     }
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(ComputePatch { version: 1, cell: draft.cell, binding: draft.binding, target: draft.target }))
 }
 

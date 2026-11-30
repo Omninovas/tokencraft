@@ -5,16 +5,15 @@ use axum::{
     Extension, Json,
 };
 use chrono::{DateTime, Utc};
-use db_queries::gateway_routing_policies as storage;
-use enums::{AuditEvent, MemberRole};
+use enums::MemberRole;
 use ids::{AccountId, GatewayProjectId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    access::ScopeQuery,
+    access::{self, ScopeQuery},
     catalog_refresh::CatalogStore,
-    projects::{self, OrganizationQuery},
-    routing_settings::{current, managed_target},
+    projects::OrganizationQuery,
+    routing_settings::{current, managed_target, save_revision},
 };
 use crate::{
     authz::require_account_role,
@@ -117,8 +116,8 @@ pub(super) async fn update(
     if let Change::Share { projects } = &input.change {
         validate_projects(&state, &account, projects.as_ref()).await?;
     }
-    let mut tx = state.pool.begin().await?;
-    storage::lock_for_update(&mut *tx, &account).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_account_write(&mut tx, &auth, &account).await?;
     let mut prior = current(&mut *tx, &account, project.as_ref()).await?;
     if prior.revision != input.expected_revision {
         return Err(ApiError::Conflict(
@@ -161,39 +160,16 @@ pub(super) async fn update(
             ))
         }
     };
-    if !changed {
-        return Ok(Json(Saved {
-            revision: prior.revision,
-        }));
+    if changed {
+        prior.revision = prior
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| ApiError::Internal("routing revision is out of range".into()))?;
+        save_revision(&mut tx, &auth, &account, project.as_ref(), &prior).await?;
     }
-    let revision = prior
-        .revision
-        .checked_add(1)
-        .ok_or_else(|| ApiError::Internal("routing revision is out of range".into()))?;
-    let policy = serde_json::to_value(&prior.policy)
-        .map_err(|_| ApiError::Internal("could not encode routing policy".into()))?;
-    storage::insert(
-        &mut *tx,
-        &account,
-        project.as_ref(),
-        revision,
-        &policy,
-        &auth.user.id,
-    )
-    .await?;
-    projects::audit(
-        &mut tx,
-        &account,
-        &auth.user.id,
-        AuditEvent::GatewayRoutingPolicyChanged,
-        "gateway_routing_policy",
-        project
-            .as_ref()
-            .map_or(account.as_str(), GatewayProjectId::as_str),
-    )
-    .await?;
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
-    Ok(Json(Saved { revision }))
+    Ok(Json(Saved { revision: prior.revision }))
 }
 
 #[derive(Serialize, sqlx::FromRow)]
@@ -219,6 +195,7 @@ pub(super) async fn history(
     .bind(project.as_ref().map(GatewayProjectId::as_str))
     .fetch_all(&state.pool)
     .await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(rows))
 }
 
