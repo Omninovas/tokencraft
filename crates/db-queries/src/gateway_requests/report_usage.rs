@@ -55,9 +55,9 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
     filter: UsageFilter<'_>,
     limit: i64,
 ) -> sqlx::Result<Vec<UsageRow>> {
-    // Keep client equality visible to a generic plan on a reused connection.
+    // Keep client and project credential equality visible to generic prepared plans.
     macro_rules! select_usage {
-        ($client_filter:literal) => {
+        ($client_filter:literal, $credential_filter:literal) => {
             sqlx::query_as!(
                 UsageRow,
                 r#"WITH activity AS (
@@ -101,8 +101,7 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
               AND ($7::text IS NULL OR r.model IN ($7, $12::text))
               AND ($11::text IS NULL OR r.app_ref = $11)
               AND ($13::text IS NULL OR r.actor_id = $13)
-              AND ($14::text IS NULL OR CASE WHEN left($14, 4) = 'key_'
-                   THEN r.actor_id = $14 ELSE r.admitting_key_id = $14 END)
+              AND "# + $credential_filter + r#"
           ), totals AS (
             SELECT group_key, GROUPING(group_key) = 1 AS is_total,
               count(*) AS requests,
@@ -175,9 +174,20 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
             .await
         };
     }
-    if scope.client_ref.is_some() {
-        select_usage!("r.client_ref = $5")
-    } else {
-        select_usage!("$5::text IS NULL")
+    // Legacy account keys are the request actor, even on rows without an admitting key ID.
+    let project_credential = filter
+        .credential_id
+        .is_some_and(|id| !id.starts_with("key_"));
+    match (scope.client_ref.is_some(), project_credential) {
+        (true, true) => select_usage!("r.client_ref = $5", "r.admitting_key_id = $14"),
+        (false, true) => select_usage!("$5::text IS NULL", "r.admitting_key_id = $14"),
+        (true, false) => select_usage!(
+            "r.client_ref = $5",
+            "($14::text IS NULL OR r.actor_id = $14)"
+        ),
+        (false, false) => select_usage!(
+            "$5::text IS NULL",
+            "($14::text IS NULL OR r.actor_id = $14)"
+        ),
     }
 }

@@ -370,6 +370,11 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         assert set(history(owner, **scope, client_ref="client-a", api_key_ref=worker["principal_id"])) == {first["id"]}
         assert set(history(owner, **scope, credential_id=rotated["id"])) == {second["id"]}
         assert get("/v1/usage", owner, **scope, credential_id=worker["id"])["totals"]["requests"] == 1
+        rotated_scope = {**scope, "api_key_ref": worker["principal_id"], "credential_id": rotated["id"]}
+        assert get("/v1/usage", owner, **rotated_scope, client_ref="client-b")["totals"]["requests"] == 1
+        assert get("/v1/usage", owner, **rotated_scope, client_ref="client-a")["totals"]["requests"] == 0
+        unrelated = {**rotated_scope, "api_key_ref": separate["principal_id"]}
+        assert get("/v1/usage", owner, **unrelated, client_ref="client-b")["totals"]["requests"] == 0
 
         # Legacy account credentials authenticate directly against the default project.
         legacy = post(f"/v1/accounts/{account}/api_keys", owner, {"title": "Legacy account service"}, 200)
@@ -409,17 +414,25 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         }
         assert not get(f"{project_path}/{other_project}/keys", owner)["rows"]
         assert rows_by_id(get(f"{project_path}/{default_project}/keys", owner))[legacy_id]["requests"] == 1
-        # Seed terminal evidence in the disposable DB and emulate a pre-migration row.
+        # Seed terminal evidence in the disposable DB and emulate pre-migration rows.
         db = urlsplit(settings["DATABASE_URL"])
         database = dict(settings, PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
                         PGPASSWORD=db.password, PGDATABASE=db.path.removeprefix("/"))
         sql = (
             "UPDATE gateway_requests SET succeeded_at = clock_timestamp(), dispatched_at = clock_timestamp() "
             f"WHERE id = '{first['id']}'; "
-            f"UPDATE gateway_requests SET admitting_key_id = NULL WHERE id = '{third['id']}';"
+            "UPDATE gateway_requests SET admitting_key_id = NULL "
+            f"WHERE id IN ('{third['id']}', '{legacy_request['id']}');"
         )
         command(postgres_bin() / "psql", "-Xqw", "-v", "ON_ERROR_STOP=1", "-c", sql,
                 cwd=directory, env=database)
+        legacy_scope = {"account_id": account, "project_id": default_project, "credential_id": legacy_id}
+        assert get("/v1/usage", owner, **legacy_scope)["totals"]["requests"] == 1
+        assert get("/v1/usage", owner, **legacy_scope, api_key_ref=legacy_id,
+                   client_ref="client-a")["totals"]["requests"] == 1
+        assert get("/v1/usage", owner, **legacy_scope, api_key_ref=worker["principal_id"],
+                   client_ref="client-a")["totals"]["requests"] == 0
+
         settle = f"/v1/projects/{project}/requests/{first['id']}/settlements?account_id={account}"
         for revision, amount in enumerate(("1900000", "1750000")):
             post(settle, {**owner, "Idempotency-Key": token_hex(16)}, {
