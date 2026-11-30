@@ -4,9 +4,10 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
-use db_queries::{gateway_requests::RequestScope, gateway_routing_policies, workflows as db};
+use db_queries::{gateway_requests::RequestScope, workflows as db};
 use ids::{AccountId, GatewayProjectId, WorkflowId};
 use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Transaction};
 
 use super::super::{
     access, catalog::Catalog, catalog_refresh::CatalogStore, providers::ProviderRuntime, routing_policy::Policies,
@@ -42,12 +43,15 @@ impl Project<'_> {
         let project = entries
             .first()
             .ok_or_else(|| ApiError::NotFound("project not found".into()))?;
-        if project.role != "admin" && (admin || project.role != "developer") {
-            return Err(ApiError::Forbidden(
-                "this project role cannot manage workflows".into(),
-            ));
-        }
-        Ok(())
+        require_workflow_role(&project.role, admin)
+    }
+
+    pub(super) async fn lock_subject(&self, tx: &mut Transaction<'_, Postgres>) -> ApiResult<()> {
+        access::lock_browser_subject(tx, self.auth, &self.query.account_id).await
+    }
+
+    pub(super) async fn lock_write(&self, tx: &mut Transaction<'_, Postgres>, admin: bool) -> ApiResult<()> {
+        lock_console_write(tx, self.auth, self.request_scope(), admin).await
     }
 
     pub fn scope<'a>(&'a self, workflow: &'a WorkflowId) -> db::Scope<'a> {
@@ -61,6 +65,23 @@ impl Project<'_> {
     fn request_scope(&self) -> RequestScope<'_> {
         RequestScope { account: &self.query.account_id, project: self.project, client_ref: None }
     }
+}
+
+pub(super) async fn lock_console_write(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+    scope: RequestScope<'_>,
+    admin: bool,
+) -> ApiResult<()> {
+    let project = access::lock_browser_project(tx, auth, scope).await?;
+    require_workflow_role(&project.role, admin)
+}
+
+fn require_workflow_role(role: &str, admin: bool) -> ApiResult<()> {
+    if role != "admin" && (admin || role != "developer") {
+        return Err(ApiError::Forbidden("this project role cannot manage workflows".into()));
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -213,16 +234,21 @@ pub(super) async fn create(
     };
     project.authorize(false).await?;
     let id = WorkflowId::generate();
+    let draft = draft_json(&graph)?;
+    let mut tx = state.pool.begin().await?;
+    project.lock_subject(&mut tx).await?;
     let row = db::create_workflow(
-        &state.pool,
+        &mut *tx,
         db::NewWorkflow {
             scope: project.scope(&id),
             title: graph.title.trim(),
-            draft: &draft_json(&graph)?,
+            draft: &draft,
             actor: auth.user.id.as_str(),
         },
     )
     .await?;
+    project.lock_write(&mut tx, false).await?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row.try_into()?)))
 }
 
@@ -267,19 +293,26 @@ pub(super) async fn save(
     };
     project.authorize(false).await?;
     let scope = project.scope(&workflow);
+    let draft = draft_json(&input.graph)?;
+    let mut tx = state.pool.begin().await?;
+    project.lock_subject(&mut tx).await?;
     let row = db::save_draft(
-        &state.pool,
+        &mut *tx,
         db::SaveDraft {
             scope,
             revision: input.revision,
             title: input.graph.title.trim(),
-            draft: &draft_json(&input.graph)?,
+            draft: &draft,
         },
     )
     .await?;
+    project.lock_write(&mut tx, false).await?;
     match row {
-        Some(row) => Ok(Json(row.try_into()?)),
-        None if db::find_workflow(&state.pool, scope).await?.is_none() => Err(missing()),
+        Some(row) => {
+            tx.commit().await?;
+            Ok(Json(row.try_into()?))
+        }
+        None if db::find_workflow(&mut *tx, scope).await?.is_none() => Err(missing()),
         None => Err(ApiError::Conflict(
             "the draft changed; reopen it before saving".into(),
         )),
@@ -348,9 +381,7 @@ pub(super) async fn publish(
     project.authorize(true).await?;
     let scope = project.scope(&workflow);
     let mut tx = state.pool.begin().await?;
-    if !gateway_routing_policies::lock_active_for_admission(&mut *tx, scope.account).await? {
-        return Err(missing());
-    }
+    project.lock_subject(&mut tx).await?;
     let row = db::lock_workflow(&mut *tx, scope)
         .await?
         .ok_or_else(missing)?;
@@ -382,6 +413,7 @@ pub(super) async fn publish(
             ));
         }
         if previous.draft_revision == row.revision {
+            project.lock_write(&mut tx, true).await?;
             return Ok(Json(row.try_into()?));
         }
     }
@@ -406,6 +438,7 @@ pub(super) async fn publish(
         },
     )
     .await?;
+    project.lock_write(&mut tx, true).await?;
     tx.commit().await?;
     Ok(Json(row.try_into()?))
 }
@@ -434,6 +467,7 @@ pub(super) async fn activation(
     project.authorize(true).await?;
     let scope = project.scope(&workflow);
     let mut tx = state.pool.begin().await?;
+    project.lock_subject(&mut tx).await?;
     let row = db::lock_workflow(&mut *tx, scope)
         .await?
         .ok_or_else(missing)?;
@@ -452,6 +486,7 @@ pub(super) async fn activation(
         },
     )
     .await?;
+    project.lock_write(&mut tx, true).await?;
     tx.commit().await?;
     Ok(Json(row.try_into()?))
 }
