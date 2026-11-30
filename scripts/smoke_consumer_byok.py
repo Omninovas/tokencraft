@@ -183,6 +183,78 @@ def verify_checkout_authority(port, peer, directory, settings, owner):
     print("PASS checkout owner rechecks rolled back waiting writes and protected receipts; interrupted intents recovered once")
 
 
+def verify_checkout_inbox(port, directory, owner):
+    sql, hold = credential_fixture_database(directory, owner)
+
+    def new_topup():
+        headers, account, _ = provision(port)
+        topup, _ = call(port, "/v1/billing/topups?" + urlencode({"account_id": account}),
+                        200, method="POST", headers={**headers, "Idempotency-Key": "inbox-claim"},
+                        body={"amount_cents": 1000, "processor": "fixture"})
+        return account, topup["id"]
+
+    def enqueue(id):
+        sql("""
+            INSERT INTO gateway_checkout_events (processor, merchant, event_id, order_id, payment_id)
+            VALUES ('fixture', 'tokencraft-test', :'id', :'id', 'fixture-' || :'id')
+        """, id=id)
+
+    def state(id):
+        return sql("""
+            SELECT e.processed_at IS NOT NULL, e.processed_at IS NULL AND e.retry_at > clock_timestamp(),
+                   (SELECT count(*) FROM gateway_credit_postings WHERE source_ref = 'checkout:' || :'id')
+            FROM gateway_checkout_events e WHERE e.event_id = :'id'
+        """, id=id)
+
+    def reconcile(id):
+        sql("UPDATE gateway_checkout_events SET retry_at = clock_timestamp() WHERE event_id = :'id'", id=id)
+        eventually(lambda: state(id) == "t|f|1", "a replica to recover the event", timeout=5)
+
+    blocked_account, blocked = new_topup()
+    _, other = new_topup()
+    _, superseded = new_topup()
+    sql("INSERT INTO gateway_credit_accounts (account_id) VALUES (:'account') ON CONFLICT DO NOTHING",
+        account=blocked_account)
+    capture_waits = """SELECT pid FROM pg_stat_activity
+        WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
+          AND query LIKE 'SELECT gateway_checkout_capture(%'"""
+    with hold("SELECT account_id FROM gateway_credit_accounts WHERE account_id = :'account' FOR UPDATE\n\\gset",
+              account=blocked_account):
+        enqueue(blocked)
+        eventually(lambda: sql(capture_waits), "checkout capture to wait on the locked wallet", timeout=5)
+        enqueue(other)
+        eventually(lambda: state(other) == "t|f|1", "another replica to process the next event", timeout=5)
+        assert state(blocked) == "f|t|0"
+        assert sql(f"SELECT pg_cancel_backend(pid) FROM ({capture_waits}) waiting") == "t"
+        eventually(lambda: not sql(capture_waits), "interrupted capture to release its database transaction", timeout=5)
+        assert state(blocked) == "f|t|0"
+
+    # Advance the disposable database's retry schedule instead of sleeping for the lease.
+    reconcile(blocked)
+    assert state(other) == "t|f|1"
+
+    lookup_waits = """SELECT pid FROM pg_stat_activity
+        WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
+          AND query LIKE 'SELECT * FROM gateway_checkout_topups WHERE processor = %'"""
+    with ExitStack() as replacement:
+        with hold("LOCK TABLE gateway_checkout_topups IN ACCESS EXCLUSIVE MODE;"):
+            enqueue(superseded)
+            eventually(lambda: sql(lookup_waits), "the claimed event to wait before settlement", timeout=5)
+            replacement.enter_context(hold("""UPDATE gateway_checkout_events
+                SET retry_at = clock_timestamp() + interval '1 hour' WHERE event_id = :'id';""",
+                commit=True, id=superseded))
+        finish_waits = """SELECT pid FROM pg_stat_activity
+            WHERE usename = 'tokencraft_checkout' AND wait_event_type = 'Lock'
+              AND query LIKE 'UPDATE gateway_checkout_events SET%'"""
+        eventually(lambda: sql(finish_waits), "settlement to wait on the replacement lease", timeout=5)
+        finishing = int(sql(finish_waits))
+    eventually(lambda: sql("SELECT xact_start IS NULL FROM pg_stat_activity WHERE pid = :pid",
+                            pid=finishing) == "t", "the superseded claim to finish", timeout=5)
+    assert state(superseded) == "f|t|0"
+    reconcile(superseded)
+    print("PASS checkout replicas skipped claimed events, rejected stale claims, and recovered interrupted postings exactly once")
+
+
 def verify(gateway, directory, settings, session, account, named_project, *, owner, console=None, checkout=False):
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     addresses = directory / "consumer-addresses.json"
@@ -302,6 +374,7 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
             verify_consumer_credential_authority(port, peer, directory, settings, credentials["FIXTURE_CUSTOMER_KEY"])
             if checkout:
                 verify_checkout_authority(port, peer, directory, settings, owner)
+                verify_checkout_inbox(port, directory, owner)
         start_worker()
         projects, _ = call(port, f"/v1/projects?account_id={account}", 200, headers=session)
         project, = (row["id"] for row in projects if row["is_default"])

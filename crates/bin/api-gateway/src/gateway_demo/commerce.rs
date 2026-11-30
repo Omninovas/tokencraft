@@ -8,8 +8,8 @@ use axum::{
     routing::{get, post},
     Extension, Json, Router,
 };
-use db_queries::gateway_checkout::{self as store, Event, NewTopup, Topup};
-use payment_providers::{Attempt, Processor, RefundRequest};
+use db_queries::gateway_checkout::{self as store, ClaimedEvent, Event, NewTopup, Topup};
+use payment_providers::{Attempt, Capture, Processor, RefundRequest};
 use rand::RngCore;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -171,11 +171,7 @@ impl Checkout {
         let Some(order) = &topup.order_id else {
             return Ok(false);
         };
-        let Some(evidence) = processor
-            .readback(attempt(topup), order, payment)
-            .await
-            .map_err(processor_error)?
-        else {
+        let Some(evidence) = readback(processor, topup, order, payment).await? else {
             return Ok(false);
         };
         store::capture(&self.pool, topup, order, &evidence.payment, evidence.cents).await?;
@@ -231,28 +227,23 @@ impl Checkout {
         stop: &CancellationToken,
     ) -> sqlx::Result<()> {
         let (id, merchant) = (processor.provider().id, processor.merchant());
-        for event in store::due_events(&self.pool, id, merchant).await? {
+        for _ in 0..10 {
             if stop.is_cancelled() {
                 return Ok(());
             }
-            let done = match store::find_order(&self.pool, id, merchant, &event.order_id).await? {
-                Some(row)
-                    if row.payment_id.as_deref().is_some_and(|payment| {
-                        event
-                            .payment_id
-                            .as_deref()
-                            .is_none_or(|hint| hint == payment)
-                    }) =>
-                {
-                    true
-                }
-                Some(row) => self
-                    .capture(processor, &row, event.payment_id.as_deref())
-                    .await
-                    .unwrap_or(false),
-                None => false,
+            let Some(claim) = store::claim_due_event(&self.pool, id, merchant).await? else {
+                break;
             };
-            store::finish_event(&self.pool, id, merchant, &event.event_id, done).await?;
+            // Bound processing below the 60-second event lease.
+            match tokio::time::timeout(
+                Duration::from_secs(50),
+                self.reconcile_event(processor, &claim),
+            )
+            .await
+            {
+                Ok(result) => result?,
+                Err(_) => tracing::warn!(processor = id, "checkout event timed out"),
+            }
         }
         for topup in store::claim_due_refunds(&self.pool, id, merchant).await? {
             if stop.is_cancelled() {
@@ -264,6 +255,55 @@ impl Checkout {
         }
         Ok(())
     }
+
+    async fn reconcile_event(
+        &self,
+        processor: &dyn Processor,
+        claim: &ClaimedEvent,
+    ) -> sqlx::Result<()> {
+        let (id, merchant) = (processor.provider().id, processor.merchant());
+        let event = &claim.event;
+        let row = store::find_order(&self.pool, id, merchant, &event.order_id).await?;
+        let hint = event.payment_id.as_deref();
+        let (done, evidence) = match &row {
+            Some(row)
+                if row
+                    .payment_id
+                    .as_deref()
+                    .is_some_and(|payment| hint.is_none_or(|hint| payment == hint)) =>
+            {
+                (true, None)
+            }
+            Some(row) => {
+                let evidence = readback(processor, row, &event.order_id, hint)
+                    .await
+                    .unwrap_or_default();
+                (evidence.is_some(), evidence)
+            }
+            None => (false, None),
+        };
+
+        let mut tx = self.pool.begin().await?;
+        sqlx::query("SET LOCAL statement_timeout = '12s'")
+            .execute(&mut *tx)
+            .await?;
+        // Lock the still-current event before writing the journal. If the
+        // posting fails, PostgreSQL rolls back the acknowledgement as well.
+        if !store::finish_event(&mut tx, id, merchant, claim, done).await? {
+            return tx.rollback().await;
+        }
+        if let (Some(row), Some(evidence)) = (row, evidence) {
+            store::capture(
+                &mut *tx,
+                &row,
+                &event.order_id,
+                &evidence.payment,
+                evidence.cents,
+            )
+            .await?;
+        }
+        tx.commit().await
+    }
 }
 
 fn attempt(topup: &Topup) -> Attempt<'_> {
@@ -272,6 +312,18 @@ fn attempt(topup: &Topup) -> Attempt<'_> {
         amount_cents: topup.amount_cents,
         created_at: topup.created_at,
     }
+}
+
+async fn readback(
+    processor: &dyn Processor,
+    topup: &Topup,
+    order: &str,
+    payment: Option<&str>,
+) -> ApiResult<Option<Capture>> {
+    processor
+        .readback(attempt(topup), order, payment)
+        .await
+        .map_err(processor_error)
 }
 
 fn processor_error(error: anyhow::Error) -> ApiError {

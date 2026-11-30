@@ -118,8 +118,8 @@ pub async fn history(pool: &PgPool, account: &str) -> sqlx::Result<Vec<Topup>> {
     .await
 }
 
-pub async fn capture(
-    pool: &PgPool,
+pub async fn capture<'e>(
+    exec: impl PgExecutor<'e>,
     row: &Topup,
     order: &str,
     payment: &str,
@@ -132,7 +132,7 @@ pub async fn capture(
         .bind(order)
         .bind(payment)
         .bind(cents)
-        .fetch_one(pool)
+        .fetch_one(exec)
         .await
 }
 
@@ -186,15 +186,33 @@ pub async fn ingest<'e>(
     Ok(())
 }
 
-pub async fn due_events(
+#[derive(FromRow)]
+pub struct ClaimedEvent {
+    #[sqlx(flatten)]
+    pub event: Event,
+    pub lease: DateTime<Utc>,
+}
+
+pub async fn claim_due_event(
     pool: &PgPool,
     processor: &str,
     merchant: &str,
-) -> sqlx::Result<Vec<Event>> {
-    sqlx::query_as("SELECT event_id,order_id,payment_id FROM gateway_checkout_events
-        WHERE processor = $1 AND merchant = $2 AND processed_at IS NULL AND retry_at <= clock_timestamp()
-        ORDER BY retry_at LIMIT 10")
-        .bind(processor).bind(merchant).fetch_all(pool).await
+) -> sqlx::Result<Option<ClaimedEvent>> {
+    sqlx::query_as(
+        "WITH due AS (
+            SELECT event_id FROM gateway_checkout_events
+            WHERE processor = $1 AND merchant = $2
+              AND processed_at IS NULL AND retry_at <= statement_timestamp()
+            ORDER BY retry_at, event_id LIMIT 1 FOR UPDATE SKIP LOCKED
+         )
+         UPDATE gateway_checkout_events e SET retry_at = clock_timestamp() + interval '60 seconds'
+         FROM due WHERE e.processor = $1 AND e.merchant = $2 AND e.event_id = due.event_id
+         RETURNING e.event_id, e.order_id, e.payment_id, e.retry_at AS lease",
+    )
+    .bind(processor)
+    .bind(merchant)
+    .fetch_optional(pool)
+    .await
 }
 
 pub async fn find_order(
@@ -208,18 +226,27 @@ pub async fn find_order(
 }
 
 pub async fn finish_event(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     processor: &str,
     merchant: &str,
-    id: &str,
+    claim: &ClaimedEvent,
     done: bool,
-) -> sqlx::Result<()> {
-    sqlx::query("UPDATE gateway_checkout_events SET
-                  processed_at = CASE WHEN $4 THEN clock_timestamp() END,
-                  retry_at = clock_timestamp() + interval '15 seconds'
-                  WHERE processor = $1 AND merchant = $2 AND event_id = $3 AND processed_at IS NULL")
-        .bind(processor).bind(merchant).bind(id).bind(done).execute(pool).await?;
-    Ok(())
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE gateway_checkout_events SET
+            processed_at = CASE WHEN $5 THEN clock_timestamp() END,
+            retry_at = clock_timestamp() + interval '15 seconds'
+         WHERE processor = $1 AND merchant = $2 AND event_id = $3
+           AND retry_at = $4 AND retry_at > clock_timestamp() AND processed_at IS NULL",
+    )
+    .bind(processor)
+    .bind(merchant)
+    .bind(&claim.event.event_id)
+    .bind(claim.lease)
+    .bind(done)
+    .execute(conn)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn claim_due_refunds(
