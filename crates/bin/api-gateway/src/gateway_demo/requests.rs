@@ -441,8 +441,13 @@ async fn submit_inner(
     // Workflow children already serialize on their parent run's lease below.
     if workflow.is_none() {
         gateway_requests::lock_admission_key(&mut tx, key).await?;
+        if !gateway_routing_policies::lock_active_for_admission(&mut *tx, key.scope.account).await? {
+            return Err(ApiError::NotFound("account not found".into()));
+        }
+    } else {
+        // The parent's accepted run and current worker lease authorize its children.
+        gateway_routing_policies::lock_for_admission(&mut *tx, key.scope.account).await?;
     }
-    gateway_routing_policies::lock_for_admission(&mut *tx, key.scope.account).await?;
     let workflow_lease = workflow.as_ref().map(|(run, lease, _)| (*run, *lease));
     let lease_ended = || ApiError::Conflict("workflow execution is no longer active".into());
     let (workflow_budget, workflow_app) = if let Some((run, lease)) = workflow_lease {

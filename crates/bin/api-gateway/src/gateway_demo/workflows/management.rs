@@ -348,7 +348,9 @@ pub(super) async fn publish(
     project.authorize(true).await?;
     let scope = project.scope(&workflow);
     let mut tx = state.pool.begin().await?;
-    gateway_routing_policies::lock_for_admission(&mut *tx, scope.account).await?;
+    if !gateway_routing_policies::lock_active_for_admission(&mut *tx, scope.account).await? {
+        return Err(missing());
+    }
     let row = db::lock_workflow(&mut *tx, scope)
         .await?
         .ok_or_else(missing)?;

@@ -1085,7 +1085,7 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
           "and preserved first-use provisioning and revocation")
 
 
-def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget):
+def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget, suspend_account):
     owner_email = f"workflow-smoke-{token_hex(8)}@example.test"
     session, account, project = provision(port, email=owner_email)
     scope = f"?account_id={account}"
@@ -1228,6 +1228,39 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
     assert queued["id"] != accepted["id"]
     next_app_key = {**app_key, "Idempotency-Key": token_hex(16)}
     queued_run, _ = call(port, runs, 202, method="POST", headers=next_app_key, body=run_body)
+
+    counts = (
+        "SELECT (SELECT count(*) FROM gateway_requests WHERE account_id = :'account'), "
+        "(SELECT count(*) FROM workflow_runs WHERE account_id = :'account')"
+    )
+    before = query_db(counts, account=account)
+    attempts = (
+        ("/v1/requests", body, auth),
+        ("/v1/image", {
+            "model": "runtime_image", "task": "text_to_image",
+            "prompt": "Synthetic image", "aspect_ratio": "4:3",
+        }, auth),
+        ("/v1/chat/completions", {
+            "model": "fixture-partner", "messages": [{"role": "user", "content": "Synthetic"}],
+        }, auth),
+        (trial_path, trial_body, session),
+        (runs, run_body, app_key),
+    )
+    with ThreadPoolExecutor(max_workers=len(attempts)) as tasks:
+        with suspend_account(account):
+            pending = [
+                tasks.submit(call, port if i % 2 == 0 else peer, path, 404, method="POST",
+                             body=payload, headers={**credential, "Idempotency-Key": token_hex(16)}, timeout=15)
+                for i, (path, payload, credential) in enumerate(attempts)
+            ]
+            wait("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                 "AND query LIKE '%FROM accounts WHERE id = $1%FOR SHARE%'", len(pending))
+        for request in pending:
+            error, headers = request.result(timeout=10)
+            assert error["error"]["code"] == "not_found", error
+            assert_private_response(headers)
+    assert query_db(counts, account=account) == before
+    print("PASS five submissions waiting behind organization suspension created no request or workflow rows")
 
     def change_account_state(status, deleted=False):
         query_db("UPDATE accounts SET status = :'status', "
@@ -2051,12 +2084,20 @@ def rehearse(gateway, admin, directory, *, verification=None):
             def operator(action):
                 return command(admin, "admissions", action, cwd=directory, env=owner)
 
+            def suspend_account(account):
+                return hold_database_locks(
+                    (*psql, "-q", "-v", f"account={account}"), directory, pg_env,
+                    "UPDATE accounts SET status = 'suspended' WHERE id = :'account';",
+                    commit=True,
+                )
+
             assert command(admin, "admissions", "status", cwd=directory, env=settings) == "admissions: open"
             denied = subprocess.run([admin, "admissions", "pause"], cwd=directory, env=settings,
                                     capture_output=True, text=True, timeout=10)
             assert denied.returncode and "permission denied for table gateway_admission_control" in denied.stderr
             verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
-            verify_admission_pause(api_port, peer_port, workers.close, start_worker, operator, query_db, hold_budget)
+            verify_admission_pause(api_port, peer_port, workers.close, start_worker, operator, query_db, hold_budget,
+                                   suspend_account)
 
             def check_rollout(sibling_project, digest):
                 verify_tool_rollout(gateway, directory, settings, registry, sibling_project, digest)

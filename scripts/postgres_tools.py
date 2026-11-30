@@ -11,7 +11,7 @@ SERVER_TOOLS = ("postgres", "initdb", "pg_ctl", "pg_isready", "createdb", "psql"
 
 
 @contextmanager
-def hold_database_locks(psql, directory, env, statement):
+def hold_database_locks(psql, directory, env, statement, *, commit=False):
     with subprocess.Popen(psql, cwd=directory, env=env, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as holder:
         try:
@@ -19,6 +19,9 @@ def hold_database_locks(psql, directory, env, statement):
             holder.stdin.flush()
             assert holder.stdout.readline().strip() == "held"
             yield
+            if commit:
+                holder.stdin.write("COMMIT;\n")
+                holder.stdin.flush()
         finally:
             holder.stdin.close()
             assert holder.wait(timeout=5) == 0

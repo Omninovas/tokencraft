@@ -312,7 +312,9 @@ async fn admit(
     let intent_digest = args.security.digest(&intent);
     let actor = args.origin.actor();
     let mut tx = args.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    gateway_routing_policies::lock_for_admission(&mut *tx, args.scope.account).await?;
+    if !gateway_routing_policies::lock_active_for_admission(&mut *tx, args.scope.account).await? {
+        return Err(management::missing());
+    }
     let row = db::lock_workflow(&mut *tx, args.scope)
         .await?
         .ok_or_else(management::missing)?;
