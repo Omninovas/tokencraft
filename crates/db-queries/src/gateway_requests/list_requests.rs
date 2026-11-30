@@ -214,8 +214,13 @@ pub async fn list_requests<'e, E: PgExecutor<'e>>(
         query.push(" WHERE ");
         push_scope(&mut query, scope);
         push_cursor(&mut query, scope, filter.after);
+        let key_column = push_key_filters(&mut query, filter.api_key_ref, filter.credential_id);
         push_filters(&mut query, filter);
-        query.push(" ORDER BY r.sid DESC");
+        query.push(" ORDER BY ");
+        if let Some(column) = key_column {
+            query.push(column).push(", ");
+        }
+        query.push("r.sid DESC");
     }
     query.push(" LIMIT ").push_bind(limit).push(")");
     push_details(&mut query);
@@ -247,17 +252,7 @@ fn push_indexed_page<'a>(
     } else {
         ("r.project_id", scope.project.as_str())
     };
-    // The one-element array keeps the scoped sort prefix without losing the index
-    // equality lookup. PostgreSQL can seek by scope and SID even with a generic plan.
-    query
-        .push(column)
-        .push(" = ANY(ARRAY[")
-        .push_bind(reference)
-        .push("])");
-    if app_ref.is_some() {
-        // Keep the partial app index eligible for generic plans.
-        query.push(" AND r.app_ref IS NOT NULL");
-    }
+    push_ordered_equality(query, column, reference, app_ref.is_some());
     push_cursor(query, scope, after);
     query.push(" ORDER BY ").push(column).push(", r.sid DESC");
 }
@@ -288,17 +283,38 @@ fn push_cursor<'a>(
     }
 }
 
-fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilter<'a>) {
-    if let Some(key) = filter.api_key_ref {
+fn push_key_filters<'a>(
+    query: &mut QueryBuilder<'a, Postgres>,
+    api_key_ref: Option<&'a str>,
+    credential_id: Option<&'a str>,
+) -> Option<&'static str> {
+    let (column, reference) = match credential_id {
+        Some(id) if id.starts_with("key_") => ("r.actor_id", id),
+        Some(id) => ("r.admitting_key_id", id),
+        None => ("r.actor_id", api_key_ref?),
+    };
+    query.push(" AND ");
+    push_ordered_equality(query, column, reference, column == "r.admitting_key_id");
+    if let (Some(key), Some(_)) = (api_key_ref, credential_id) {
         query.push(" AND r.actor_id = ").push_bind(key);
     }
-    if let Some(id) = filter.credential_id {
-        if id.starts_with("key_") {
-            query.push(" AND r.actor_id = ").push_bind(id);
-        } else {
-            query.push(" AND r.admitting_key_id = ").push_bind(id);
-        }
+    Some(column)
+}
+
+fn push_ordered_equality<'a>(
+    query: &mut QueryBuilder<'a, Postgres>,
+    column: &'static str,
+    reference: &'a str,
+    partial: bool,
+) {
+    // A one-element array keeps the indexed sort prefix with generic plans.
+    query.push(column).push(" = ANY(ARRAY[").push_bind(reference).push("])");
+    if partial {
+        query.push(" AND ").push(column).push(" IS NOT NULL");
     }
+}
+
+fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilter<'a>) {
     if filter.api_key_unattributed {
         query.push(" AND left(r.actor_id, 4) NOT IN ('svc_', 'key_')");
     }

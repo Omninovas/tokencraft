@@ -491,6 +491,46 @@ def verify_usage_pages(port, directory, settings):
     print("PASS Usage limit bounds, unattributed continuation and complete 92-day totals")
 
 
+def verify_key_history_pages(port, directory, settings, owner, scope, request_id, old, rotated):
+    sql, _, _ = project_fixture_database(directory, settings)
+    sql("""
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest, client_ref,
+            model, offer_id, provider, quote, adapter, estimated_usd_nanos, created_at, admitting_key_id
+        )
+        SELECT 'req_' || lpad((7000 + n)::text, 26, '0'), r.account_id, r.project_id, r.actor_id,
+               lpad(to_hex(n), 64, '0'), r.intent_digest,
+               CASE WHEN n % 5 = 0 THEN 'client-b' ELSE 'client-a' END,
+               r.model, r.offer_id, r.provider, r.quote, r.adapter, r.estimated_usd_nanos,
+               now() - n * interval '1 minute', CASE WHEN n <= 40 THEN :'old' ELSE :'rotated' END
+        FROM gateway_requests r CROSS JOIN generate_series(1, 50) n
+        WHERE r.id = :'id' AND r.account_id = :'account' AND r.project_id = :'project'
+        ORDER BY n
+    """, id=request_id, old=old["id"], rotated=rotated["id"],
+        account=scope["account_id"], project=scope["project_id"])
+
+    def ids(high, low):
+        return [f"req_{7000 + n:026d}" for n in range(high, low - 1, -1) if n % 5 != 0]
+
+    for route in ("/v1/requests", "/v1/model-requests"):
+        def read(**filters):
+            query = urlencode({**scope, "client_ref": "client-a", "api_key_ref": old["principal_id"], **filters})
+            page, headers = call(port, route + "?" + query, 200, headers=owner)
+            assert_private_response(headers)
+            return [row["id"] for row in page["requests"]], page["next_after"]
+
+        for credential, expected in (({}, ids(50, 1)), ({"credential_id": old["id"]}, ids(40, 1))):
+            expected.append(request_id)
+            first, cursor = read(**credential)
+            assert first == expected[:25] and cursor == first[-1]
+            second, cursor = read(after=cursor, **credential)
+            assert second == expected[25:] and cursor is None
+            assert read(after=second[-1], **credential) == ([], None)
+        assert read(credential_id=rotated["id"]) == (ids(50, 41), None)
+        assert read(after=f"req_{7050:026d}") == ([], None)
+    print("PASS request history pages by stable and exact key in SID order within the authorized client")
+
+
 def verify(gateway, admin, directory, settings, owner, account, project):
     # Use the queued image fixture to accept prompts without contacting a provider.
     with backpressure_api(gateway, directory, settings) as port:
@@ -602,6 +642,7 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         legacy_id = legacy["api_key"]["id"]
         legacy_rows = history(owner, account_id=account, project_id=default_project, api_key_ref=legacy_id)
         assert legacy_rows[legacy_request["id"]]["credential_id"] == legacy_id
+        assert history(owner, account_id=account, project_id=default_project, credential_id=legacy_id) == legacy_rows
 
         admin_path = "/v1/admin/accounts"
         get(admin_path, None, 401)
@@ -677,6 +718,7 @@ def verify(gateway, admin, directory, settings, owner, account, project):
             verify_project_credential_authority(port, peer, owner, account, directory, settings)
             verify_project_grant_authority(port, peer, directory, settings)
             verify_usage_pages(peer, directory, settings)
+            verify_key_history_pages(peer, directory, settings, owner, scope, first["id"], worker, rotated)
 
 
 def main():
