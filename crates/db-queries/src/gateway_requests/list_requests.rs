@@ -204,7 +204,7 @@ fn scoped_request_query<'a>(scope: RequestScope<'a>, id: &'a GatewayRequestId) -
         .push(" WHERE r.id = ")
         .push_bind(id.as_str())
         .push(" AND ");
-    push_scope(&mut query, scope);
+    push_scope(&mut query, scope, false);
     query.push(" LIMIT 1)");
     query
 }
@@ -227,23 +227,37 @@ pub async fn list_requests<'e, E: PgExecutor<'e>>(
         push_indexed_page(&mut query, scope, filter.app_ref, filter.after);
     } else {
         let cost_filter = filter.cost_state.filter(|cost| *cost != CostState::SupplierSettled);
-        if filter.status.is_some() || cost_filter.is_some() {
+        let date_bounded = filter.from.is_some() || filter.to.is_some();
+        // Keep the lifecycle expression for date filters so the planner can favor the time range.
+        let use_lifecycle_status = filter.status.is_some()
+            && (date_bounded || matches!(filter.status, Some(RequestStatus::Queued | RequestStatus::Running)));
+        let exception_status = matches!(
+            filter.status,
+            Some(RequestStatus::Failed | RequestStatus::Canceled | RequestStatus::AwaitingReconciliation)
+        );
+        let project_order = exception_status
+            && filter.api_key_ref.is_none()
+            && filter.credential_id.is_none()
+            && !date_bounded;
+        if use_lifecycle_status || cost_filter.is_some() {
             query.push(ATTEMPT);
         }
-        if filter.status.is_some() {
+        if use_lifecycle_status {
             query.push(STATUS);
         }
         if cost_filter.is_some() {
             push_cost_evidence(&mut query, cost_filter);
         }
         query.push(" WHERE ");
-        push_scope(&mut query, scope);
+        push_scope(&mut query, scope, project_order);
         push_cursor(&mut query, scope, filter.after);
         let key_column = push_key_filters(&mut query, filter.api_key_ref, filter.credential_id);
-        push_filters(&mut query, filter);
+        push_filters(&mut query, filter, use_lifecycle_status);
         query.push(" ORDER BY ");
         if let Some(column) = key_column {
             query.push(column).push(", ");
+        } else if project_order {
+            query.push("r.project_id, ");
         }
         query.push("r.sid DESC");
     }
@@ -282,12 +296,13 @@ fn push_indexed_page<'a>(
     query.push(" ORDER BY ").push(column).push(", r.sid DESC");
 }
 
-fn push_scope<'a>(query: &mut QueryBuilder<'a, Postgres>, scope: RequestScope<'a>) {
-    query
-        .push("r.account_id = ")
-        .push_bind(scope.account.as_str())
-        .push(" AND r.project_id = ")
-        .push_bind(scope.project.as_str());
+fn push_scope<'a>(query: &mut QueryBuilder<'a, Postgres>, scope: RequestScope<'a>, project_order: bool) {
+    query.push("r.account_id = ").push_bind(scope.account.as_str()).push(" AND ");
+    if project_order {
+        push_ordered_equality(query, "r.project_id", scope.project.as_str(), false);
+    } else {
+        query.push("r.project_id = ").push_bind(scope.project.as_str());
+    }
     if let Some(client) = scope.client_ref {
         query.push(" AND r.client_ref = ").push_bind(client);
     }
@@ -303,7 +318,7 @@ fn push_cursor<'a>(
             .push(" AND r.sid < (SELECT r.sid FROM gateway_requests r WHERE r.id = ")
             .push_bind(after.as_str())
             .push(" AND ");
-        push_scope(query, scope);
+        push_scope(query, scope, false);
         query.push(")");
     }
 }
@@ -339,7 +354,11 @@ fn push_ordered_equality<'a>(
     }
 }
 
-fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilter<'a>) {
+fn push_filters<'a>(
+    query: &mut QueryBuilder<'a, Postgres>,
+    filter: RequestFilter<'a>,
+    use_lifecycle_status: bool,
+) {
     if filter.api_key_unattributed {
         query.push(" AND left(r.actor_id, 4) NOT IN ('svc_', 'key_')");
     }
@@ -358,7 +377,7 @@ fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilte
         query.push(" AND r.provider = ").push_bind(provider);
     }
     if let Some(status) = filter.status {
-        query.push(" AND lifecycle.status = ").push_bind(status);
+        push_status_filter(query, status, use_lifecycle_status);
     }
     match filter.cost_state {
         Some(CostState::SupplierSettled) => {
@@ -398,6 +417,29 @@ fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilte
             query.push("r.failed_at IS NOT NULL OR ");
         }
         query.push(WARNINGS).push(")");
+    }
+}
+
+fn push_status_filter(query: &mut QueryBuilder<'_, Postgres>, status: RequestStatus, use_lifecycle_status: bool) {
+    // Match the terminal branches of STATUS directly so PostgreSQL can use the exception index.
+    match (status, use_lifecycle_status) {
+        (RequestStatus::AwaitingReconciliation, false) => {
+            query.push(" AND r.uncertain_at IS NOT NULL");
+        }
+        (RequestStatus::Failed, false) => {
+            query.push(" AND r.uncertain_at IS NULL AND r.failed_at IS NOT NULL");
+        }
+        (RequestStatus::Canceled, false) => {
+            query.push(" AND r.uncertain_at IS NULL AND r.failed_at IS NULL AND r.canceled_at IS NOT NULL");
+        }
+        (RequestStatus::Succeeded, false) => {
+            query.push(
+                " AND r.uncertain_at IS NULL AND r.failed_at IS NULL AND r.canceled_at IS NULL AND r.succeeded_at IS NOT NULL",
+            );
+        }
+        (status, _) => {
+            query.push(" AND lifecycle.status = ").push_bind(status);
+        }
     }
 }
 

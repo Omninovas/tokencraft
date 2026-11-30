@@ -192,6 +192,70 @@ def verify_warning_history(port, auth):
     print("PASS warning and failure history paginates scoped durable evidence and agrees with individual traces")
 
 
+def verify_lifecycle_history(port, directory, settings, account, project, session, client):
+    query = f"account_id={account}&project_id={project}"
+    quote, _ = call(port, "/v1/quotes/scoped?" + query, 200, method="POST", headers=session,
+                    body={"model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"}})
+    seed = directory / "lifecycle-history.sql"
+    seed.write_text("""
+        WITH fixtures AS (
+            SELECT block, state, n, 5000 + block * 100 + n AS number,
+                   state IN ('queued', 'running') AND n % 2 = 0 AS mock
+            FROM (VALUES (0, 'queued'), (1, 'running'), (2, 'succeeded'), (3, 'failed'),
+                         (4, 'canceled'), (5, 'awaiting_reconciliation')) AS cohorts(block, state)
+            CROSS JOIN generate_series(1, 32) n
+        ), inserted AS (
+            INSERT INTO gateway_requests (
+                id, account_id, project_id, actor_id, idempotency_digest, intent_digest, client_ref, app_ref,
+                model, offer_id, provider, adapter, mock_latency_ms, quote, estimated_usd_nanos, created_at,
+                dispatched_at, succeeded_at, failed_at, canceled_at, uncertain_at
+            )
+            SELECT 'req_' || lpad(number::text, 26, '0'), :'account', :'project', 'lifecycle-fixture',
+                   lpad(to_hex(number), 64, '0'), repeat('a', 64),
+                   CASE WHEN n % 7 = 0 THEN 'client-b' ELSE 'client-a' END, 'lifecycle-fixture',
+                   'runtime_image', 'runtime_image', 'self_hosted',
+                   CASE WHEN mock THEN 'mock' ELSE 'connector_queue' END,
+                   CASE WHEN mock THEN 100 END, :'quote'::jsonb, 100,
+                   CASE n WHEN 1 THEN '2026-11-23 23:59:59+00'::timestamptz
+                          WHEN 32 THEN '2026-11-25 00:00:00+00'::timestamptz
+                          ELSE '2026-11-24 00:00:00+00'::timestamptz END,
+                   CASE WHEN (state <> 'queued' AND NOT mock) OR (state = 'queued' AND mock) THEN now() END,
+                   CASE WHEN state = 'succeeded' THEN now() END,
+                   CASE WHEN state = 'failed' THEN now() END,
+                   CASE WHEN state = 'canceled' THEN now() END,
+                   CASE WHEN state = 'awaiting_reconciliation' THEN now() END
+            FROM fixtures ORDER BY number
+            RETURNING id, account_id
+        )
+        INSERT INTO gateway_provider_attempts (
+            request_id, account_id, attempt_number, provider_handle, submitted_at, complete_after
+        )
+        SELECT i.id, i.account_id, 1, 'lifecycle-fixture', now(), now() + interval '1 hour'
+        FROM inserted i JOIN fixtures f ON i.id = 'req_' || lpad(f.number::text, 26, '0')
+        WHERE f.mock AND f.state = 'running';
+    """, encoding="utf-8")
+    run_seed(directory, settings, account, project, seed, quote=json.dumps(quote, separators=(",", ":")))
+    for block, status in enumerate(("queued", "running", "succeeded", "failed", "canceled", "awaiting_reconciliation")):
+        base = 5000 + block * 100
+        expected = [request_id(base + n) for n in range(32, 0, -1) if n % 7 != 0]
+        filters = f"?app_ref=lifecycle-fixture&status={status}&cost_state=estimated"
+        for route in ("/v1/requests", "/v1/model-requests"):
+            for date_filter, matches in (("", expected), ("&from=2026-11-24&to=2026-11-25", expected[1:-1])):
+                first, _ = call(port, route + filters + date_filter, 200, headers=client)
+                assert first["next_after"] == matches[24]
+                second, _ = call(port, route + filters + date_filter + "&after=" + first["next_after"],
+                                 200, headers=client)
+                assert [row["id"] for row in first["requests"]] == matches[:25]
+                assert [row["id"] for row in second["requests"]] == matches[25:]
+                assert all(row["status"] == status for row in first["requests"] + second["requests"])
+                assert second["next_after"] is None
+            foreign, _ = call(port, route + filters + "&after=" + request_id(base + 28), 200, headers=client)
+            assert foreign == {"requests": [], "next_after": None}
+        detail, _ = call(port, f"/v1/requests/{request_id(base + 2)}", 200, headers=client)
+        assert detail["status"] == status
+    print("PASS all lifecycle filters preserve UTC date bounds, legacy mock dispatch, scoped cursors, and cost classification")
+
+
 def verify(gateway, directory, settings, session, account, project):
     port = int(settings["API_GATEWAY_PORT"])
     seed_history(directory, settings, account, project)
@@ -221,6 +285,7 @@ def verify(gateway, directory, settings, session, account, project):
         client = key("client-a")
         verify_recent_history(port, account, project, session, client)
         verify_warning_history(port, client)
+        verify_lifecycle_history(port, directory, settings, account, project, session, client)
     print("PASS trace baseline retained the latest 50 scoped matches and exact medians behind 1000 other models")
 
 
