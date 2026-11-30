@@ -6,6 +6,7 @@ import { api, ApiError, type AvatarCrop } from "@/lib/api";
 /** Square editing viewport size (CSS pixels). */
 const VIEWPORT = 280;
 const MAX_ZOOM = 4;
+const MAX_PREVIEW_EDGE = 2048;
 
 /**
  * Crop/zoom editor for avatar uploads. Drag to pan, slider to zoom; the square crop rect is
@@ -21,26 +22,44 @@ export function AvatarEditorModal({
   onClose: () => void;
   onSaved: () => Promise<void> | void;
 }) {
-  const preview = useRef<HTMLImageElement>(null);
-  useEffect(() => {
-    const image = preview.current;
-    if (!image) return;
-    // Give each effect its own blob URL so Strict Mode can safely release and recreate it.
-    const url = URL.createObjectURL(file);
-    if (url.startsWith("blob:")) image.src = url;
-    return () => {
-      image.removeAttribute("src");
-      URL.revokeObjectURL(url);
-    };
-  }, [file]);
-
-  // Source-image dimensions (known once the <img> loads).
+  const preview = useRef<HTMLCanvasElement>(null);
+  // Source-image dimensions stay independent of the preview resolution.
   const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
   const [zoom, setZoom] = useState(1);
   // Crop origin (top-left) in source pixels.
   const [origin, setOrigin] = useState({ x: 0, y: 0 });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const canvas = preview.current;
+    const context = canvas?.getContext("2d");
+    if (!canvas || !context) return;
+    let canceled = false;
+    setDims(null);
+    setZoom(1);
+    setError(null);
+    void createImageBitmap(file).then((image) => {
+      try {
+        if (canceled) return;
+        const { width: w, height: h } = image;
+        const scale = Math.min(1, MAX_PREVIEW_EDGE / Math.max(w, h));
+        canvas.width = Math.max(1, Math.round(w * scale));
+        canvas.height = Math.max(1, Math.round(h * scale));
+        context.drawImage(image, 0, 0, canvas.width, canvas.height);
+        setDims({ w, h });
+        const size = Math.min(w, h);
+        setOrigin({ x: Math.floor((w - size) / 2), y: Math.floor((h - size) / 2) });
+      } finally {
+        image.close();
+      }
+    }).catch(() => {
+      if (!canceled) setError("Could not open this photo.");
+    });
+    return () => {
+      canceled = true;
+    };
+  }, [file]);
 
   const minDim = dims ? Math.min(dims.w, dims.h) : 0;
   const cropSize = dims ? Math.max(1, Math.floor(minDim / zoom)) : 1;
@@ -52,12 +71,6 @@ export function AvatarEditorModal({
       x: Math.min(Math.max(0, x), dims.w - size),
       y: Math.min(Math.max(0, y), dims.h - size),
     };
-  };
-
-  const onImageLoad = (w: number, h: number) => {
-    setDims({ w, h });
-    const size = Math.min(w, h);
-    setOrigin({ x: Math.floor((w - size) / 2), y: Math.floor((h - size) / 2) });
   };
 
   // Zoom around the current crop center so the subject stays put.
@@ -124,11 +137,9 @@ export function AvatarEditorModal({
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
         >
-          <img
+          <canvas
             ref={preview}
-            alt=""
-            draggable={false}
-            onLoad={(e) => onImageLoad(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
+            aria-hidden="true"
             className="pointer-events-none absolute max-w-none"
             style={
               dims

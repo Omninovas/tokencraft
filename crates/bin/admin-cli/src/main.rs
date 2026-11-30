@@ -86,7 +86,7 @@ async fn main() -> Result<()> {
             let pool = connect(&cfg).await?;
             ensure!(db::set_instance_staff(&pool, &user_id, granted).await?, "active user not found");
             let action = if granted { "granted" } else { "revoked" };
-            println!("operator access {action} for {user_id}");
+            println!("operator access {action}");
         }
         "db-info" => {
             let pool = connect(&cfg).await?;

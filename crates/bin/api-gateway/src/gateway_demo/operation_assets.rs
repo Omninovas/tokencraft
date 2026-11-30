@@ -227,7 +227,7 @@ pub(super) async fn verify(
         return Ok(());
     };
     operation.validate()?;
-    let mut verified = Vec::with_capacity(operation.assets.len());
+    let mut verified = Vec::new();
     let mut total = 0usize;
     for asset in &operation.assets {
         let (media_type, byte_length, dimensions) = match &asset.source {
