@@ -25,6 +25,7 @@ use crate::middleware::Caller;
 use crate::state::AppState;
 
 pub(crate) const REQUEST_ID_HEADER: &str = "tokencraft-request-id";
+pub(crate) const RECEIPT_CHECKED_AT_HEADER: &str = "tokencraft-receipt-checked-at";
 
 pub(super) fn single_header<'a>(headers: &'a HeaderMap, name: &'static str) -> ApiResult<Option<&'a str>> {
     let values = headers.get_all(name);
@@ -328,7 +329,7 @@ pub async fn recover_receipt(
     let Some(mut request) = request else {
         let mut response = ApiError::NotFound("request receipt is unavailable".into()).into_response();
         response.headers_mut().insert(
-            "tokencraft-receipt-checked-at",
+            RECEIPT_CHECKED_AT_HEADER,
             HeaderValue::from_str(&checked_at.to_rfc3339())
                 .map_err(|_| ApiError::Internal("invalid receipt lookup time".into()))?,
         );

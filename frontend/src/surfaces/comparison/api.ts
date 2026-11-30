@@ -491,6 +491,20 @@ export const comparisonApi = {
     if (!id) throw new ApiError(0, "receipt_unavailable", "The gateway did not return a complete receipt.");
     return id;
   },
+  async lookupReceipt(scope: ProjectScope, key: string, signal: AbortSignal) {
+    const response = await gatewayResponse(`/v1/requests/receipt?${new URLSearchParams(scope)}`, {
+      headers: { "Idempotency-Key": key }, cache: "no-store", redirect: "error", signal,
+    }, [400, 404]);
+    if (!response.ok) {
+      const checkedAt = response.headers.get("TokenCraft-Receipt-Checked-At");
+      void response.body?.cancel().catch(() => undefined);
+      return response.status === 404 && checkedAt && Number.isFinite(Date.parse(checkedAt))
+        ? { state: "missing" as const } : { state: "unavailable" as const };
+    }
+    const id = await readModelReceipt(response);
+    if (!id) throw new ApiError(0, "receipt_unavailable", "The gateway did not return a complete receipt.");
+    return { state: "found" as const, id };
+  },
   async trace(scope: ProjectScope, id: string, signal: AbortSignal, validator: string | null) {
     const response = await gatewayResponse(
       `/v1/model-requests/${encodeURIComponent(id)}?${new URLSearchParams(scope)}`,

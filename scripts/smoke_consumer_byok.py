@@ -673,7 +673,7 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
             assert [row["account"] for row in stats()["submissions"]] == ["customer", "customer"]
             usage, _ = call(port, f"/v1/usage?{scope}", 200, headers=session)
             assert usage["totals"]["estimated_usd_nanos"] == str(2 * ESTIMATE)
-            print("PASS the zero-balance browser account replayed both receipts with no wallet, hold, or posting")
+            print("PASS the zero-balance browser account recovered both receipts with no wallet, hold, or posting")
             assert grant(account, "browser") == "t"
             subprocess.run(["node", ROOT / "scripts/browser_consumer_byok.mjs"],
                            env=dict(browser_env, FIXTURE_MANAGED_BROWSER="true"),

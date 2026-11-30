@@ -90,7 +90,7 @@ pub(crate) use exports::{
     EXPORT_CLIENT_HEADER, EXPORT_PROJECT_HEADER, EXPORT_VERSION_HEADER, FEED_AS_OF_HEADER,
     HAS_MORE_HEADER, NEXT_AFTER_HEADER, PUBLICATION_PENDING_HEADER, SHA256_HEADER,
 };
-pub(crate) use handlers::REQUEST_ID_HEADER;
+pub(crate) use handlers::{RECEIPT_CHECKED_AT_HEADER, REQUEST_ID_HEADER};
 pub(crate) use requests::APP_REF;
 pub(crate) use process::ProcessRole;
 

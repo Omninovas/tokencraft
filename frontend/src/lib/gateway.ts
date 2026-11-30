@@ -18,7 +18,7 @@ export function withProject(path: string, projectId?: string, accountId?: string
   return params.size ? `${path}?${params}` : path;
 }
 
-export async function gatewayResponse(path: string, init?: RequestInit): Promise<Response> {
+export async function gatewayResponse(path: string, init?: RequestInit, acceptedStatuses: readonly number[] = []): Promise<Response> {
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, { credentials: "include", ...init });
@@ -27,6 +27,7 @@ export async function gatewayResponse(path: string, init?: RequestInit): Promise
     throw new ApiError(0, "network", "The gateway is unreachable. Check that the local server is running.");
   }
   if (response.status === 304 && new Headers(init?.headers).has("If-None-Match")) return response;
+  if (acceptedStatuses.includes(response.status)) return response;
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: { message?: string; code?: string } } | null;
     if (response.status === 404 && body === null) {

@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { SlidersHorizontal } from "lucide-react";
 import { Button, Card, Container, Input, Select } from "@/components/ui";
+import { useAuth } from "@/lib/auth";
 import { useOrg } from "@/lib/org";
 import { type ProjectScope, withProject } from "@/lib/gateway";
 import { parseDollarCap, parseToleratedPercent } from "@/lib/routing-policy";
@@ -306,10 +307,11 @@ function ComparisonWorkspace() {
 
 function ScopedComparison() {
   const { scope, project } = useProject();
+  const { user } = useAuth();
   const [params] = useSearchParams();
   const [attribution, setAttribution] = useState<{ projectId: string; value: string }>();
   const [webhook, setWebhook] = useState<{ key: string; clientRef: string | null } | { key: string; error: string }>();
-  const canSubmit = project?.role === "admin" || project?.role === "developer";
+  const canSubmit = Boolean(user && (project?.role === "admin" || project?.role === "developer"));
   const quoteScope = canSubmit ? scope : undefined;
   const webhookId = canSubmit ? params.get("webhook_subscription_id") : null;
   const webhookKey = quoteScope && webhookId !== null
@@ -349,13 +351,13 @@ function ScopedComparison() {
         {scope && <Link className="pb-2 font-mono text-sm font-medium text-brand hover:underline" to={withProject(`/dashboard/${scope.account_id}/usage`, scope.project_id)}>View project usage</Link>}
       </div>
       {!scope || !project ? <ProjectStatus /> : (
-        <ComparisonForm key={JSON.stringify([scope.account_id, scope.project_id, canSubmit])}
+        <ComparisonForm key={JSON.stringify([user?.id, scope.account_id, scope.project_id, canSubmit])}
           scope={quoteScope} clientRef={canSubmit ? clientRef : undefined}
           quoteEnabled={clientRef !== undefined && (!delivery || delivery.status === "ready")}>
           {(quote, promptMode) => project.role === "billing_viewer" ? (
             <p className="text-sm text-muted">Your billing viewer role can read usage for this project.</p>
           ) : <RequestActivity scope={scope} quote={quote} promptMode={promptMode}
-            readOnly={project.role === "client_viewer"} boundClient={project.client_ref} delivery={delivery}
+            readOnly={!canSubmit} submissionActor={canSubmit ? user?.id : undefined} boundClient={project.client_ref} delivery={delivery}
             submissionClient={{ value: clientDraft, reference: clientRef, locked: requiredClient !== null,
               onChange: (value) => setAttribution({ projectId: scope.project_id, value }) }} />}
         </ComparisonForm>

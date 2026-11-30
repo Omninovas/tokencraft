@@ -55,7 +55,7 @@ export default function PlaygroundPage() {
         </div>
         {current ? <ProjectComparisonLink /> : <ComparisonLink />}
       </header>
-      {current ? <ScopedPlayground /> : (
+      {current && user ? <ScopedPlayground actor={user.id} /> : (
         <Card className="flex flex-wrap items-center justify-between gap-3 p-5">
           <p role={error ? "alert" : "status"} className="text-sm text-muted">
             {!user ? "Sign in to run requests in your project." : loading ? "Loading your workspace…"
@@ -86,7 +86,7 @@ function ProjectComparisonLink() {
   return <ComparisonLink scope={canSubmit ? scope : undefined} />;
 }
 
-function ScopedPlayground() {
+function ScopedPlayground({ actor }: { actor: string }) {
   const { project, scope } = useProject();
   const [params] = useSearchParams();
   const requestedModel = params.get("model");
@@ -105,8 +105,8 @@ function ScopedPlayground() {
   }
 
   return (
-    <PlaygroundWorkspace key={JSON.stringify([scope.account_id, scope.project_id, requestedModel])} scope={scope}
-      requestedModel={requestedModel} boundClient={project.client_ref} canSubmit={canSubmit} />
+    <PlaygroundWorkspace key={JSON.stringify([actor, scope.account_id, scope.project_id, requestedModel, canSubmit])}
+      actor={actor} scope={scope} requestedModel={requestedModel} boundClient={project.client_ref} canSubmit={canSubmit} />
   );
 }
 
@@ -119,8 +119,8 @@ function PlaygroundInputHeader() {
   );
 }
 
-function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: {
-  scope: ProjectScope; requestedModel: string | null; boundClient: string | null; canSubmit: boolean;
+function PlaygroundWorkspace({ scope, actor, requestedModel, boundClient, canSubmit }: {
+  scope: ProjectScope; actor: string; requestedModel: string | null; boundClient: string | null; canSubmit: boolean;
 }) {
   const [params, setParams] = useSearchParams();
   const { account_id, project_id } = scope;
@@ -137,7 +137,7 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
   const [canceling, setCanceling] = useState(false);
   const { connections } = useConsumerProviders(canSubmit ? scope : undefined);
   const mutation = useRef<AbortController | null>(null);
-  const submission = useModelSubmission(scope, (id) => {
+  const submission = useModelSubmission(scope, canSubmit ? actor : undefined, (id) => {
     setParams((current) => {
       const next = new URLSearchParams(current);
       next.set("account_id", scope.account_id);
@@ -266,7 +266,7 @@ function PlaygroundWorkspace({ scope, requestedModel, boundClient, canSubmit }: 
               </>
             )}
           {(runError || submission.error) && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{runError || submission.error}</p>}
-          {canSubmit && submission.recoverable && <ReceiptRecovery sending={submission.sending || canceling}
+          {canSubmit && submission.recoverable && <ReceiptRecovery sending={submission.sending || canceling} hasOriginal={submission.hasOriginal}
             retry={submission.retry} dismiss={submission.dismiss} />}
         </div>
       </Card>

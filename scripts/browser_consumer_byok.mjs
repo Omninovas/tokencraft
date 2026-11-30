@@ -135,10 +135,39 @@ try {
       }
     });
     await page.getByRole('button', { name: 'Run model', exact: true }).click();
-    await page.getByRole('button', { name: 'Recover receipt', exact: true }).click();
+    const recover = page.getByRole('button', { name: 'Recover receipt', exact: true });
+    await recover.waitFor();
+    const pendingReceipts = () => page.evaluate(() => Object.entries(sessionStorage)
+      .filter(([name]) => name.startsWith('tokencraft:model-submission:'))
+      .map(([, value]) => JSON.parse(value)));
+    const receipts = await pendingReceipts();
+    const [saved] = receipts;
+    assert.ok(Number.isFinite(saved?.stagedAt));
+    assert.deepEqual(receipts, [{ key: wires[0].key, stagedAt: saved.stagedAt }]);
+    const replayInPlace = viewport === desktop;
+    if (replayInPlace) {
+      await recover.click();
+    } else {
+      await page.reload();
+      await recover.waitFor();
+      assert.equal(await page.getByLabel('Image prompt').inputValue(), '');
+      const [checked] = await Promise.all([
+        page.waitForResponse((response) => new URL(response.url()).pathname === '/v1/requests/receipt'),
+        recover.click(),
+      ]);
+      assert.equal(checked.status(), 200);
+      assert.equal(checked.request().method(), 'GET');
+      assert.equal(checked.request().postData(), null);
+      assert.equal(checked.request().headers()['idempotency-key'], saved.key);
+      const checkedScope = new URL(checked.url()).searchParams;
+      assert.equal(checkedScope.get('account_id'), scope.get('account_id'));
+      assert.equal(checkedScope.get('project_id'), scope.get('project_id'));
+      assert.equal(checked.headers()['tokencraft-request-id'], requestId);
+    }
     await page.getByRole('img', { name: 'Generated image 1' }).waitFor();
-    assert.equal(wires.length, 2);
-    assert.deepEqual(wires[0], wires[1]);
+    assert.equal(wires.length, replayInPlace ? 2 : 1);
+    if (replayInPlace) assert.deepEqual(wires[0], wires[1]);
+    assert.deepEqual(await pendingReceipts(), []);
     const [download] = await Promise.all([
       page.waitForEvent('download'), page.getByRole('button', { name: 'Download image 1' }).click(),
     ]);
@@ -153,7 +182,8 @@ try {
     assert.ok(!(await Promise.all(responseSecrets)).includes(true), 'a JSON response contained a fixture key');
     const supplier = await fetch(`http://127.0.0.1:${supplierPort}/stats`).then((response) => response.json());
     assert.deepEqual(supplier.submissions.filter((item) => item.prompt === prompt), [{ account: 'customer', prompt }]);
-    console.log(`PASS ${viewport.width}px connected offer, lost receipt recovery, image download, and funded request history`);
+    const recovery = replayInPlace ? 'same-key replay' : 'read-only recovery after reload';
+    console.log(`PASS ${viewport.width}px connected offer, ${recovery}, image download, and funded request history`);
     if (viewport.width === 1440) {
       await page.goto(`${origin}/playground?${scope}&model=personal_chat`);
       const payment = page.getByLabel('Payment');

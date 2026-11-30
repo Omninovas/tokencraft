@@ -12,6 +12,10 @@ export type ModelSubmissionOptions = {
   imageSource?: ImageEditSource;
 };
 
+export function modelSubmissionStorageKey(actor: string, scope: ProjectScope) {
+  return `tokencraft:model-submission:${actor}:${scope.account_id}:${scope.project_id}`;
+}
+
 export function imageEditPath(scope: ProjectScope) {
   return `/v1/image/edits?${new URLSearchParams(scope)}`;
 }

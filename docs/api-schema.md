@@ -105,7 +105,9 @@ Submit the returned `input` and ID through `POST /v1/requests`. The placeholder 
 
 The new request returns `202`, `Location`, and `TokenCraft-Request-Id`. The receipt JSON has `id`, `project_id`, and `status_url`. Store the full receipt and URL. Read the final status using a credential for the same project.
 
-In Playground and Compare, use **Recover receipt** if the original submission may have been accepted. Recovery reuses the original request and key even after you refresh the estimate or edit the draft. After a restart, call `GET /v1/requests/receipt` with the original `Idempotency-Key` header and the same scoped identity. When the scoped lookup returns 404 with `TokenCraft-Receipt-Checked-At`, no admission was visible at the reported gateway time after any matching in-flight admission finished.
+In Playground and Compare, use **Recover receipt** if the original submission may have been accepted. While the original form is open, recovery reuses its request and key even after you refresh the estimate or edit the draft. After reloading or returning to the project in the same tab, recovery sends a read-only lookup using the saved key. The tab saves the key and staging time for that user and project. The prompt and source media stay in memory while the form is open. If the gateway does not expose the lookup, check Request history before dismissing recovery.
+
+API clients can make this read with `GET /v1/requests/receipt`, the original `Idempotency-Key` header, and the same scoped identity. When the scoped lookup returns 404 with `TokenCraft-Receipt-Checked-At`, no admission was visible at the reported gateway time after any matching in-flight admission finished.
 
 ### Quote with a private input asset
 

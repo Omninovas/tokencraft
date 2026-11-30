@@ -431,6 +431,8 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, sett
     _, missing_headers = call(port, receipt_url, 404,
                               headers={**shared, "Idempotency-Key": "unknown-studio-request"})
     assert datetime.fromisoformat(missing_headers["TokenCraft-Receipt-Checked-At"]).utcoffset() is not None
+    exposed = missing_headers["Access-Control-Expose-Headers"].lower().split(",")
+    assert "tokencraft-receipt-checked-at" in {header.strip() for header in exposed}
     database = urlsplit(settings["DATABASE_URL"])
     assert database.hostname == "127.0.0.1"
     pg_env = {"PATH": settings["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),

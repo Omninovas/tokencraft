@@ -32,10 +32,11 @@ const promptLimits = { chat: 5000, image: 4000, video: 2048, audio: 2048, mesh: 
 export type RequestDelivery = { id: string; status: "loading" | "ready" }
   | { id: string; status: "unavailable"; error: string };
 
-export function RequestActivity({ scope, quote, promptMode, readOnly = false, canManageRequests = false, boundClient, submissionClient, delivery, historyLookup }: {
+export function RequestActivity({ scope, quote, promptMode, readOnly = false, canManageRequests = false, boundClient, submissionClient, submissionActor, delivery, historyLookup }: {
   scope: ProjectScope; quote?: ModelQuote | null; promptMode?: PromptMode; readOnly?: boolean;
   canManageRequests?: boolean; boundClient?: string | null;
   submissionClient?: { value: string; reference?: string; locked: boolean; onChange: (value: string) => void };
+  submissionActor?: string;
   delivery?: RequestDelivery;
   historyLookup?: ReactNode;
 }) {
@@ -74,7 +75,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
   const [canceling, setCanceling] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
   const lastHistoryObservation = useRef<{ target: string; state: string; refreshRequested: boolean } | undefined>(undefined);
-  const submission = useModelSubmission(scope, (id, recovered) => {
+  const submission = useModelSubmission(scope, submissionActor, (id, recovered) => {
     if (promptMode && !recovered) setPrompt("");
     openRequest(id);
     newestHistory();
@@ -239,7 +240,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
         </form>}
         {(runError || submission.error) && <p role="alert" className="mb-4 text-sm text-rose-500">{runError || submission.error}</p>}
         {!readOnly && submission.recoverable && <div className="mb-4">
-          <ReceiptRecovery sending={submitting || canceling} retry={submission.retry} dismiss={submission.dismiss} />
+          <ReceiptRecovery sending={submitting || canceling} hasOriginal={submission.hasOriginal} retry={submission.retry} dismiss={submission.dismiss} />
         </div>}
         {traceContent}
       </Card>
