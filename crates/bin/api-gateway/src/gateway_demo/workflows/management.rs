@@ -222,17 +222,16 @@ pub(super) async fn list(
     Query(query): Query<ConsoleQuery>,
     Path(project): Path<GatewayProjectId>,
 ) -> ApiResult<Json<Vec<db::Summary>>> {
-    Project {
+    let access = Project {
         pool: &state.pool,
         auth: &auth,
         query: &query,
         project: &project,
-    }
-    .authorize(false)
-    .await?;
-    Ok(Json(
-        db::list_workflows(&state.pool, &query.account_id, &project).await?,
-    ))
+    };
+    access.authorize(false).await?;
+    let workflows = db::list_workflows(&state.pool, &query.account_id, &project).await?;
+    access.recheck_read().await?;
+    Ok(Json(workflows))
 }
 
 pub(super) async fn create(
@@ -281,10 +280,9 @@ pub(super) async fn read(
         project: &project,
     };
     project.authorize(false).await?;
-    let row = db::find_workflow(&state.pool, project.scope(&workflow))
-        .await?
-        .ok_or_else(missing)?;
-    Ok(Json(row.try_into()?))
+    let row = db::find_workflow(&state.pool, project.scope(&workflow)).await?;
+    project.recheck_read().await?;
+    Ok(Json(row.ok_or_else(missing)?.try_into()?))
 }
 
 #[derive(Deserialize)]
@@ -312,7 +310,7 @@ pub(super) async fn save(
     let draft = draft_json(&input.graph)?;
     let mut tx = state.pool.begin().await?;
     project.lock_subject(&mut tx).await?;
-    let row = db::save_draft(
+    let saved = db::save_draft(
         &mut *tx,
         db::SaveDraft {
             scope,
@@ -322,17 +320,18 @@ pub(super) async fn save(
         },
     )
     .await?;
+    let row = match saved {
+        Some(row) => Ok(row),
+        None => match db::lock_workflow(&mut *tx, scope).await? {
+            Some(row) if input.revision.checked_add(1) == Some(row.revision) && row.draft == draft => Ok(row),
+            Some(_) => Err(ApiError::Conflict("the draft changed; reopen it before saving".into())),
+            None => Err(missing()),
+        },
+    };
     project.lock_write(&mut tx, false).await?;
-    match row {
-        Some(row) => {
-            tx.commit().await?;
-            Ok(Json(row.try_into()?))
-        }
-        None if db::find_workflow(&mut *tx, scope).await?.is_none() => Err(missing()),
-        None => Err(ApiError::Conflict(
-            "the draft changed; reopen it before saving".into(),
-        )),
-    }
+    let view = row?.try_into()?;
+    tx.commit().await?;
+    Ok(Json(view))
 }
 
 #[derive(Serialize)]
@@ -356,9 +355,11 @@ pub(super) async fn versions(
     };
     project.authorize(false).await?;
     let scope = project.scope(&workflow);
-    db::find_workflow(&state.pool, scope)
-        .await?
-        .ok_or_else(missing)?;
+    let workflow = db::find_workflow(&state.pool, scope).await?;
+    if workflow.is_none() {
+        project.recheck_read().await?;
+        return Err(missing());
+    }
     let versions = db::list_versions(&state.pool, scope)
         .await?
         .into_iter()
@@ -368,6 +369,7 @@ pub(super) async fn versions(
             published_at: row.published_at,
         })
         .collect();
+    project.recheck_read().await?;
     Ok(Json(versions))
 }
 
@@ -401,10 +403,36 @@ pub(super) async fn publish(
     let row = db::lock_workflow(&mut *tx, scope)
         .await?
         .ok_or_else(missing)?;
-    if row.revision != input.revision || row.active_version != input.active_version {
+    if row.revision != input.revision {
         return Err(ApiError::Conflict(
             "the draft or endpoint changed; reopen the workflow".into(),
         ));
+    }
+    let previous = match row.active_version {
+        Some(active) => Some(db::find_version(&mut *tx, scope, active).await?.ok_or_else(missing)?),
+        None => None,
+    };
+    if previous.as_ref().is_some_and(|release| release.draft_revision == row.revision) {
+        project.lock_write(&mut tx, true).await?;
+        let view = row.try_into()?;
+        tx.commit().await?;
+        return Ok(Json(view));
+    }
+    if row.active_version != input.active_version {
+        return Err(ApiError::Conflict(
+            "the draft or endpoint changed; reopen the workflow".into(),
+        ));
+    }
+    let version = db::next_version(&mut *tx, scope).await?;
+    let latest = version - 1;
+    if latest > 0 && row.active_version != Some(latest) {
+        let release = db::find_version(&mut *tx, scope, latest).await?.ok_or_else(missing)?;
+        if release.draft_revision == row.revision {
+            project.lock_write(&mut tx, true).await?;
+            return Err(ApiError::Conflict(
+                "this draft already has a release; activate it from release history".into(),
+            ));
+        }
     }
     let graph = decode(row.draft.clone())?;
     graph.compile().map_err(ApiError::BadRequest)?;
@@ -418,22 +446,14 @@ pub(super) async fn publish(
             "complete a successful test for this draft revision".into(),
         ));
     }
-    if let Some(active) = row.active_version {
-        let previous = db::find_version(&mut *tx, scope, active)
-            .await?
-            .ok_or_else(missing)?;
+    if let Some(previous) = previous {
         if !graph.contract_matches(&decode(previous.graph)?) {
             return Err(ApiError::Conflict(
                 "the request or response contract changed; publish this graph as a new workflow"
                     .into(),
             ));
         }
-        if previous.draft_revision == row.revision {
-            project.lock_write(&mut tx, true).await?;
-            return Ok(Json(row.try_into()?));
-        }
     }
-    let version = db::next_version(&mut *tx, scope).await?;
     db::insert_version(
         &mut *tx,
         db::NewVersion {

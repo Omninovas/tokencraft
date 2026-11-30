@@ -645,6 +645,13 @@ def verify_workflow_conditions(port, peer, session, account, project, query_db):
     draft, _ = call(port, project_path + "/workflows" + query, 201, method="POST", body=graph, headers=session)
     manage = project_path + f"/workflows/{draft['id']}"
     endpoint = project_path + f"/workflow-endpoints/{draft['id']}"
+    save = {"revision": draft["revision"], "graph": graph}
+    draft, _ = call(port, manage + query, 200, method="PUT", body=save, headers=session)
+    replayed, headers = call(peer, manage + query, 200, method="PUT", body=save, headers=session)
+    assert_private_response(headers)
+    assert replayed == draft and draft["revision"] == save["revision"] + 1
+    other = {**save, "graph": {**graph, "title": "An unrelated editor's change"}}
+    call(peer, manage + query, 409, method="PUT", body=other, headers=session)
     draft_headers = {**session, "Idempotency-Key": token_hex(16)}
     call(port, manage + "/test-runs" + query, 400, method="POST", headers=draft_headers,
          body={"revision": draft["revision"], "inputs": {"premium": "false"}})
@@ -669,8 +676,14 @@ def verify_workflow_conditions(port, peer, session, account, project, query_db):
     workflow_only, _ = call(peer, activity + query + "&kind=workflows", 200, headers=session)
     assert all(item["kind"] == "workflow" for item in workflow_only["entries"])
     print("PASS client-attributed draft children link to their parent and appear only beneath the run in activity")
-    call(port, manage + "/versions" + query, 200, method="POST", headers=session,
-         body={"revision": draft["revision"], "active_version": None})
+    intent = {"revision": draft["revision"], "active_version": None}
+    published, _ = call(port, manage + "/versions" + query, 200, method="POST", headers=session, body=intent)
+    recovered, headers = call(peer, manage + "/versions" + query, 200, method="POST", headers=session, body=intent)
+    assert_private_response(headers)
+    assert published == recovered and recovered["active_version"] == 1
+    versions, _ = call(peer, manage + "/versions" + query, 200, headers=session)
+    assert [(row["version"], row["draft_revision"]) for row in versions] == [(1, draft["revision"])]
+    print("PASS identical draft save and publication retries confirmed one revision and one release")
     app, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=session, body={
         "name": "Branching image app", "days": 1, "scopes": ["runs:submit", "runs:read", "outputs:read"],
     })
@@ -694,6 +707,27 @@ def verify_workflow_conditions(port, peer, session, account, project, query_db):
         assert query_db("SELECT count(*) FROM gateway_requests WHERE actor_id = :'run'", run=receipt["id"]) == "1"
         assert state["outputs"]["image"] == {"type": "fixture", "kind": "image"}
     print("PASS boolean forks admit only the chosen request and return its image fixture through Select")
+
+    revised, _ = call(port, manage + query, 200, method="PUT", headers=session, body={
+        "revision": draft["revision"], "graph": {**graph, "title": "Second branching draft"},
+    })
+    test, _ = call(port, manage + "/test-runs" + query, 202, method="POST",
+                   headers={**session, "Idempotency-Key": token_hex(16)},
+                   body={"revision": revised["revision"], "inputs": {}})
+    wait_for_run(peer, test, session)
+    retry = {"revision": revised["revision"], "active_version": 1}
+    second, _ = call(port, manage + "/versions" + query, 200, method="POST", headers=session, body=retry)
+    assert second["active_version"] == 2
+    reverted, _ = call(peer, manage + "/activation" + query, 200, method="POST", headers=session,
+                      body={"expected_version": 2, "version": 1, "paused": True})
+    assert reverted["active_version"] == 1 and reverted["paused"]
+    conflict, _ = call(port, manage + "/versions" + query, 409, method="POST", headers=session, body=retry)
+    assert "activate it from release history" in conflict["error"]["message"]
+    releases, _ = call(peer, manage + "/versions" + query, 200, headers=session)
+    assert [row["version"] for row in releases] == [2, 1]
+    current, _ = call(peer, manage + query, 200, headers=session)
+    assert current == reverted
+    print("PASS retrying an interrupted publication preserved a later rollback and pause")
 
 
 def verify_project_catalog(port, session, account, project):
@@ -1003,6 +1037,14 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
     blocked(member, "GET", child_path, None, hold_run_reads(), "SELECT w.status, (")
     member = login()
     print("PASS activity, parent links, and children rechecked project permissions and browser sessions after database waits")
+    blocked(member, "GET", base + "/workflows" + query, None, hold_run_reads("workflows"), "FROM workflows",
+            change=lambda: grant("billing_viewer"))
+    grant("developer")
+    blocked(member, "GET", manage + query, None, hold_run_reads("workflows"), "FROM workflows")
+    member = login()
+    blocked(member, "GET", manage + "/versions" + query, None, hold_run_reads("workflow_versions"), "FROM workflow_versions")
+    member = login()
+    print("PASS workflow library, draft, and release reads denied access revoked during a database wait")
     run_lock = hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=admitted["id"])
     blocked(member, "POST", run_path + "/cancel" + query, None, run_lock, "UPDATE workflow_runs SET status = 'canceled'")
     assert query_db("SELECT status FROM workflow_runs WHERE id = :'id'", id=admitted["id"]) == "queued"
@@ -3330,9 +3372,10 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
                     "LOCK TABLE gateway_routing_policies, gateway_client_budgets IN ACCESS EXCLUSIVE MODE;",
                 )
 
-            def hold_run_reads():
+            def hold_run_reads(table="workflow_runs"):
+                assert table in {"workflow_runs", "workflows", "workflow_versions"}
                 return hold_database_locks(
-                    (*psql, "-q"), directory, pg_env, "LOCK TABLE workflow_runs IN ACCESS EXCLUSIVE MODE;",
+                    (*psql, "-q"), directory, pg_env, f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;",
                 )
 
             @contextmanager

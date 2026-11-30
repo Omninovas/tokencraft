@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ArrowLeft, Braces, Download, ListChecks, Play, Plus, Save, Sparkles, Upload, Workflow as WorkflowIcon } from "lucide-react";
 import { ApiError } from "@/lib/api";
@@ -19,6 +19,11 @@ import "./workflows.css";
 
 const tabs = [["build", "Build", WorkflowIcon], ["runs", "Runs", ListChecks], ["endpoint", "Endpoint", Braces]] as const;
 type View = typeof tabs[number][0];
+const editTimeoutMs = 10_000;
+
+function writeOutcomeUnknown(failure: unknown) {
+  return !(failure instanceof ApiError) || failure.status === 0 || failure.status === 408 || failure.status >= 500;
+}
 
 function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
   scope: ProjectScope; actor: string; initial: Workflow; capabilities: Capabilities; admin: boolean;
@@ -26,6 +31,9 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
 }) {
   const [workflow, setWorkflow] = useState(initial);
   const [graph, setGraph] = useState(initial.draft);
+  const currentGraph = useRef(graph);
+  const pendingSave = useRef<{ revision: number; graph: Graph } | undefined>(undefined);
+  const mutation = useRef<AbortController | null>(null);
   const [params, setParams] = useSearchParams();
   const run = params.get("run_id") ?? undefined;
   const requestedView = params.get("workflow_view");
@@ -44,6 +52,8 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
   });
   const dirty = graph !== workflow.draft;
   const reuseSource = !dirty && lastTest?.id === run && lastTest?.revision === workflow.revision ? lastTest : undefined;
+
+  useEffect(() => () => mutation.current?.abort(), []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -65,18 +75,50 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
     });
   }
 
-  async function save() {
-    if (!dirty) return workflow;
-    const next = await workflowApi.save(scope, workflow.id, workflow.revision, graph);
-    setWorkflow(next); setGraph(next.draft); setSaved("Draft saved");
+  function edit(next: Graph) {
+    currentGraph.current = next;
+    setGraph(next);
+    setSaved("");
+  }
+
+  async function save(signal: AbortSignal) {
+    if (!pendingSave.current && currentGraph.current === workflow.draft) return workflow;
+    const attempt = pendingSave.current ?? { revision: workflow.revision, graph: currentGraph.current };
+    pendingSave.current = attempt;
+    let next: Workflow;
+    try {
+      next = await workflowApi.save(scope, workflow.id, attempt.revision, attempt.graph, signal);
+      signal.throwIfAborted();
+    } catch (failure) {
+      if (!writeOutcomeUnknown(failure)) pendingSave.current = undefined;
+      throw failure;
+    }
+    pendingSave.current = undefined;
+    setWorkflow((previous) => previous.active_version === workflow.active_version && previous.paused === workflow.paused
+      ? next : { ...next, active_version: previous.active_version, paused: previous.paused });
+    if (currentGraph.current !== attempt.graph) {
+      setSaved(`Draft ${next.revision} saved. Newer edits are still unsaved.`);
+      return undefined;
+    }
+    edit(next.draft);
+    setSaved("Draft saved");
     return next;
   }
 
-  async function perform(action: () => Promise<unknown>) {
+  async function perform(action: (signal: AbortSignal) => Promise<unknown>,
+    uncertainMessage = "The draft save could not be confirmed. Use Save draft to retry the original save.") {
+    if (mutation.current) return;
+    const controller = new AbortController();
+    const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(editTimeoutMs)]);
+    mutation.current = controller;
     setBusy(true); setError(""); setSaved("");
-    try { await action(); }
-    catch (failure) { setError(errorMessage(failure)); }
-    finally { setBusy(false); }
+    try { await action(signal); }
+    catch (failure) {
+      if (!controller.signal.aborted) setError(writeOutcomeUnknown(failure) ? uncertainMessage : errorMessage(failure));
+    } finally {
+      mutation.current = null;
+      if (!controller.signal.aborted) setBusy(false);
+    }
   }
 
   function exportGraph() {
@@ -91,26 +133,26 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
   return <div className="wf-studio">
     <header className="wf-header">
       <div className="wf-stack">
-        <button type="button" className="wf-back" onClick={() => {
+        <button type="button" className="wf-back" disabled={busy} onClick={() => {
           if (!dirty || window.confirm("Discard unsaved draft changes?")) onBack(workflow);
         }}><ArrowLeft size={14} /> Workflows</button>
         <label className="wf-title-field"><span className="wf-sr-only">Workflow name</span><input value={graph.title}
-          maxLength={100} onChange={(event) => { setGraph({ ...graph, title: event.target.value }); setSaved(""); }} /></label>
+          maxLength={100} onChange={(event) => edit({ ...currentGraph.current, title: event.target.value })} /></label>
       </div>
       <div className="wf-actions">
         <span className="wf-status">{dirty ? "Unsaved draft" : `Draft ${workflow.revision}`}</span>
         <button className="wf-button" type="button" onClick={exportGraph}><Download size={15} /> Export</button>
-        <button className="wf-button" disabled={busy || !dirty} type="button" onClick={() => void perform(save)}><Save size={15} /> Save draft</button>
-        <button className="wf-button" disabled={busy || test.pending || !graph.nodes.length} type="button" onClick={() => void perform(async () => {
-          await save(); setModal("test");
+        <button className="wf-button" disabled={busy || !dirty && !pendingSave.current} type="button" onClick={() => void perform(save)}><Save size={15} /> Save draft</button>
+        <button className="wf-button" disabled={busy || test.pending || !graph.nodes.length} type="button" onClick={() => void perform(async (signal) => {
+          if (await save(signal)) setModal("test");
         })}><Play size={15} /> Test run</button>
         {admin && <button className="wf-button wf-primary" disabled={busy || !graph.nodes.length} type="button"
-          onClick={() => void perform(async () => { await save(); setModal("publish"); })}><Upload size={15} /> Publish</button>}
+          onClick={() => void perform(async (signal) => { if (await save(signal)) setModal("publish"); })}><Upload size={15} /> Publish</button>}
       </div>
     </header>
     <nav className="wf-tabs" aria-label="Workflow views">
       {tabs.map(([id, label, Icon]) => <button type="button" key={id} aria-current={view === id ? "page" : undefined}
-        onClick={() => { openView(id); setError(""); }}><Icon size={15} /> {label}</button>)}
+        disabled={busy} onClick={() => { openView(id); setError(""); }}><Icon size={15} /> {label}</button>)}
       {workflow.active_version !== null && <span className="wf-live"><span />{workflow.paused ? "Production paused" : `Version ${workflow.active_version} live`}</span>}
     </nav>
     {error && <p className="wf-banner wf-error" role="alert">{error}</p>}
@@ -127,12 +169,16 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
       </div>
     </div>}
     {view === "build" && <Canvas workflowId={workflow.id} graph={graph} capabilities={capabilities} outputCatalog={outputCatalog}
-      onChange={(next) => { setGraph(next); setSaved(""); }} />}
+      onChange={edit} />}
     {view === "runs" && <Runs key={runListRevision} scope={scope} id={workflow.id} graph={workflow.draft}
       selected={run} onSelect={(id) => openView("runs", id)} onReuse={reuseSource && !test.pending ? () => setModal("reuse") : undefined} />}
     {view === "endpoint" && <Endpoint scope={scope} workflow={workflow} admin={admin} onUpdate={(next) => {
-      setWorkflow(next);
-      if (!dirty) setGraph(next.draft);
+      if (!mutation.current && currentGraph.current === workflow.draft) {
+        setWorkflow(next);
+        edit(next.draft);
+      } else {
+        setWorkflow((previous) => ({ ...previous, active_version: next.active_version, paused: next.paused }));
+      }
     }} />}
     {(modal === "test" || modal === "reuse" && reuseSource) && <TestDialog graph={workflow.draft}
       priorInputs={modal === "reuse" ? reuseSource?.inputs : undefined}
@@ -148,10 +194,13 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
       <div className="wf-stack">
         <p>Draft {workflow.revision} must have a successful test. New external requests will use the published version.</p>
         {error && <p role="alert" className="wf-error">{error}</p>}
-        <div className="wf-actions"><button type="button" className="wf-button wf-primary" disabled={busy} onClick={() => void perform(async () => {
-          const next = await workflowApi.publish(scope, workflow);
-          setWorkflow(next); setGraph(next.draft); setModal(undefined); openView("endpoint");
-        })}>Publish endpoint</button></div>
+        <div className="wf-actions"><button type="button" className="wf-button wf-primary" disabled={busy} onClick={() => void perform(async (signal) => {
+          const next = await workflowApi.publish(scope, workflow, signal);
+          signal.throwIfAborted();
+          setWorkflow(next);
+          if (currentGraph.current === workflow.draft) edit(next.draft);
+          setModal(undefined); openView("endpoint");
+        }, "Publication could not be confirmed. Retry Publish endpoint to check the result.")}>Publish endpoint</button></div>
       </div>
     </Dialog>}
   </div>;

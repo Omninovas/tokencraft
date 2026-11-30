@@ -15,6 +15,8 @@ The workflow editor and planner use the selected project's catalog, including pr
 3. Publish the tested draft revision as a project admin. Create an application with only the scopes the caller needs. Save its key in the application secret store.
 4. Invoke the endpoint and poll its status URL with the same application key. An identical resubmission with the same idempotency key returns the original run.
 
+If a save loses its response, retry the same draft and expected revision. The gateway returns the saved draft if the revision advanced once and the saved graph matches. The editor keeps changes made during the save and asks you to save them before testing or publishing. If publication loses its response, retry the same revision. When that draft is already active, the gateway returns the current endpoint. If someone rolled back the endpoint, use release history to activate the existing version when ready.
+
 ```sh
 curl --request POST "$TOKENCRAFT_URL/v1/projects/$PROJECT_ID/workflow-endpoints/$WORKFLOW_ID/runs" \
   --header "Authorization: Bearer $WORKFLOW_API_KEY" \

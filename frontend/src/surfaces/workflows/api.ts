@@ -47,13 +47,15 @@ export const workflowApi = {
   list: (scope: ProjectScope, signal?: AbortSignal) => gatewayRequest<WorkflowSummary[]>(consoleRoot(scope) + scopeSuffix(scope), { signal }),
   read: (scope: ProjectScope, id: string, signal?: AbortSignal) => gatewayRequest<Workflow>(consoleRoot(scope, id) + scopeSuffix(scope), { signal }),
   create: (scope: ProjectScope, graph: Graph) => gatewayRequest<Workflow>(consoleRoot(scope) + scopeSuffix(scope), write(graph)),
-  save: (scope: ProjectScope, id: string, revision: number, graph: Graph) =>
-    gatewayRequest<Workflow>(consoleRoot(scope, id) + scopeSuffix(scope), write({ revision, graph }, "PUT")),
+  save: (scope: ProjectScope, id: string, revision: number, graph: Graph, signal: AbortSignal) =>
+    gatewayRequest<Workflow>(consoleRoot(scope, id) + scopeSuffix(scope), {
+      ...write({ revision, graph }, "PUT"), signal, redirect: "error",
+    }),
   releases: (scope: ProjectScope, id: string, signal?: AbortSignal) =>
     gatewayRequest<Release[]>(`${consoleRoot(scope, id)}/versions${scopeSuffix(scope)}`, { signal }),
-  publish: (scope: ProjectScope, workflow: Workflow) => gatewayRequest<Workflow>(
+  publish: (scope: ProjectScope, workflow: Workflow, signal: AbortSignal) => gatewayRequest<Workflow>(
     `${consoleRoot(scope, workflow.id)}/versions${scopeSuffix(scope)}`,
-    write({ revision: workflow.revision, active_version: workflow.active_version }),
+    { ...write({ revision: workflow.revision, active_version: workflow.active_version }), signal, redirect: "error" },
   ),
   activation: (scope: ProjectScope, workflow: Workflow, version: number, paused: boolean) => gatewayRequest<Workflow>(
     `${consoleRoot(scope, workflow.id)}/activation${scopeSuffix(scope)}`,
