@@ -10,10 +10,10 @@ from secrets import token_hex
 from tempfile import TemporaryDirectory
 from urllib.parse import parse_qs, urlsplit
 
-from postgres_tools import postgres_bin
 from smoke_cell_faults import Connector, ConnectorHandler, eventually, serve
 from smoke_connector_recovery import wait_for_status
-from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, ready, rehearse, service
+from smoke_provider_credentials import credential_denial_while_waiting, credential_fixture_database
+from smoke_workflow_contract import HOST, ROOT, call, loopback_port, provision, ready, rehearse, service
 
 ADMIN = "/v1/admin/cost-reconciliation"
 
@@ -55,18 +55,94 @@ def supplier_id(request):
     return "fal_" + request.removeprefix("req_")
 
 
-def verify(gateway, directory, settings, session, account, project):
-    database = urlsplit(settings["DATABASE_URL"])
-    assert database.hostname == HOST
-    pg_env = dict(settings, PGHOST=HOST, PGPORT=str(database.port), PGUSER=database.username,
-                  PGPASSWORD=database.password, PGDATABASE="postgres", PGOPTIONS="-c statement_timeout=5000")
-    psql = postgres_bin() / "psql"
+def verify_review_authority(port, db, hold, case):
+    staff, _, _ = provision(port)
+    profile, _ = call(port, "/v1/auth/me", 200, headers=staff)
+    actor = profile["user"]["id"]
+    request = case["request_id"]
+    path = f"{ADMIN}/{request}/reviews"
 
-    def db(statement, **values):
-        args = [argument for name, value in values.items() for argument in ("-v", f"{name}={value}")]
-        path = directory / "cost-assert.sql"
-        path.write_text(statement + ";\n")
-        return command(psql, "-XqwAt", "-v", "ON_ERROR_STOP=1", *args, "-f", path, cwd=directory, env=pg_env)
+    def set_staff(enabled):
+        db("UPDATE users SET is_staff = :'enabled'::boolean WHERE id = :'actor'",
+           enabled=str(enabled).lower(), actor=actor)
+
+    set_staff(True)
+    credential_denial_while_waiting(
+        db, hold("LOCK TABLE gateway_cost_reconciliation_reviews IN ACCESS EXCLUSIVE MODE;"),
+        "FROM gateway_cost_reconciliation_reviews WHERE request_id",
+        lambda: call(port, path, 403, headers=staff, timeout=12),
+        lambda: set_staff(False), "forbidden",
+    )
+    set_staff(True)
+    credential_denial_while_waiting(
+        db, hold("SELECT request_id FROM gateway_cost_reconciliation WHERE request_id = :'request' FOR UPDATE\n\\gset",
+                 request=request),
+        "SELECT state, review_status, revision, review_version",
+        lambda: call(port, path, 401, method="POST", headers=staff, timeout=12, body={
+            "evidence_revision": case["revision"], "review_version": case["review_version"],
+            "note": "Pending fixture review", "decision": "acknowledged",
+        }),
+        lambda: call(port, "/v1/auth/logout", 200, method="POST", headers=staff), "unauthorized",
+    )
+    assert db("""SELECT review_version, review_status,
+               (SELECT count(*) FROM gateway_cost_reconciliation_reviews WHERE actor_id = :'actor')
+               FROM gateway_cost_reconciliation WHERE request_id = :'request'""",
+              actor=actor, request=request) == f"{case['review_version']}|{case['review_status']}|0"
+    print("PASS staff history rechecked role and a signed-out review left evidence and decisions intact")
+
+
+def verify_settlement_authority(port, db, hold, session, account, project, request):
+    invitee = {"email": f"settlement-admin-{token_hex(8)}@example.test", "password": token_hex(24)}
+    invitation, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=session,
+                         body={"email": invitee["email"], "role": "admin"})
+    _, signed = call(port, "/v1/auth/signup", 201, method="POST",
+                     body={**invitee, "invitation": invitation["code"]})
+    acting = {"Cookie": signed["Set-Cookie"].split(";", 1)[0]}
+    profile, _ = call(port, "/v1/auth/me", 200, headers=acting)
+    actor = profile["user"]["id"]
+    path = f"/v1/projects/{project}/requests/{request}/settlements?account_id={account}"
+    correction = {"expected_revision": 1, "amount_usd_nanos": "138000000", "evidence_ref": "staff-fixture"}
+    replay_key = "cost-authority-correction"
+    owner_key = {**session, "Idempotency-Key": replay_key}
+    posting, _ = call(port, path, 201, method="POST", headers=owner_key, body=correction)
+    assert posting["revision"] == 2 and posting["delta_usd_nanos"] == "23000000"
+    assert call(port, path, 200, method="POST", headers=owner_key, body=correction)[0] == posting
+    call(port, path, 409, method="POST", headers={**session, "Idempotency-Key": "obsolete-cost-revision"},
+         body=correction)
+
+    def set_role(role):
+        db("UPDATE account_members SET role = :'role' WHERE account_id = :'account' AND user_id = :'actor'",
+           role=role, account=account, actor=actor)
+
+    def hold_request():
+        return hold("SELECT id FROM gateway_requests WHERE id = :'request' FOR UPDATE\n\\gset", request=request)
+
+    for method, body in (("GET", None), ("POST", correction)):
+        credential_denial_while_waiting(
+            db, hold_request(), "gateway_supplier_settlement_mode(r)",
+            lambda: call(port, path, 403, method=method, headers={**acting, "Idempotency-Key": replay_key},
+                         body=body, timeout=12),
+            lambda: set_role("member"), "forbidden",
+        )
+        set_role("admin")
+    credential_denial_while_waiting(
+        db, hold("LOCK TABLE gateway_supplier_settlements IN SHARE MODE;"),
+        "INSERT INTO gateway_supplier_settlements",
+        lambda: call(port, path, 401, method="POST", headers={**acting, "Idempotency-Key": "revoked-correction"},
+                     timeout=12, body={**correction, "expected_revision": 2, "amount_usd_nanos": "140000000"}),
+        lambda: call(port, "/v1/auth/logout", 200, method="POST", headers=acting), "unauthorized",
+    )
+    assert db("""SELECT count(*), max(revision), sum(delta_usd_nanos)
+               FROM gateway_supplier_settlements WHERE request_id = :'request'""",
+              request=request) == "2|2|138000000"
+    assert db("""SELECT count(*) FROM account_audit_logs
+               WHERE account_id = :'account' AND target_type = 'gateway_supplier_settlement'""",
+              account=account) == "1"
+    print("PASS settlement reads, replays and corrections required current authority; rejected writes left the ledger and audit unchanged")
+
+
+def verify(gateway, directory, settings, session, account, project, *, owner):
+    db, hold = credential_fixture_database(directory, owner)
 
     supplier = Connector()
     supplier.RequestHandlerClass = Supplier
@@ -269,6 +345,9 @@ def verify(gateway, directory, settings, session, account, project):
         assert supplier.jobs[late["id"]] == 1
         print("PASS exact fal settlements, pagination guard, native credits, missing charge alert and staff authorization")
         print("PASS replay across replicas, failed-output charge, concurrent price review and changed billing evidence")
+        workers.close()
+        verify_review_authority(port, db, hold, conflict)
+        verify_settlement_authority(port, db, hold, session, account, project, late["id"])
 
 
 def main():
@@ -277,7 +356,8 @@ def main():
     parser.add_argument("admin", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tc-cost-reconcile-") as temporary:
-        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary), verification=verify)
+        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary),
+                 verification=verify, with_owner=True)
 
 
 if __name__ == "__main__":

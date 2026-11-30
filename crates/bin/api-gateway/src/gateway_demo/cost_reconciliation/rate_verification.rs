@@ -13,7 +13,7 @@ use super::super::catalog_refresh::CatalogStore;
 use super::super::handlers::parse_request_id;
 use super::super::providers::ProviderRuntime;
 use super::super::quote::{Quote, Reason};
-use super::admin::{require_console_staff, require_staff};
+use super::admin::{lock_staff, recheck_staff, require_console_staff, require_staff};
 use crate::error::{ApiError, ApiResult};
 use crate::middleware::AuthContext;
 use crate::state::AppState;
@@ -263,6 +263,7 @@ pub(in crate::gateway_demo) async fn get(
         }
     }
     tx.commit().await?;
+    recheck_staff(&state.pool, &auth).await?;
     Ok(Json(RateVerificationView {
         verification,
         can_verify,
@@ -305,7 +306,7 @@ pub(in crate::gateway_demo) async fn verify(
             "provide an opaque evidence reference, a single-line note, and 1–30 valid days".into(),
         ));
     }
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     let subject = subject(&mut tx, request.as_str()).await?;
     if subject.evidence_revision != input.evidence_revision
         || !subject.can_verify(&catalog.current())
@@ -358,6 +359,7 @@ pub(in crate::gateway_demo) async fn verify(
     ).bind(&scope).bind(next).bind(request.as_str()).bind(subject.evidence_revision)
         .bind(auth.user.id.as_str()).bind(&input.evidence_ref).bind(note).bind(valid_until)
         .fetch_one(&mut *tx).await?;
+    lock_staff(&mut tx, &auth).await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,

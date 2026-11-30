@@ -10,6 +10,7 @@ use enums::AuditEvent;
 use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
 
+use super::access;
 use super::catalog::{digest, valid_identifier};
 use super::handlers::parse_request_id;
 use super::projects::{audit, managed_project, OrganizationQuery};
@@ -62,12 +63,14 @@ pub(super) async fn list(
         project: &project.id,
         client_ref: None,
     };
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_subject(&mut tx, &auth, &account).await?;
     let target = supplier::target(&mut *tx, scope, &request_id)
         .await?
         .ok_or_else(|| ApiError::NotFound("request not found in this project".into()))?;
     let entries = supplier::history(&mut *tx, &request_id, 25).await?;
     let reversal_available = target.mode.reversal_available(entries.first());
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(Json(History {
         request_id,
@@ -132,11 +135,13 @@ pub(super) async fn record(
             "use an opaque evidence reference up to 64 ASCII characters".into(),
         ));
     }
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_subject(&mut tx, &auth, &account).await?;
     let target = supplier::target(&mut *tx, scope, &request)
         .await?
         .ok_or_else(|| ApiError::NotFound("request not found in this project".into()))?;
     if let Some(posting) = supplier::replay(&mut *tx, &request, &key).await? {
+        access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
         if (
             posting.revision,
             posting.amount_usd_nanos,
@@ -147,6 +152,7 @@ pub(super) async fn record(
                 "this key already recorded a different settlement".into(),
             ));
         }
+        tx.commit().await?;
         return Ok((StatusCode::OK, Json(posting.into())));
     }
     let latest = supplier::history(&mut *tx, &request, 1).await?.pop();
@@ -182,6 +188,7 @@ pub(super) async fn record(
         &format!("{request}/{revision}"),
     )
     .await?;
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(posting.into())))
 }

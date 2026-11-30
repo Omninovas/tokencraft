@@ -124,6 +124,10 @@ jobs:
         run: python3 -B scripts/smoke_provider_credentials.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify personal provider credentials and sandbox checkout
         run: python3 -B scripts/smoke_consumer_byok.py target/debug/api-gateway target/debug/admin-cli --checkout
+      - name: Verify supplier reconciliation and cost review authorization
+        run: |
+          python3 -B scripts/smoke_cost_reconciliation.py target/debug/api-gateway target/debug/admin-cli
+          python3 -B scripts/smoke_adapter_billing.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify provider cooldowns, retries, and expired leases
         run: python3 -B scripts/smoke_provider_throttle.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify rate expiry during budget contention

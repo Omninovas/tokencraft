@@ -4,7 +4,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::{PgPool, Postgres, Transaction};
 
+use super::super::access;
 use super::super::handlers::parse_request_id;
 use crate::error::{ApiError, ApiResult};
 use crate::middleware::AuthContext;
@@ -135,6 +137,7 @@ pub(in super::super) async fn list(
         "SELECT worker_seen_at, fal_checked_at, fal_healthy, after_sid = through_sid AS backfill_complete
          FROM gateway_cost_reconciliation_backfill",
     ).fetch_one(&state.pool).await?;
+    recheck_staff(&state.pool, &auth).await?;
     Ok(Json(Page {
         cases,
         next_after,
@@ -197,6 +200,7 @@ pub(in super::super) async fn history(
         "SELECT review_version, evidence_revision, actor_id, decision, note, recorded_at
          FROM gateway_cost_reconciliation_reviews WHERE request_id = $1 ORDER BY review_version DESC LIMIT 25",
     ).bind(request.as_str()).fetch_all(&state.pool).await?;
+    recheck_staff(&state.pool, &auth).await?;
     Ok(Json(History { evidence, reviews }))
 }
 
@@ -250,7 +254,7 @@ pub(in super::super) async fn review(
         ));
     }
     let decision = input.decision.as_str();
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     let current: Option<(String, String, i32, i32)> = sqlx::query_as(
         "SELECT state, review_status, revision, review_version FROM gateway_cost_reconciliation
          WHERE request_id = $1 FOR UPDATE",
@@ -304,6 +308,7 @@ pub(in super::super) async fn review(
     .bind(next)
     .execute(&mut *tx)
     .await?;
+    lock_staff(&mut tx, &auth).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(entry)))
 }
@@ -330,4 +335,31 @@ pub(super) fn require_staff(auth: &AuthContext) -> ApiResult<()> {
     } else {
         Err(ApiError::Forbidden("staff session required".into()))
     }
+}
+
+pub(super) async fn lock_staff(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+) -> ApiResult<()> {
+    let current: Option<(bool, i32)> = sqlx::query_as(
+        "SELECT is_staff, session_version FROM users WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(auth.user.id.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (is_staff, _) = current
+        .filter(|(_, version)| *version == auth.user.session_version)
+        .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
+    access::lock_browser_session(tx, auth).await?;
+    if !is_staff || auth.is_impersonation() {
+        return Err(ApiError::Forbidden("staff session required".into()));
+    }
+    Ok(())
+}
+
+pub(super) async fn recheck_staff(pool: &PgPool, auth: &AuthContext) -> ApiResult<()> {
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_staff(&mut tx, auth).await?;
+    tx.commit().await?;
+    Ok(())
 }

@@ -10,10 +10,10 @@ from secrets import token_hex
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from postgres_tools import postgres_bin
 from smoke_cell_faults import Connector, ConnectorHandler, eventually, serve
 from smoke_connector_recovery import fixture_png, wait_for_status
-from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, provision, ready, rehearse, service
+from smoke_provider_credentials import credential_denial_while_waiting, credential_fixture_database
+from smoke_workflow_contract import HOST, ROOT, call, loopback_port, provision, ready, rehearse, service
 
 ADMIN = "/v1/admin/cost-reconciliation"
 ENDPOINT = "synthetic/priced-image"
@@ -80,18 +80,37 @@ def charge(amount, finality="final"):
     return {"kind": "charge", "amount_usd_nanos": str(amount), "finality": finality}
 
 
-def verify(gateway, directory, settings, session, account, project):
-    database = urlsplit(settings["DATABASE_URL"])
-    assert database.hostname == HOST
-    pg_env = dict(settings, PGHOST=HOST, PGPORT=str(database.port), PGUSER=database.username,
-                  PGPASSWORD=database.password, PGDATABASE="postgres", PGOPTIONS="-c statement_timeout=5000")
-    psql = postgres_bin() / "psql"
+def verify_rate_authority(port, db, hold, request, body):
+    staff, _, _ = provision(port)
+    profile, _ = call(port, "/v1/auth/me", 200, headers=staff)
+    actor = profile["user"]["id"]
+    route = f"{ADMIN}/{request}/rate-verification"
 
-    def db(statement, **values):
-        args = [argument for name, value in values.items() for argument in ("-v", f"{name}={value}")]
-        path = directory / "adapter-billing.sql"
-        path.write_text(statement + ";\n")
-        return command(psql, "-XqwAt", "-v", "ON_ERROR_STOP=1", *args, "-f", path, cwd=directory, env=pg_env)
+    def set_staff(enabled):
+        db("UPDATE users SET is_staff = :'enabled'::boolean WHERE id = :'actor'",
+           enabled=str(enabled).lower(), actor=actor)
+
+    set_staff(True)
+    credential_denial_while_waiting(
+        db, hold("LOCK TABLE gateway_catalog_rate_verifications IN SHARE MODE;"),
+        "INSERT INTO gateway_catalog_rate_verifications",
+        lambda: call(port, route, 403, method="POST", headers=staff, body=body, timeout=12),
+        lambda: set_staff(False), "forbidden",
+    )
+    assert db("SELECT count(*) FROM gateway_catalog_rate_verifications WHERE request_id = :'request'",
+              request=request) == "0"
+    set_staff(True)
+    credential_denial_while_waiting(
+        db, hold("SELECT id FROM gateway_requests WHERE id = :'request' FOR UPDATE\n\\gset", request=request),
+        "FOR UPDATE OF r, c",
+        lambda: call(port, route, 401, headers=staff, timeout=12),
+        lambda: call(port, "/v1/auth/logout", 200, method="POST", headers=staff), "unauthorized",
+    )
+    print("PASS rate verification writes rechecked staff and blocked reads rejected a revoked session")
+
+
+def verify(gateway, directory, settings, session, account, project, *, owner):
+    db, hold = credential_fixture_database(directory, owner)
 
     supplier = Connector()
     supplier.RequestHandlerClass = BillingConnector
@@ -246,6 +265,8 @@ def verify(gateway, directory, settings, session, account, project):
         call(port, route, 403, method="POST", headers={**session, "Origin": "https://invalid.example"}, body=verify_rate)
         call(port, route, 409, method="POST", headers=session,
              body={**verify_rate, "evidence_revision": -1})
+        verify_rate_authority(port, db, hold, request, verify_rate)
+        assert quote()["candidates"][0]["catalog_rate_status"] == "unverified"
         with ThreadPoolExecutor(max_workers=2) as pool:
             contenders = [pool.submit(call, port, route, (201, 409), method="POST", headers=session,
                                        body=verify_rate) for _ in range(2)]
@@ -309,7 +330,8 @@ def main():
     parser.add_argument("admin", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tc-adapter-billing-") as temporary:
-        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary), verification=verify)
+        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(temporary),
+                 verification=verify, with_owner=True)
 
 
 if __name__ == "__main__":
