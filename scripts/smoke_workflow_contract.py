@@ -1783,6 +1783,7 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
         args = [argument for key, value in bindings.items() for argument in ("-v", f"{key}={value}")]
         return hold_database_locks((*psql, "-q", *args), directory, pg_env, statement, commit=commit)
 
+    verify_scope_capacity(port, owner, headers, project_headers, account, sibling, hold, query_db)
     verify_credential_capacity(
         port, owner, headers, project_headers, account, sibling, hold, query_db,
     )
@@ -1791,6 +1792,133 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
     assert_private_response(denial)
     print("PASS account-key reads used an existing default with provisioning locked, skipped a busy stamp, "
           "and preserved first-use provisioning and revocation")
+
+
+def verify_scope_capacity(port, owner, account_headers, project_headers, account, project, hold, query_db):
+    account_query = "?" + urlencode({"account_id": account})
+    project_query = account_query + "&project_id=" + project
+    native = ("/v1/requests" + project_query, owner)
+    default = ("/v1/requests", account_headers)
+    roster = (f"/v1/accounts/{account}/members", owner)
+    organizations = ("/v1/accounts", owner)
+    project_list = ("/v1/projects" + account_query, owner)
+
+    def waiting(marker):
+        return int(query_db("""
+            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+               AND query LIKE '%' || :'marker' || '%'
+        """, marker=marker))
+
+    def wait_for(probe, message):
+        deadline = monotonic() + 2.5
+        while monotonic() < deadline:
+            if probe():
+                return
+            sleep(0.05)
+        raise AssertionError(message)
+
+    def assert_busy(response):
+        body, headers = response
+        assert body["error"]["code"] == "database_busy" and headers["Retry-After"] == "2"
+        assert_private_response(headers)
+
+    for table, marker, paths, additional in (
+        ("gateway_projects", "FROM gateway_projects p LEFT JOIN", (native, default), project_list),
+        ("account_members", "FROM account_members", (native, organizations), roster),
+    ):
+        def request(target, status):
+            path, headers = target
+            return call(port, path, status, headers=headers)
+
+        with ThreadPoolExecutor(max_workers=10) as requests:
+            with hold(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"):
+                first = [requests.submit(request, target, 503) for target in paths]
+                wait_for(lambda: waiting(marker) == 2, "the first two scope lookups should wait")
+                excess = [requests.submit(request, paths[i % 2], 503) for i in range(8)]
+                wait_for(lambda: waiting(marker) == 10 or all(task.done() for task in excess),
+                         "scope lookups should reach backpressure")
+                count = waiting(marker)
+                assert count == 2, f"Expected two blocked {table} scope reads, observed {count}"
+                for task in excess:
+                    assert_busy(task.result())
+                assert_busy(request(additional, 503))
+                request(("/v1/requests", project_headers), 200)
+                request(("/v1/auth/me", owner), 200)
+                for task in first:
+                    assert_busy(task.result(timeout=3))
+        for target in (*paths, additional):
+            request(target, 200)
+    print("PASS project and membership reads stayed within two slots and project keys and sessions remained available")
+
+    def defaults_for(account):
+        return query_db("SELECT count(*) FROM gateway_projects WHERE account_id = :'account' AND is_default",
+                        account=account)
+
+    def new_account_key():
+        session, account, _ = provision(port)
+        path = f"/v1/accounts/{account}/api_keys"
+        key, _ = call(port, path, 200, method="POST", headers=session, body={"title": "First-use fixture"})
+        assert defaults_for(account) == "0"
+        return session, account, path + f"/{key['api_key']['id']}", {"Authorization": "Bearer " + key["secret"]}
+
+    browser, browser_account, _ = provision(port)
+    _, key_account, _, new_key = new_account_key()
+    revoke_session, revoke_account, revoke_path, revoked_key = new_account_key()
+    marker = "INSERT INTO gateway_projects (id, account_id, name, is_default)"
+    first_use = f"/v1/projects?account_id={browser_account}"
+    project_lock = "LOCK TABLE gateway_projects IN SHARE MODE;"
+    with ThreadPoolExecutor(max_workers=2) as requests:
+        with hold(project_lock):
+            in_browser = requests.submit(call, port, first_use, 200, headers=browser)
+            wait_for(lambda: waiting(marker) == 1, "the browser's first-use default should wait")
+            assert_busy(call(port, first_use, 503, headers=browser))
+            with_key = requests.submit(call, port, "/v1/requests", 200, headers=new_key)
+            wait_for(lambda: waiting(marker) == 2, "two first-use defaults should wait")
+            assert_busy(call(port, "/v1/requests", 503, headers=revoked_key))
+            call(port, project_list[0], 200, headers=owner)
+            call(port, "/v1/requests" + account_query, 200, headers=owner)
+            assert waiting(marker) == 2
+        for task in (in_browser, with_key):
+            task.result(timeout=5)
+    assert defaults_for(browser_account) == defaults_for(key_account) == "1"
+    print("PASS existing defaults skipped writes while two first-use writes held the provisioning slots")
+
+    with hold(project_lock):
+        assert_busy(call(port, "/v1/requests", 503, headers=revoked_key))
+    assert defaults_for(revoke_account) == "0"
+
+    with ThreadPoolExecutor(max_workers=1) as requests:
+        with hold(project_lock):
+            pending = requests.submit(call, port, "/v1/requests", 401, headers=revoked_key)
+            wait_for(lambda: waiting(marker) == 1, "a first-use key should wait before provisioning")
+            call(port, revoke_path, 200, method="DELETE", headers=revoke_session)
+        denied, headers = pending.result(timeout=5)
+    assert denied["error"]["code"] == "unauthorized" and defaults_for(revoke_account) == "0"
+    assert_private_response(headers)
+    print("PASS revocation during first-use provisioning rolled back the default project")
+
+    email = f"scope-fixture-{token_hex(8)}@example.test"
+    guest, _, _ = provision(port, email=email, password=token_hex(24))
+    invitation, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST",
+                         headers=owner, body={"email": email, "role": "member"})
+    call(port, f"/v1/invitations/{invitation['invitation_id']}/accept", 200, method="POST",
+         headers=guest, body={"invitation": invitation["code"]})
+    identity, _ = call(port, "/v1/auth/me", 200, headers=guest)
+
+    def guest_accounts():
+        body, _ = call(port, "/v1/accounts", 200, headers=guest)
+        return {row["account_id"] for row in body["accounts"]}
+
+    assert account in guest_accounts()
+    with ThreadPoolExecutor(max_workers=1) as requests:
+        with hold("""
+            LOCK TABLE account_members IN ACCESS EXCLUSIVE MODE;
+            DELETE FROM account_members WHERE account_id = :'account' AND user_id = :'user';
+        """, commit=True, account=account, user=identity["user"]["id"]):
+            pending = requests.submit(guest_accounts)
+            wait_for(lambda: waiting("FROM account_members m") == 1, "the organization listing should wait")
+        assert account not in pending.result(timeout=5)
+    print("PASS a waiting organization list excluded the membership removed before release")
 
 
 def verify_status_isolation(port, session, native, workflow, account, project, query_db, hold_status_tables):

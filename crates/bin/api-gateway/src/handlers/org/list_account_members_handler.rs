@@ -7,10 +7,13 @@ use serde::Serialize;
 use utoipa::ToSchema;
 
 use db_queries::members;
+use enums::MemberRole;
 use ids::{AccountId, UserId};
 
 use crate::avatar_links::{avatar_infos, AvatarInfo};
+use crate::authz::require_account_role_on;
 use crate::error::{ApiError, ApiResult};
+use crate::gateway_demo::scope_read;
 use crate::middleware::AuthContext;
 use crate::state::AppState;
 
@@ -56,11 +59,11 @@ pub async fn list_account_members_handler(
   Path(account_id): Path<String>,
 ) -> ApiResult<Json<MembersResponse>> {
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  let my_membership = members::find_active_membership(&state.pool, &account_id, &auth.user.id)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
-
-  let roster = members::list_members_of_account(&state.pool, &account_id).await?;
+  let (my_membership, roster) = scope_read(&state.pool, async |connection| {
+    let membership = require_account_role_on(&mut *connection, &auth.user.id, &account_id, MemberRole::ALL).await?;
+    let roster = members::list_members_of_account(connection, &account_id).await?;
+    Ok((membership, roster))
+  }).await?;
   let ids: Vec<UserId> = roster.iter().map(|m| m.user_id.clone()).collect();
   let mut avatars = avatar_infos(&state, &ids).await?;
   let members = roster

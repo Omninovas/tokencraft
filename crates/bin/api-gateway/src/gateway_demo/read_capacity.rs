@@ -29,6 +29,7 @@ const SHORT_READ_WAIT: Duration = Duration::from_millis(500);
 const SHORT_STATEMENT_MS: i32 = 350;
 const CREDENTIAL_READ_LIMIT: usize = 4;
 const SNAPSHOT_READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+const AUTHORITY_READ: &str = "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY";
 static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static CATALOG_RATE_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static INPUT_ASSET_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
@@ -39,6 +40,7 @@ static CONTENT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static EXPORT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
 static CREDENTIAL_READS: LazyLock<[Lane; 5]> =
     LazyLock::new(|| std::array::from_fn(|_| Lane::new(2)));
+static SCOPE_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static CREDENTIAL_SLOTS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(CREDENTIAL_READ_LIMIT)));
 static CREDENTIAL_RESERVE: LazyLock<Arc<Semaphore>> =
@@ -116,6 +118,10 @@ pub(super) struct ReadSignals {
     credential_reads_capacity: usize,
     credential_reads_rejected_total: u64,
     credential_reads_timed_out_total: u64,
+    scope_reads_active: usize,
+    scope_reads_capacity: usize,
+    scope_reads_rejected_total: u64,
+    scope_reads_timed_out_total: u64,
     result_buffers_active: usize,
     result_buffers_capacity: usize,
     result_buffers_rejected_total: u64,
@@ -177,6 +183,10 @@ impl ReadCapacity {
             credential_reads_capacity: CREDENTIAL_READ_LIMIT,
             credential_reads_rejected_total: CREDENTIAL_READS.iter().map(|lane| lane.rejected.load(Ordering::Relaxed)).sum(),
             credential_reads_timed_out_total: CREDENTIAL_READS.iter().map(|lane| lane.timed_out.load(Ordering::Relaxed)).sum(),
+            scope_reads_active: SCOPE_READS.active(),
+            scope_reads_capacity: SCOPE_READS.limit,
+            scope_reads_rejected_total: SCOPE_READS.rejected.load(Ordering::Relaxed),
+            scope_reads_timed_out_total: SCOPE_READS.timed_out.load(Ordering::Relaxed),
             result_buffers_active: RESULT_BUFFERS.active(),
             result_buffers_capacity: RESULT_BUFFERS.limit,
             result_buffers_rejected_total: RESULT_BUFFERS.rejected.load(Ordering::Relaxed),
@@ -312,8 +322,28 @@ pub(crate) async fn credential_read<T>(
     kind: CredentialRead,
     query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
 ) -> ApiResult<T> {
+    // The identity comes from one statement. Read its current snapshot
+    // independently of the statement that configures the transaction.
     let lane = &CREDENTIAL_READS[kind as usize];
-    let busy = || ApiError::DatabaseBusy;
+    let begin = begin_authorization_read(pool, lane, AUTHORITY_READ);
+    run_scoped_read(lane, || ApiError::DatabaseBusy, begin, query).await
+}
+
+pub(crate) async fn scope_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    // Use the scope query's snapshot so changes that committed during a table
+    // wait are visible. The preceding timeout setup does not pin authority.
+    let begin = begin_authorization_read(pool, &SCOPE_READS, AUTHORITY_READ);
+    run_scoped_read(&SCOPE_READS, || ApiError::DatabaseBusy, begin, query).await
+}
+
+async fn begin_authorization_read(
+    pool: &db::PgPool,
+    lane: &Lane,
+    transaction: &'static str,
+) -> ApiResult<ActiveRead> {
     let permits = async {
         let lane = Arc::clone(&lane.permits).acquire_owned().await?;
         let group = Arc::clone(&CREDENTIAL_SLOTS).acquire_owned().await?;
@@ -326,10 +356,7 @@ pub(crate) async fn credential_read<T>(
         };
         Ok(ReadPermits { _lane: lane, _group: Some(group), _pool: pool })
     };
-    // Each credential lookup is one statement. Read its current snapshot
-    // independently of the statement that configures the transaction.
-    let begin = begin_read(pool, lane, &busy, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY", permits);
-    run_scoped_read(lane, busy, begin, query).await
+    begin_read(pool, lane, || ApiError::DatabaseBusy, transaction, permits).await
 }
 
 pub(super) fn reserve_result_buffer() -> ApiResult<OwnedSemaphorePermit> {
@@ -370,6 +397,7 @@ pub(super) enum LockingRead {
     Status,
     Result,
     Content,
+    Scope,
 }
 
 impl LockingRead {
@@ -379,6 +407,7 @@ impl LockingRead {
             Self::Status => &STATUS_READS,
             Self::Result => &RESULT_READS,
             Self::Content => &CONTENT_READS,
+            Self::Scope => &SCOPE_READS,
         }
     }
 
@@ -388,12 +417,17 @@ impl LockingRead {
             Self::Status => ApiError::StatusReadBusy,
             Self::Result => ApiError::ResultReadBusy,
             Self::Content => ApiError::ContentReadBusy,
+            Self::Scope => ApiError::DatabaseBusy,
         }
     }
 
     pub(super) async fn begin(self, pool: &db::PgPool) -> ApiResult<ActiveRead> {
         // Read the latest committed data after waiting for another transaction.
-        begin_scoped_read(pool, self.lane(), || self.busy(), "BEGIN ISOLATION LEVEL READ COMMITTED").await
+        let transaction = "BEGIN ISOLATION LEVEL READ COMMITTED";
+        match self {
+            Self::Scope => begin_authorization_read(pool, self.lane(), transaction).await,
+            _ => begin_scoped_read(pool, self.lane(), || self.busy(), transaction).await,
+        }
     }
 
     pub(super) async fn within_deadline<T>(self, read: impl Future<Output = ApiResult<T>>) -> ApiResult<T> {

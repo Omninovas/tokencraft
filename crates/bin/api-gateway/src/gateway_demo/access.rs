@@ -6,6 +6,7 @@ use axum::{
     http::{request::Parts, HeaderMap},
 };
 use db_queries::{
+    api_keys, gateway_routing_policies, ApiKey,
     gateway_projects::{self, CredentialScope, ProjectAccess, ProjectFilter},
     gateway_requests::RequestScope,
 };
@@ -13,9 +14,14 @@ use enums::MemberRole;
 use ids::{AccountId, ApiKeyId, GatewayPrincipalId, GatewayProjectId, GatewayProjectKeyId, UserId};
 use serde::{Deserialize, Serialize};
 
-use super::{read_capacity::{credential_read, CredentialRead}, requests::validate_client_ref};
+use super::{
+    read_capacity::{credential_read, scope_read, CredentialRead},
+    requests::validate_client_ref,
+    write_capacity::WriteKind,
+};
 use crate::{
     auth::service::sha256_hex,
+    authz::{lock_account_role, require_account_role_on},
     error::{ApiError, ApiResult},
     middleware::{api_caller::{presented_key, PresentedKey}, AuthContext, Caller},
     state::AppState,
@@ -207,22 +213,12 @@ impl ReadRecheck<'_> {
             Some(PresentedKey::Account(_)) => return Err(denied()),
             None => {
                 let auth = AuthContext::authenticate_on(&mut *connection, &self.headers, self.state).await?;
-                let membership = db_queries::members::find_active_membership(
-                    &mut *connection, scope.account, &auth.user.id,
-                )
-                .await?
-                .ok_or_else(missing)?;
-                let project = gateway_projects::list_projects(
-                    connection,
-                    scope.account,
-                    ProjectFilter {
-                        project: Some(scope.project),
-                        membership: Some(&membership.id),
-                        admin: MemberRole::ADMINS.contains(&membership.role),
-                        default_only: false,
-                    },
-                )
-                .await?
+                let project = member_projects_on(
+                    connection, &auth.user.id, scope.account, Some(scope.project), false,
+                ).await.map_err(|error| match error {
+                    ApiError::NotFound(_) => missing(),
+                    other => other,
+                })?
                 .pop()
                 .ok_or_else(missing)?;
                 if !role_allows(&project.role, permission) {
@@ -325,7 +321,7 @@ pub async fn resolve(
             if account.as_ref().is_some_and(|id| id != &key.account_id) {
                 return Err(missing());
             }
-            let entry = default_project(&state.pool, &key.account_id)
+            let entry = default_project(&state.pool, &key)
                 .await?
                 .filter(|entry| project.as_ref().is_none_or(|id| id == &entry.id))
                 .ok_or_else(missing)?;
@@ -343,14 +339,33 @@ pub async fn resolve(
     }
 }
 
-async fn default_project(pool: &db::PgPool, account: &AccountId) -> ApiResult<Option<ProjectAccess>> {
+async fn default_project(pool: &db::PgPool, key: &ApiKey) -> ApiResult<Option<ProjectAccess>> {
+    let account = &key.account_id;
     let defaults = || ProjectFilter { default_only: true, ..Default::default() };
-    let mut entries = gateway_projects::list_projects(pool, account, defaults()).await?;
-    if entries.is_empty() {
-        gateway_projects::ensure_default(pool, account).await?;
-        entries = gateway_projects::list_projects(pool, account, defaults()).await?;
+    let mut entries = scope_read(pool, async |connection| {
+        Ok(gateway_projects::list_projects(connection, account, defaults()).await?)
+    }).await?;
+    if let Some(entry) = entries.pop() {
+        return Ok(Some(entry));
     }
-    Ok(entries.pop())
+    let kind = WriteKind::DefaultProject;
+    async {
+        let invalid = || ApiError::Unauthorized("invalid API key".into());
+        let mut write = kind.begin(pool, account).await?;
+        let tx = write.transaction();
+        if !gateway_routing_policies::lock_active_for_admission(&mut **tx, account).await? {
+            return Err(invalid());
+        }
+        gateway_projects::ensure_default(&mut **tx, account).await?;
+        let entry = gateway_projects::list_projects(&mut **tx, account, defaults()).await?
+            .pop().ok_or_else(|| ApiError::NotFound("default project not found".into()))?;
+        let scope = RequestScope { account, project: &entry.id, client_ref: None };
+        if !api_keys::lock_gateway_key(tx, scope, &key.id).await? {
+            return Err(invalid());
+        }
+        write.commit().await?;
+        Ok(Some(entry))
+    }.await.map_err(|error| kind.backpressure(error))
 }
 
 pub async fn session_projects(
@@ -360,7 +375,29 @@ pub async fn session_projects(
     project: Option<&GatewayProjectId>,
     default_only: bool,
 ) -> ApiResult<Vec<ProjectAccess>> {
+    let entries = member_projects(pool, &auth.user.id, account, project, default_only).await?;
+    if project.is_some() || entries.iter().any(|entry| entry.is_default) {
+        return Ok(entries);
+    }
+    provision_session_default(pool, auth, account).await?;
     member_projects(pool, &auth.user.id, account, project, default_only).await
+}
+
+pub(super) async fn provision_session_default(
+    pool: &db::PgPool,
+    auth: &AuthContext,
+    account: &AccountId,
+) -> ApiResult<()> {
+    let kind = WriteKind::DefaultProject;
+    async {
+        let mut write = kind.begin(pool, account).await?;
+        let tx = write.transaction();
+        lock_browser_subject(tx, auth, account).await?;
+        gateway_projects::ensure_default(&mut **tx, account).await?;
+        lock_account_role(tx, &auth.user.id, account, MemberRole::ALL).await?;
+        lock_browser_session(tx, auth).await?;
+        write.commit().await
+    }.await.map_err(|error| kind.backpressure(error))
 }
 
 pub(super) fn role_allows(role: &str, permission: Permission) -> bool {
@@ -415,14 +452,21 @@ async fn member_projects(
     project: Option<&GatewayProjectId>,
     default_only: bool,
 ) -> ApiResult<Vec<ProjectAccess>> {
-    let membership = db_queries::members::find_active_membership(pool, account, user)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
-    if project.is_none() {
-        gateway_projects::ensure_default(pool, account).await?;
-    }
+    scope_read(pool, async |connection| {
+        member_projects_on(connection, user, account, project, default_only).await
+    }).await
+}
+
+async fn member_projects_on(
+    connection: &mut sqlx::PgConnection,
+    user: &UserId,
+    account: &AccountId,
+    project: Option<&GatewayProjectId>,
+    default_only: bool,
+) -> ApiResult<Vec<ProjectAccess>> {
+    let membership = require_account_role_on(&mut *connection, user, account, MemberRole::ALL).await?;
     Ok(gateway_projects::list_projects(
-        pool,
+        connection,
         account,
         ProjectFilter {
             project,

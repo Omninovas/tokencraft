@@ -6,9 +6,9 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use db_queries::members;
 use ids::AccountId;
 
+use crate::authz::list_account_memberships;
 use crate::error::ApiResult;
 use crate::middleware::AuthContext;
 use crate::state::AppState;
@@ -44,7 +44,7 @@ pub async fn list_my_accounts_handler(
   State(state): State<AppState>,
   auth: AuthContext,
 ) -> ApiResult<Json<AccountsResponse>> {
-  let memberships = members::list_memberships_with_accounts(&state.pool, &auth.user.id).await?;
+  let memberships = list_account_memberships(&state.pool, &auth.user.id).await?;
   let accounts = memberships
     .into_iter()
     .map(|m| AccountItem {

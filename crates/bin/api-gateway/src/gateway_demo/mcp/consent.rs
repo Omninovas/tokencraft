@@ -7,14 +7,17 @@ use axum::{
     Extension,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use db_queries::{gateway_mcp::{self, NewGrant}, members};
+use db_queries::gateway_mcp::{self, NewGrant};
 use ids::{AccountId, GatewayMcpGrantId, GatewayProjectId};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
 use super::{oauth, settings::{Client, Settings}, SharedSettings};
 use super::super::access::{self, Permission};
-use crate::{auth::service::sha256_hex, error::{ApiError, ApiResult}, middleware::AuthContext, state::AppState};
+use crate::{
+    auth::service::sha256_hex, authz::list_account_memberships, error::{ApiError, ApiResult},
+    middleware::AuthContext, state::AppState,
+};
 
 #[derive(Deserialize, Serialize)]
 pub(super) struct Authorization {
@@ -89,7 +92,7 @@ pub(super) async fn show(
         escape(&client.name),
     );
     let mut options = 0;
-    for account in members::list_memberships_with_accounts(&state.pool, &auth.user.id).await? {
+    for account in list_account_memberships(&state.pool, &auth.user.id).await? {
         let name = account.business_name.as_deref().unwrap_or(&account.placeholder_business_name);
         let projects = match access::session_projects(&state.pool, &auth, &account.account_id, None, false).await {
             Ok(projects) => projects,

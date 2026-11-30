@@ -15,10 +15,11 @@ use sqlx::{Postgres, Transaction};
 
 use super::{
     access::{self, parse_id},
+    read_capacity::{scope_read, LockingRead},
     requests::validate_client_ref,
 };
 use crate::{
-    authz::{lock_account_role, require_account_role},
+    authz::{lock_account_role, require_account_role, require_account_role_on},
     error::{ApiError, ApiResult},
     middleware::AuthContext,
     state::AppState,
@@ -67,19 +68,34 @@ pub async fn list(
     Query(query): Query<OrganizationQuery>,
 ) -> ApiResult<Json<Vec<ProjectView>>> {
     let account = query.account()?;
-    require_account_role(&state.pool, &auth.user.id, &account, MemberRole::ALL).await?;
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    access::lock_browser_subject(&mut tx, &auth, &account).await?;
-    gateway_projects::ensure_default(&mut *tx, &account).await?;
-    let membership = lock_account_role(&mut tx, &auth.user.id, &account, MemberRole::ALL).await?;
-    let projects = gateway_projects::list_projects(&mut *tx, &account, ProjectFilter {
-        membership: Some(&membership.id),
-        admin: MemberRole::ADMINS.contains(&membership.role),
-        ..Default::default()
-    }).await?;
-    access::lock_browser_session(&mut tx, &auth).await?;
-    tx.commit().await?;
+    let mut projects = list_current_projects(&state.pool, &auth, &account).await?;
+    if !projects.iter().any(|project| project.is_default) {
+        access::provision_session_default(&state.pool, &auth, &account).await?;
+        projects = list_current_projects(&state.pool, &auth, &account).await?;
+    }
     Ok(Json(projects.into_iter().map(ProjectView::from).collect()))
+}
+
+async fn list_current_projects(
+    pool: &db::PgPool,
+    auth: &AuthContext,
+    account: &AccountId,
+) -> ApiResult<Vec<ProjectAccess>> {
+    let kind = LockingRead::Scope;
+    kind.within_deadline(async {
+        let mut read = kind.begin(pool).await?;
+        let tx = read.transaction();
+        access::lock_browser_subject(tx, auth, account).await?;
+        let membership = lock_account_role(tx, &auth.user.id, account, MemberRole::ALL).await?;
+        let projects = gateway_projects::list_projects(&mut **tx, account, ProjectFilter {
+            membership: Some(&membership.id),
+            admin: MemberRole::ADMINS.contains(&membership.role),
+            ..Default::default()
+        }).await?;
+        access::lock_browser_session(tx, auth).await?;
+        read.finish().await?;
+        Ok(projects)
+    }).await
 }
 
 #[derive(Deserialize)]
@@ -274,18 +290,13 @@ pub async fn managed_project(
     raw: &str,
 ) -> ApiResult<(AccountId, ProjectAccess)> {
     let account = query.account()?;
-    require_account_role(&state.pool, &auth.user.id, &account, MemberRole::ADMINS).await?;
     let project = parse_id(&raw, "project_id")?;
-    let mut rows = gateway_projects::list_projects(
-        &state.pool,
-        &account,
-        ProjectFilter {
-            project: Some(&project),
-            admin: true,
-            ..Default::default()
-        },
-    )
-    .await?;
+    let mut rows = scope_read(&state.pool, async |connection| {
+        require_account_role_on(&mut *connection, &auth.user.id, &account, MemberRole::ADMINS).await?;
+        Ok(gateway_projects::list_projects(connection, &account, ProjectFilter {
+            project: Some(&project), admin: true, ..Default::default()
+        }).await?)
+    }).await?;
     Ok((
         account,
         rows.pop()

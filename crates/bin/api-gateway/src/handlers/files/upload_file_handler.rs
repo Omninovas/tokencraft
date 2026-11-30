@@ -11,8 +11,10 @@ use utoipa::{IntoParams, ToSchema};
 use bucket_client::UploadBytesArgs;
 use bucket_paths::{cdn_url, mint_bucket_hash, object_key, BucketFolder, ObjectKeyParts};
 use db_queries::files;
+use enums::MemberRole;
 use ids::{AccountId, FileId};
 
+use crate::authz::require_account_role;
 use crate::error::{ApiError, ApiResult};
 use crate::image_input;
 use crate::middleware::AuthContext;
@@ -64,9 +66,7 @@ pub async fn upload_file_handler(
 ) -> ApiResult<Json<UploadFileResponse>> {
   let account_id: AccountId =
     params.account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  db_queries::members::find_active_membership(&state.pool, &account_id, &auth.user.id)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
+  require_account_role(&state.pool, &auth.user.id, &account_id, MemberRole::ALL).await?;
 
   if body.is_empty() {
     return Err(ApiError::BadRequest("empty upload".into()));

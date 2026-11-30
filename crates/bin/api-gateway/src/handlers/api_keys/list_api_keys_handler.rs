@@ -5,11 +5,14 @@ use axum::Json;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use db_queries::{api_keys, members};
+use db_queries::api_keys;
+use enums::MemberRole;
 use ids::AccountId;
 
 use super::types::ApiKeyItem;
+use crate::authz::require_account_role_on;
 use crate::error::{ApiError, ApiResult};
+use crate::gateway_demo::scope_read;
 use crate::middleware::AuthContext;
 use crate::state::AppState;
 
@@ -35,10 +38,9 @@ pub async fn list_api_keys_handler(
   Path(account_id): Path<String>,
 ) -> ApiResult<Json<ApiKeysResponse>> {
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  members::find_active_membership(&state.pool, &account_id, &auth.user.id)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
-
-  let keys = api_keys::list_live_api_keys_for_account(&state.pool, &account_id).await?;
+  let keys = scope_read(&state.pool, async |connection| {
+    require_account_role_on(&mut *connection, &auth.user.id, &account_id, MemberRole::ALL).await?;
+    Ok(api_keys::list_live_api_keys_for_account(connection, &account_id).await?)
+  }).await?;
   Ok(Json(ApiKeysResponse { api_keys: keys.into_iter().map(Into::into).collect() }))
 }
