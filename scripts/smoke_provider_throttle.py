@@ -52,12 +52,13 @@ class ThrottledConnector(ConnectorHandler):
 
 
 @contextmanager
-def hold_provider_run(psql, directory, env, request):
+def hold_provider_row(psql, directory, env, request, *, history=False):
+    table = "gateway_content_history" if history else "gateway_provider_runs"
     with subprocess.Popen([*psql, "-v", f"request={request}"], cwd=directory, env=env,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
         try:
             holder.stdin.write("SET statement_timeout = '5s';\nBEGIN;\n"
-                               "SELECT pg_backend_pid() FROM gateway_provider_runs "
+                               f"SELECT pg_backend_pid() FROM {table} "
                                "WHERE request_id = :'request' FOR UPDATE;\n")
             holder.stdin.flush()
             yield int(holder.stdout.readline())
@@ -508,7 +509,7 @@ def verify_provider_lock_contention(gateway, directory, settings, session, accou
             "queue expiry": ("failed", "queued_payload_expired"),
             "poll expiry": ("awaiting_reconciliation", "provider_poll_deadline"),
         }.get(lane, ("succeeded", None))
-        with hold_provider_run(psql, directory, pg_env, held["id"]) as holder:
+        with hold_provider_row(psql, directory, pg_env, held["id"]) as holder:
             services.enter_context(service("claim-worker", [gateway], directory, worker,
                                            lambda: call(worker_port, "/ready", (200, 503))[0] is not None))
             try:
@@ -538,6 +539,69 @@ def verify_provider_lock_contention(gateway, directory, settings, session, accou
         with connector.lock:
             assert all(connector.jobs[receipt["id"]] == 1 for receipt in (held, healthy))
         print(f"PASS {lane} skipped the locked provider row, completed independent work, and resumed without a duplicate send")
+
+
+def verify_retention_contention(gateway, directory, settings, session, account, project, *, lane):
+    psql, pg_env, query = database_fixture(directory, settings)
+    stream = lane == "chat stream cleanup"
+    history = lane in ("retained content expiry", "retained metadata expiry")
+    held, peer = (f"req_{index:026d}" for index in (1, 2))
+    query("""
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest,
+            model, offer_id, provider, adapter, quote, estimated_usd_nanos, dispatched_at, succeeded_at, uncertain_at
+        )
+        SELECT id, :'account', :'project', 'retention-lock-fixture', encode(sha256(convert_to(id, 'UTF8')), 'hex'),
+               repeat('a', 64), 'fixture', 'fixture', 'self_hosted', 'openai_compatible_chat', '{}', 0,
+               now() - interval '3 hours',
+               CASE WHEN NOT :'stream'::boolean THEN now() - interval '2 hours' END,
+               CASE WHEN :'stream'::boolean THEN now() - interval '2 hours' END
+        FROM (VALUES (:'held'), (:'peer')) requests(id);
+        INSERT INTO gateway_provider_runs (
+            request_id, binding_digest, upstream_model, response_payload, result_expires_at, stream_cleanup_at
+        )
+        SELECT id, repeat('a', 64), 'fixture',
+               CASE WHEN NOT :'stream'::boolean THEN decode('aa', 'hex') END,
+               CASE WHEN NOT :'stream'::boolean THEN now() - interval '1 hour' END,
+               CASE WHEN :'stream'::boolean THEN now() - interval '1 hour' END
+        FROM gateway_requests WHERE id IN (:'held', :'peer');
+        INSERT INTO gateway_chat_deltas (request_id, ordinal, payload, stored_at)
+        SELECT id, 1, decode(repeat('aa', 29), 'hex'), now() - interval '2 hours'
+        FROM gateway_requests WHERE id IN (:'held', :'peer')
+    """, account=account, project=project, held=held, peer=peer, stream=str(stream))
+    if history:
+        query("""
+            INSERT INTO gateway_content_history (request_id, target, input, archive_at, expires_at)
+            SELECT id, repeat('b', 64), decode('aa', 'hex'), now() - interval '2 hours', now() - interval '1 hour'
+            FROM gateway_requests WHERE id IN (:'held', :'peer')
+        """, held=held, peer=peer)
+
+    def cleaned(request):
+        return query("""
+            SELECT NOT EXISTS (SELECT 1 FROM gateway_chat_deltas d WHERE d.request_id = r.id)
+               AND p.response_payload IS NULL AND p.stream_cleanup_at IS NULL
+               AND ((r.content_removed_at IS NULL) = :'stream'::boolean)
+               AND (c.request_id IS NULL OR (c.input IS NULL AND c.purge_requested_at = r.content_removed_at))
+            FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
+            LEFT JOIN gateway_content_history c ON c.request_id = r.id
+            WHERE r.id = :'request'
+        """, request=request, stream=str(stream)) == "t"
+
+    port = loopback_port()
+    worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(port))
+    with ExitStack() as services:
+        with hold_provider_row(psql, directory, pg_env, held, history=lane == "retained metadata expiry") as holder:
+            services.enter_context(service("retention-worker", [gateway], directory, worker,
+                                           lambda: call(port, "/ready", (200, 503))[0] is not None))
+            try:
+                eventually(lambda: cleaned(peer), f"{lane} to clean up the independent request", timeout=5)
+            except RuntimeError as error:
+                blocked = query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                                "WHERE :'holder'::integer = ANY(pg_blocking_pids(pid)))", holder=holder)
+                raise AssertionError(f"{lane} stalled on the held row. Lock wait was {blocked}.") from error
+            assert not cleaned(held)
+        eventually(lambda: cleaned(held), f"{lane} to clean up the released request", timeout=5)
+    print(f"PASS {lane} cleaned up independent content and resumed the held request after release")
 
 
 def verify(gateway, directory, settings, session, account, project):
@@ -599,7 +663,7 @@ def verify(gateway, directory, settings, session, account, project):
 
         receipt = submit("example_image")
         assert connector.started.wait(timeout=8), "Worker did not start the connector submission"
-        with hold_provider_run(psql, directory, pg_env, receipt["id"]) as holder:
+        with hold_provider_row(psql, directory, pg_env, receipt["id"]) as holder:
             held_at = monotonic()
             connector.release.set()
             eventually(lambda: query(
@@ -990,6 +1054,10 @@ def main():
         with TemporaryDirectory(prefix="tokencraft-provider-lock-") as directory:
             rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
                      verification=partial(verify_provider_lock_contention, lane=lane))
+    for lane in ("result expiry", "retained content expiry", "retained metadata expiry", "chat stream cleanup"):
+        with TemporaryDirectory(prefix="tokencraft-retention-lock-") as directory:
+            rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
+                     verification=partial(verify_retention_contention, lane=lane))
     with TemporaryDirectory(prefix="tokencraft-chat-lease-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
                  verification=verify_chat_recovery)

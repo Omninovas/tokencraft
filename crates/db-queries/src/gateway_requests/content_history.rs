@@ -146,14 +146,15 @@ pub async fn defer(tx: &mut Transaction<'_, Postgres>, id: &str) -> sqlx::Result
 
 pub async fn expire(pool: &PgPool) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
+    // Content removal clears the provider payload and its request trigger updates history.
     let ids = sqlx::query_scalar!(
         "SELECT c.request_id FROM gateway_content_history c
-         CROSS JOIN LATERAL (
-           SELECT r.id FROM gateway_requests r WHERE r.id = c.request_id AND r.content_removed_at IS NULL
-           LIMIT 1 FOR UPDATE OF r SKIP LOCKED
-         ) locked
-         WHERE c.purged_at IS NULL AND c.purge_requested_at IS NULL AND c.expires_at <= statement_timestamp()
-         ORDER BY c.expires_at, c.request_id LIMIT 64",
+         JOIN gateway_requests r ON r.id = c.request_id
+         JOIN gateway_provider_runs p ON p.request_id = c.request_id
+         WHERE r.content_removed_at IS NULL AND c.purged_at IS NULL
+           AND c.purge_requested_at IS NULL AND c.expires_at <= statement_timestamp()
+         ORDER BY c.expires_at, c.request_id LIMIT 64
+         FOR UPDATE OF r, p, c SKIP LOCKED",
     ).fetch_all(&mut *tx).await?;
     if !ids.is_empty() {
         remove_locked_content(&mut tx, &ids).await?;

@@ -202,13 +202,11 @@ pub async fn record_detach(pool: &PgPool, request: &GatewayRequestId) -> sqlx::R
 pub async fn purge_expired(pool: &PgPool) -> sqlx::Result<()> {
     let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     let due = sqlx::query_scalar!(
-        "SELECT locked.id FROM gateway_provider_runs p
-         CROSS JOIN LATERAL (
-           SELECT r.id FROM gateway_requests r WHERE r.id = p.request_id
-           LIMIT 1 FOR UPDATE OF r SKIP LOCKED
-         ) locked
+        "SELECT r.id FROM gateway_provider_runs p
+         JOIN gateway_requests r ON r.id = p.request_id
          WHERE p.stream_cleanup_at <= statement_timestamp()
-         ORDER BY p.stream_cleanup_at, p.request_id LIMIT 64",
+         ORDER BY p.stream_cleanup_at, p.request_id LIMIT 64
+         FOR UPDATE OF r, p SKIP LOCKED",
     )
     .fetch_all(&mut *tx)
     .await?;

@@ -47,8 +47,8 @@ pub async fn remove_content(
 }
 
 /// Use the persisted result deadline, including older runs whose bytes were
-/// already cleared by the earlier worker. Lock requests in the same order as
-/// manual removal and provider completion.
+/// already cleared by the earlier worker. Skip busy requests and provider runs
+/// before updating content in the bounded batch.
 pub async fn expire_results(pool: &PgPool) -> sqlx::Result<()> {
     let mut tx = pool.begin().await?;
     let ids = sqlx::query_scalar!(
@@ -58,7 +58,7 @@ pub async fn expire_results(pool: &PgPool) -> sqlx::Result<()> {
            AND r.content_removed_at IS NULL AND r.succeeded_at IS NOT NULL
            AND NOT EXISTS (SELECT 1 FROM gateway_content_history c WHERE c.request_id = r.id)
          ORDER BY p.result_expires_at, p.request_id LIMIT 64
-         FOR UPDATE OF r SKIP LOCKED",
+         FOR UPDATE OF r, p SKIP LOCKED",
     )
     .fetch_all(&mut *tx)
     .await?;
