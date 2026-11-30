@@ -217,9 +217,14 @@ try {
       await page.getByRole('link', { name: 'Connect Fixture chat' }).waitFor();
       console.log('PASS a deployed BYOK-only chat plugin appears in Playground with no hosted option');
 
-      await page.route((url) => url.pathname === '/v1/auth/logout', (route) => route.fulfill({ status: 503 }));
+      const shownSession = await page.evaluate(async () => (await (await fetch('/v1/auth/me')).json()).session_id);
+      const revocation = (url) => url.pathname === '/v1/auth/sessions/' + shownSession;
+      await page.route(revocation, (route) => route.fulfill({ status: 503 }));
       const signOut = page.getByRole('button', { name: 'Sign out', exact: true });
-      await signOut.click();
+      const [attempt] = await Promise.all([
+        page.waitForRequest((request) => revocation(new URL(request.url()))), signOut.click(),
+      ]);
+      assert.equal(attempt.method(), 'DELETE');
       await page.getByRole('alert').filter({ hasText: 'Sign-out could not be confirmed' }).waitFor();
       await page.getByRole('button', { name: 'Retry sign out' }).waitFor();
       assert.equal(await signOut.count(), 0);

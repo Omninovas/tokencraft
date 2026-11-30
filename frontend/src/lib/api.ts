@@ -508,8 +508,6 @@ export const api = {
   /** Disconnect an SSO connection (403 when it could lock the user out). */
   unlinkSso: (ssoId: string) => request<{ ok: boolean }>("DELETE", `/v1/auth/login_methods/${ssoId}`),
 
-  logout: (signal?: AbortSignal) => request<{ ok: boolean }>("POST", "/v1/auth/logout", undefined, signal),
-
   me: (signal?: AbortSignal) => {
     const deadline = AbortSignal.timeout(SESSION_READ_TIMEOUT_MS);
     return send<MeResponse>("GET", "/v1/auth/me", {
@@ -719,7 +717,9 @@ export const api = {
 
   listSessions: () => request<{ sessions: ApiSession[] }>("GET", "/v1/auth/sessions"),
 
-  revokeSession: (id: string) => request<{ ok: boolean }>("DELETE", `/v1/auth/sessions/${id}`),
+  revokeSession: (id: string, signal?: AbortSignal) => request<{ ok: boolean }>(
+    "DELETE", `/v1/auth/sessions/${encodeURIComponent(id)}`, undefined, signal,
+  ),
 
   revokeOtherSessions: () => request<{ ok: boolean }>("DELETE", "/v1/auth/sessions?others=true"),
 };

@@ -21,7 +21,7 @@ pub async fn list_sessions(pool: &db::PgPool, user_id: &UserId) -> ApiResult<Vec
 }
 
 /// Revoke one of the user's sessions by id (auth.md §3). 404s if it isn't theirs. Writes a
-/// (user-private) `session_revoked` audit event.
+/// user-private `session_revoked` audit event when the session is first revoked.
 pub async fn revoke_session(
   pool: &db::PgPool,
   auth: &AuthContext,
@@ -36,8 +36,9 @@ pub async fn revoke_session(
     .filter(|s| s.user_id == user.id)
     .ok_or_else(|| ApiError::NotFound("session not found".into()))?;
 
-  sessions::revoke_session(&mut *tx, &session.id).await?;
-  write_user_event(&mut *tx, &user.id, AuditEvent::SessionRevoked, None, ip).await?;
+  if sessions::revoke_session(&mut *tx, &session.id).await? {
+    write_user_event(&mut *tx, &user.id, AuditEvent::SessionRevoked, None, ip).await?;
+  }
   tx.commit().await?;
   Ok(())
 }

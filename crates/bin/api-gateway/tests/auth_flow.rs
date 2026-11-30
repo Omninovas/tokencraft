@@ -484,6 +484,53 @@ async fn logout_revokes_the_session() {
   assert_eq!(me.status(), StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn targeted_sign_out_keeps_the_replacement_session_and_audits_once() {
+  let (app, _pool) = app_and_pool().await;
+  let email = unique_email();
+  let credentials = json!({ "email": email, "password": "session-fixture-password" });
+  let signup = app.clone().oneshot(post("/v1/auth/signup", credentials.clone(), None)).await.unwrap();
+  assert_eq!(signup.status(), StatusCode::CREATED);
+  let original = session_cookie(&signup).unwrap();
+  let target = session_id(&app, &original).await;
+  let path = format!("/v1/auth/sessions/{target}");
+
+  let outsider = app.clone().oneshot(post("/v1/auth/signup", json!({
+    "email": unique_email(), "password": "outsider-fixture-password",
+  }), None)).await.unwrap();
+  assert_eq!(outsider.status(), StatusCode::CREATED);
+  let outsider = session_cookie(&outsider).unwrap();
+  let denied = app.clone().oneshot(delete(&path, Some(&outsider))).await.unwrap();
+  assert_eq!(denied.status(), StatusCode::NOT_FOUND);
+  assert_eq!(denied.headers()[header::CACHE_CONTROL], "private, no-store");
+  assert!(!denied.headers().contains_key(header::SET_COOKIE));
+  assert_eq!(session_id(&app, &original).await, target);
+
+  let login = app.clone().oneshot(post("/v1/auth/login", credentials, None)).await.unwrap();
+  assert_eq!(login.status(), StatusCode::OK);
+  let replacement = session_cookie(&login).unwrap();
+  let replacement_id = session_id(&app, &replacement).await;
+  assert_ne!(target, replacement_id);
+  let (first, retry) = tokio::join!(
+    app.clone().oneshot(delete(&path, Some(&replacement))),
+    app.clone().oneshot(delete(&path, Some(&replacement))),
+  );
+  for response in [first.unwrap(), retry.unwrap()] {
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+  }
+
+  let revoked = app.clone().oneshot(get("/v1/auth/me", Some(&original))).await.unwrap();
+  assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+  assert_eq!(session_id(&app, &replacement).await, replacement_id);
+  let audit = app.oneshot(get("/v1/user/audit_logs", Some(&replacement))).await.unwrap();
+  assert_eq!(audit.status(), StatusCode::OK);
+  let body = body_json(audit).await;
+  let revocations = body["items"].as_array().unwrap().iter().filter(|row| row["event"] == "session_revoked");
+  assert_eq!(revocations.count(), 1);
+}
+
 /* ── Google SSO (GIS credential flow — tokens signed with a throwaway TEST key) ── */
 
 const GOOGLE_TEST_KEY_PEM: &str = include_str!("fixtures/google_test_key.pem");
