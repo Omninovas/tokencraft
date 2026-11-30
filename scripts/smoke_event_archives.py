@@ -15,10 +15,10 @@ from tempfile import TemporaryDirectory
 from threading import Event
 from urllib.parse import urlencode, urlsplit
 
-from postgres_tools import postgres_bin
+from postgres_tools import hold_database_locks, postgres_bin
 from smoke_cell_faults import BucketHandler, Connector, HeldBucket, eventually, serve
 from smoke_connector_recovery import wait_for_status
-from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, ready, rehearse, service
+from smoke_workflow_contract import HOST, ROOT, assert_private_response, call, command, loopback_port, provision, ready, rehearse, service
 
 
 MAX_ARCHIVE_BYTES = 8 * 1024 * 1024
@@ -530,8 +530,82 @@ def verify_archive_worker_isolation(port, scope, session, reader, client, bounda
     print("PASS held seal and restore I/O left the other archive work and range scheduling available")
 
 
+def verify_archive_write_authority(port, peer, owner, account, project, archive, bucket, query, hold):
+    scope = {"account_id": account, "project_id": project}
+    principal_path = f"/v1/projects/{project}/service-principals?account_id={account}"
+    credential, _ = call(port, principal_path, 201, method="POST", headers=owner,
+                         body={"name": "Archive authority fixture", "scopes": ["exports:read"], "attach": False})
+    reader = {"Authorization": f"Bearer {credential['token']}"}
+    credentials = {"email": f"archive-fixture-{token_hex(8)}@example.test", "password": token_hex(24)}
+    admin, _, _ = provision(port, **credentials)
+    invited, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                      body={"email": credentials["email"], "role": "admin"})
+    call(port, f"/v1/invitations/{invited['invitation_id']}/accept", 200, method="POST", headers=admin,
+         body={"invitation": invited["code"]})
+    identity, _ = call(port, "/v1/auth/me", 200, headers=admin)
+    snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=owner, body=scope)
+
+    def seal_count():
+        return query("SELECT count(*) FROM gateway_archives WHERE export_id = :'id';", id=snapshot["id"])
+
+    def restore_state():
+        return query("""
+          SELECT state, generation, retrieve_cold, restore_check_at, retrieval_attempted_at, retrieval_submissions
+          FROM gateway_archives WHERE id = :'id';
+          """, id=archive)
+
+    def waiting(path, headers, status, body, lock, marker, change, state):
+        before = state()
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with lock:
+                response = tasks.submit(call, port, path, status, method="POST", headers=headers, body=body, timeout=12)
+                eventually(lambda: query("""
+                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                      AND query LIKE '%' || :'marker' || '%');
+                    """, marker=marker) == "t", "the archive mutation to reach its row lock", timeout=5)
+                if change is not None:
+                    change()
+            denied, response_headers = response.result(timeout=8)
+        assert denied["error"]["code"] == ("unauthorized" if status == 401 else "not_found")
+        assert_private_response(response_headers)
+        assert state() == before
+
+    seal = {**scope, "export_id": snapshot["id"]}
+    snapshot_lock = hold("SELECT id FROM gateway_export_snapshots WHERE id = :'id' FOR UPDATE\n\\gset",
+                         id=snapshot["id"])
+    waiting("/v1/archives", admin, 401, seal, snapshot_lock, "INSERT INTO gateway_archives AS a",
+            lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=admin), seal_count)
+    expiring = hold(r"""
+        SELECT id FROM gateway_export_snapshots WHERE id = :'id' FOR UPDATE
+        \gset
+        UPDATE gateway_export_snapshots
+        SET created_at = clock_timestamp() - interval '1 minute', expires_at = clock_timestamp() - interval '1 second'
+        WHERE id = :'id';
+        """, id=snapshot["id"], commit=True)
+    waiting("/v1/archives", owner, 404, seal, expiring, "INSERT INTO gateway_archives AS a", None, seal_count)
+    assert seal_count() == "0"
+
+    def lock_archive():
+        return hold("SELECT id FROM gateway_archives WHERE id = :'id' FOR UPDATE\n\\gset", id=archive)
+
+    restore = f"/v1/archives/{archive}/restore"
+    marker = "UPDATE gateway_archives SET state = 'restore_queued'"
+    waiting(restore, reader, 401, None, lock_archive(), marker,
+            lambda: call(peer, f"/v1/projects/{project}/keys/{credential['id']}?account_id={account}",
+                         204, method="DELETE", headers=owner), restore_state)
+    _, signed_in = call(peer, "/v1/auth/login", 200, method="POST", body=credentials)
+    admin = {"Cookie": signed_in["Set-Cookie"].split(";", 1)[0]}
+    waiting(restore + "?" + urlencode({**scope, "retrieve": "true"}), admin, 404, {}, lock_archive(), marker,
+            lambda: call(peer, f"/v1/accounts/{account}/members/{identity['user']['id']}",
+                         200, method="DELETE", headers=owner), restore_state)
+    with bucket.lock:
+        assert not bucket.restore_requests
+    print("PASS archive seals and restore jobs respected current credentials and snapshot expiry under contention")
+
+
 def verify(gateway, directory, settings, session, account, project):
-    port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
+    port = int(settings["API_GATEWAY_PORT"])
+    worker_port, peer = loopback_port(), loopback_port()
     scope = urlencode({"account_id": account, "project_id": project})
     archive_list = "/v1/archives?" + scope
     principal_path = f"/v1/projects/{project}/service-principals?account_id={account}"
@@ -547,6 +621,11 @@ def verify(gateway, directory, settings, session, account, project):
         args = [piece for key, value in bindings.items() for piece in ("-v", f"{key}={value}")]
         return command(psql, "-XqwAt", "-v", "ON_ERROR_STOP=1", *args, "-f", script,
                        cwd=directory, env=pg_env)
+
+    def hold(statement, *, commit=False, **bindings):
+        args = [piece for key, value in bindings.items() for piece in ("-v", f"{key}={value}")]
+        return hold_database_locks((psql, "-XqwAt", "-v", "ON_ERROR_STOP=1", *args), directory, pg_env, statement,
+                                   commit=commit)
 
     with ExitStack() as stack:
         bucket = HeldBucket()
@@ -573,6 +652,8 @@ def verify(gateway, directory, settings, session, account, project):
             "ACCESS_KEY": "fixture-access", "SECRET_KEY": bucket.secret, "AUTO_RESTORE": "1",
         }.items()})
         stack.enter_context(service("archive-api", [gateway], directory, settings, lambda: ready(port)))
+        stack.enter_context(service("archive-peer", [gateway], directory,
+            dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}"), lambda: ready(peer)))
         verify_export_publication(port, session, account, directory, psql, pg_env, advance_fixture_clock)
         worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
         workers = stack.enter_context(ExitStack())
@@ -640,6 +721,8 @@ def verify(gateway, directory, settings, session, account, project):
         manifest, = archives()
         assert manifest["can_request_retrieval"]
         archive_id = manifest["id"]
+        verify_archive_write_authority(port, peer, session, account, project, archive_id, bucket,
+                                       advance_fixture_clock, hold)
         advance_fixture_clock("UPDATE gateway_archives SET stored_at = now() - interval '2 days' "
                               "WHERE id = :'archive';", archive=archive_id)
         eventually(lambda: any(row.get("retired_at") for row in archives()), "automatic retirement")

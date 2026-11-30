@@ -86,8 +86,8 @@ pub async fn create(
     .await
 }
 
-pub async fn snapshots(
-    pool: &PgPool,
+pub async fn snapshots<'e>(
+    exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     id: Option<&GatewayExportId>,
     before: Option<&GatewayExportId>,
@@ -104,7 +104,7 @@ pub async fn snapshots(
         scope.account.as_str(), scope.project.as_str(), scope.client_ref, id.map(GatewayExportId::as_str),
         before.map(GatewayExportId::as_str), limit,
     )
-    .fetch_all(pool)
+    .fetch_all(exec)
     .await
 }
 

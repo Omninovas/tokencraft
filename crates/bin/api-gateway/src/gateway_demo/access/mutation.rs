@@ -52,6 +52,28 @@ impl Access {
         self.lock_authority(tx, Permission::ReadRequests).await
     }
 
+    pub(in crate::gateway_demo) async fn lock_archive_authority(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> ApiResult<()> {
+        self.lock_authority(tx, Permission::ReadExports).await
+    }
+
+    pub(in crate::gateway_demo) async fn lock_content_admin(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> ApiResult<()> {
+        let Authority::Session { user, session, .. } = &self.authority else {
+            return Err(ApiError::Forbidden("archive restore requires an administrator session".into()));
+        };
+        let project = lock_member_project(tx, self.scope(), user).await?;
+        if project.role != "admin" {
+            return Err(ApiError::Forbidden("archive restore requires a project administrator".into()));
+        }
+        self.require_client_scope(project.client_ref.as_deref(), None)?;
+        lock_session(tx, user, session).await
+    }
+
     pub(in crate::gateway_demo) async fn lock_cancellation_authority(
         &self,
         tx: &mut Transaction<'_, Postgres>,

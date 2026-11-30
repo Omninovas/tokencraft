@@ -5,7 +5,7 @@ use db_queries::gateway_requests::{remove_content, ContentRemoval, RequestScope}
 use enums::AuditEvent;
 use serde::Serialize;
 
-use super::handlers::parse_request_id;
+use super::{access, handlers::parse_request_id};
 use super::projects::{audit, managed_project, OrganizationQuery};
 use crate::error::{ApiError, ApiResult};
 use crate::middleware::AuthContext;
@@ -46,6 +46,7 @@ pub(crate) async fn delete(
         client_ref: None,
     };
     let mut tx = state.pool.begin().await?;
+    access::lock_browser_subject(&mut tx, &auth, &account).await?;
     let at = match remove_content(&mut tx, scope, &request).await? {
         ContentRemoval::Missing => {
             return Err(ApiError::NotFound(
@@ -72,6 +73,9 @@ pub(crate) async fn delete(
             at
         }
     };
+    if access::lock_browser_project(&mut tx, &auth, scope).await?.role != "admin" {
+        return Err(ApiError::Forbidden("content removal requires a project administrator".into()));
+    }
     tx.commit().await?;
     Ok(Json(RemovedContent {
         content_removed_at: at,

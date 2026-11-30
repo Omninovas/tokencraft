@@ -93,6 +93,7 @@ pub(crate) async fn enqueue(
     let id = parse_request_id(&raw)?;
     let missing = || ApiError::NotFound("archived request content is unavailable".into());
     let mut tx = state.pool.begin().await?;
+    access.lock_mutation_subject(&mut tx).await?;
     let target = jobs::lock_archive(&mut tx, scope, &id).await?.ok_or_else(missing)?;
     if !runtime.as_ref().and_then(|runtime| runtime.content_archive.as_ref())
         .is_some_and(|store| store.permits_restore(&target))
@@ -104,6 +105,10 @@ pub(crate) async fn enqueue(
               "gateway_request", id.as_str()).await?;
     }
     let progress = jobs::progress(&mut *tx, &id).await?.ok_or_else(missing)?;
+    access.lock_content_admin(&mut tx).await?;
+    if jobs::lock_archive(&mut tx, scope, &id).await?.as_deref() != Some(target.as_str()) {
+        return Err(missing());
+    }
     tx.commit().await?;
     Ok((StatusCode::ACCEPTED, Json(progress.into())))
 }

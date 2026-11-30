@@ -16,7 +16,9 @@ from postgres_tools import hold_database_locks, postgres_bin
 import smoke_artifact_downloads as media
 from smoke_cell_faults import BucketHandler, Connector, HeldBucket, PIXELS, eventually, serve
 from smoke_connector_recovery import wait_for_status
-from smoke_workflow_contract import HOST, ROOT, call, command, loopback_port, ready, rehearse, service, wait_for_run
+from smoke_workflow_contract import (
+    HOST, ROOT, assert_private_response, call, command, loopback_port, provision, ready, rehearse, service, wait_for_run,
+)
 
 
 class RestoreBucketHandler(BucketHandler):
@@ -314,6 +316,59 @@ def verify(gateway, directory, settings, session, account, project):
             return rid, base, (manifest, artifact)
 
         removed, history, removed_paths = archived_request()
+        peer = loopback_port()
+        stack.enter_context(service("restore-peer", [gateway], directory,
+            dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}"), lambda: ready(peer)))
+        credentials = {"email": f"storage-fixture-{token_hex(8)}@example.test", "password": token_hex(24)}
+        admin, _, _ = provision(port, **credentials)
+        invitation, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=session,
+                             body={"email": credentials["email"], "role": "admin"})
+        call(port, f"/v1/invitations/{invitation['invitation_id']}/accept", 200, method="POST", headers=admin,
+             body={"invitation": invitation["code"]})
+        identity, _ = call(port, "/v1/auth/me", 200, headers=admin)
+
+        def retained_state():
+            return query(removed, """
+                SELECT (SELECT content_removed_at FROM gateway_requests WHERE id = :'request'),
+                  (SELECT purge_requested_at FROM gateway_content_history WHERE request_id = :'request'),
+                  (SELECT count(*) FROM gateway_content_restores WHERE request_id = :'request'),
+                  (SELECT count(*) FROM gateway_artifacts WHERE request_id = :'request'),
+                  (SELECT count(*) FROM account_audit_logs WHERE target_id = :'request'),
+                  (SELECT count(*) FROM gateway_export_events
+                   WHERE request_id = :'request' AND event_type = 'request.content_removed');
+            """)
+
+        def deny_waiting_write(method, path, expected, admin, marker, change, body=None):
+            baseline = retained_state()
+            lock = (psql, "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", f"request={removed}")
+            with ThreadPoolExecutor(max_workers=1) as clients:
+                with hold_database_locks(lock, directory, db_env, r"""
+                    SELECT id FROM gateway_requests WHERE id = :'request' FOR UPDATE
+                    \gset
+                """):
+                    pending = clients.submit(call, port, path, expected, method=method, headers=admin, body=body)
+                    eventually(lambda: query(removed, """
+                        SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                          AND query LIKE '%' || :'marker' || '%');
+                        """, marker=marker) == "t", "the content mutation to reach its row lock", timeout=5)
+                    change()
+                denied, headers = pending.result(timeout=8)
+            assert denied["error"]["code"] == ("unauthorized" if expected == 401 else "not_found")
+            assert_private_response(headers)
+            assert retained_state() == baseline
+            with bucket.lock:
+                assert all(path in bucket.objects and bucket.posts[path] == 0 for path in removed_paths)
+
+        deletion = f"/v1/projects/{project}/requests/{removed}/content" + admin_scope
+        deny_waiting_write("DELETE", deletion, 401, admin, "SELECT content_removed_at, (adapter",
+                           lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=admin))
+        _, login = call(peer, "/v1/auth/login", 200, method="POST", body=credentials)
+        admin = {"Cookie": login["Set-Cookie"].split(";", 1)[0]}
+        deny_waiting_write("POST", history + "/restore" + scope, 404, admin, "SELECT c.target FROM gateway_content_history",
+                           lambda: call(peer, f"/v1/accounts/{account}/members/{identity['user']['id']}", 200,
+                                        method="DELETE", headers=session), body={})
+        print("PASS content deletion and restore rechecked the administrator after waiting and preserved archived bytes")
+
         bucket.hold_get = removed_paths[0]
         call(port, history + "/restore" + scope, 202, method="POST", headers=session, body={})
         assert bucket.entered.wait(8), "restore worker did not request the manifest"
@@ -510,18 +565,32 @@ def verify(gateway, directory, settings, session, account, project):
             (primary_history + "/retrieve", "POST", object_prefix + ".tch"),
         )
         with hold_content_reads(port, bucket, auth, 404, expiring) as pending:
-            query(primary_id, """
-                UPDATE gateway_content_history
-                SET archive_at = least(archive_at, now() - interval '2 seconds'),
-                    expires_at = now() - interval '1 second'
-                WHERE request_id = :'request';
-            """)
+            lock = (psql, "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", f"request={primary_id}")
+            with ThreadPoolExecutor(max_workers=1) as clients:
+                with hold_database_locks(lock, directory, db_env, r"""
+                    SELECT id FROM gateway_requests WHERE id = :'request' FOR UPDATE
+                    \gset
+                """):
+                    restore = clients.submit(call, port, primary_history + "/restore" + scope, 404,
+                                             method="POST", headers=session, body={})
+                    eventually(lambda: query(primary_id, """
+                      SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                        AND query LIKE 'SELECT c.target FROM gateway_content_history%');
+                      """) == "t", "the restore to reach its request lock", timeout=5)
+                    query(primary_id, """
+                        UPDATE gateway_content_history
+                        SET archive_at = least(archive_at, now() - interval '2 seconds'),
+                            expires_at = now() - interval '1 second'
+                        WHERE request_id = :'request';
+                    """)
+                assert_private_response(restore.result(timeout=8)[1])
+            assert query(primary_id, "SELECT count(*) FROM gateway_content_restores WHERE request_id = :'request';") == "0"
             expired, _ = call(port, primary_history, 200, headers=auth)
             assert expired["phase"] == "expired" and {"input", "result"}.isdisjoint(expired)
         assert_private_denials(pending, "not_found")
         with bucket.lock:
             assert all(object_prefix + suffix in bucket.objects for suffix in (".tch", "-0.tcm"))
-        print("PASS in-flight archive reads refused expired content while both objects still existed")
+        print("PASS in-flight archive reads and restore refused expired content while both objects still existed")
         with bucket.lock:
             assert all(bucket.posts[path] == 0 for path in failed_paths)
         assert query(failed, reserved + " AND state = 'failed' AND retrieval_submissions = 0;") == "2"

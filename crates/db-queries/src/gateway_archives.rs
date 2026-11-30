@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use ids::{GatewayArchiveId, GatewayExportId};
 use serde::Serialize;
-use sqlx::{FromRow, PgPool};
+use sqlx::{FromRow, PgExecutor, PgPool};
 
 use crate::gateway_requests::RequestScope;
 
@@ -47,8 +47,8 @@ pub struct NewArchive<'a> {
     pub through: i64,
 }
 
-pub async fn create(
-    pool: &PgPool,
+pub async fn create<'e>(
+    exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     job: NewArchive<'_>,
 ) -> sqlx::Result<GatewayArchiveId> {
@@ -64,12 +64,12 @@ pub async fn create(
         job.id.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref,
         job.export.as_str(), job.actor_id, job.after, job.through,
     )
-    .fetch_one(pool)
+    .fetch_one(exec)
     .await
 }
 
-pub async fn list(
-    pool: &PgPool,
+pub async fn list<'e>(
+    exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     id: Option<&GatewayArchiveId>,
     before: Option<&GatewayArchiveId>,
@@ -95,12 +95,12 @@ pub async fn list(
     .bind(id.map(GatewayArchiveId::as_str))
     .bind(before.map(GatewayArchiveId::as_str))
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(exec)
     .await
 }
 
-pub async fn restore(
-    pool: &PgPool,
+pub async fn restore<'e>(
+    exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     archive: &GatewayArchiveId,
     retrieve_cold: bool,
@@ -116,7 +116,7 @@ pub async fn restore(
                 OR (state = 'available' AND restored_until <= clock_timestamp())
                 OR ($5 AND NOT retrieve_cold AND state IN ('restore_queued','restoring')))",
         scope.account.as_str(), scope.project.as_str(), scope.client_ref, archive.as_str(), retrieve_cold,
-    ).execute(pool).await?;
+    ).execute(exec).await?;
     Ok(())
 }
 

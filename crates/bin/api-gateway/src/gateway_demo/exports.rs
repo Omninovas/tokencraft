@@ -470,12 +470,12 @@ async fn encode_page(
     Ok((headers, page.body))
 }
 
-pub(super) async fn scoped_snapshot(
-    pool: &db::PgPool,
+pub(super) async fn scoped_snapshot<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
     scope: RequestScope<'_>,
     id: &GatewayExportId,
 ) -> ApiResult<Snapshot> {
-    gateway_exports::snapshots(pool, scope, Some(id), None, 1)
+    gateway_exports::snapshots(exec, scope, Some(id), None, 1)
         .await?
         .into_iter()
         .next()

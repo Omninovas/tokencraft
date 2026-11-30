@@ -101,8 +101,10 @@ async fn create(
         client_ref: snapshot.client_ref.as_deref(),
         ..scope
     };
+    let mut tx = state.pool.begin().await?;
+    access.lock_mutation_subject(&mut tx).await?;
     let id = gateway_archives::create(
-        &state.pool,
+        &mut *tx,
         archive_scope,
         NewArchive {
             id: &id,
@@ -113,10 +115,11 @@ async fn create(
         },
     )
     .await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(scoped_archive(&state.pool, scope, &id).await?),
-    ))
+    let archive = scoped_archive(&mut *tx, scope, &id).await?;
+    access.lock_archive_authority(&mut tx).await?;
+    exports::scoped_snapshot(&mut *tx, scope, &export).await?;
+    tx.commit().await?;
+    Ok((StatusCode::ACCEPTED, Json(archive)))
 }
 
 #[derive(Deserialize)]
@@ -243,11 +246,13 @@ async fn restore(
             "cold retrieval is disabled for this archive storage target".into(),
         ));
     }
-    gateway_archives::restore(&state.pool, scope, &id, input.retrieve).await?;
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(scoped_archive(&state.pool, scope, &id).await?),
-    ))
+    let mut tx = state.pool.begin().await?;
+    access.lock_mutation_subject(&mut tx).await?;
+    gateway_archives::restore(&mut *tx, scope, &id, input.retrieve).await?;
+    let archive = scoped_archive(&mut *tx, scope, &id).await?;
+    access.lock_archive_authority(&mut tx).await?;
+    tx.commit().await?;
+    Ok((StatusCode::ACCEPTED, Json(archive)))
 }
 
 async fn data(
@@ -310,12 +315,12 @@ async fn data(
     Ok((headers, response_bytes::from_vec(body?, permit)))
 }
 
-async fn scoped_archive(
-    pool: &db::PgPool,
+async fn scoped_archive<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
     scope: RequestScope<'_>,
     id: &GatewayArchiveId,
 ) -> ApiResult<Archive> {
-    gateway_archives::list(pool, scope, Some(id), None, 1)
+    gateway_archives::list(exec, scope, Some(id), None, 1)
         .await?
         .into_iter()
         .next()
