@@ -5,6 +5,7 @@ from contextlib import contextmanager, ExitStack
 from functools import partial
 import json
 from pathlib import Path
+from secrets import token_hex
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event
@@ -429,6 +430,90 @@ def verify_paid_chat_fallback(gateway, directory, settings, session, account, pr
             print("PASS a previously switched alternate without a new approval map could recover its exact target")
         else:
             print("PASS an approved alternate recovered its receipt and reservation after a qualifying rate and unrelated catalog change")
+
+
+def verify_claim_contention(gateway, directory, settings, session, account, project, *, lane):
+    port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
+    psql, pg_env, query = database_fixture(directory, settings)
+    connector = Connector()
+    bindings = directory / "claim-connectors.json"
+    bindings.write_text(json.dumps({"version": 1, "bindings": [{
+        "name": "example", "revision": "claim-fixture", "origin": f"http://{HOST}:{connector.server_port}/",
+        "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE",
+    }]}))
+    settings = dict(settings, TOKENCRAFT_CORE_CATALOG=str(ROOT / "examples/connector/catalog.json"),
+                    TOKENCRAFT_CONNECTORS=str(bindings), TOKENCRAFT_CONNECTOR_TOKEN_EXAMPLE=connector.token)
+    settings.pop("TOKENCRAFT_LOCAL_CHAT_BINDINGS", None)
+    worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
+
+    with ExitStack() as services:
+        services.enter_context(serve(connector))
+        services.enter_context(service("claim-api", [gateway], directory, settings, lambda: ready(port)))
+        principal, _ = call(port, f"/v1/projects/{project}/service-principals?account_id={account}", 201,
+                            method="POST", headers=session, body={"name": "Claim lock fixture", "scopes": [
+                                "requests:submit", "requests:read",
+                            ]})
+        auth = {"Authorization": f"Bearer {principal['token']}"}
+
+        def admit():
+            return call(port, "/v1/image", 202, method="POST", headers={**auth, "Idempotency-Key": token_hex(16)},
+                        body={"model": "example_image", "task": "text_to_image", "prompt": "Claim lock fixture",
+                              "count": 1, "aspect_ratio": "1:1"})[0]
+
+        held, healthy = admit(), admit()
+        if lane != "submission":
+            # Seed two acknowledged jobs so the next worker starts on the poll lane.
+            query("""
+                UPDATE gateway_requests SET dispatched_at = statement_timestamp() - interval '4 seconds'
+                WHERE id IN (:'held', :'healthy');
+                UPDATE gateway_provider_runs SET request_payload = NULL, upstream_handle = request_id,
+                    accepted_at = statement_timestamp() - interval '4 seconds', queue_state = 'in_queue',
+                    poll_after = statement_timestamp() - CASE WHEN request_id = :'held'
+                        THEN interval '3 seconds' ELSE interval '2 seconds' END,
+                    poll_deadline = statement_timestamp() + interval '1 minute'
+                WHERE request_id IN (:'held', :'healthy')
+            """, held=held["id"], healthy=healthy["id"])
+            with connector.lock:
+                connector.jobs.update([held["id"], healthy["id"]])
+            if lane == "saturated polling":
+                # The scheduler's bounded prefix includes these due rows, then its full search excludes their terminal requests.
+                query("""
+                    WITH fillers AS (
+                        INSERT INTO gateway_requests (id, account_id, project_id, actor_id, idempotency_digest,
+                            intent_digest, model, offer_id, provider, adapter, quote, estimated_usd_nanos,
+                            dispatched_at, succeeded_at)
+                        SELECT 'req_' || lpad(n::text, 26, '0'), r.account_id, r.project_id, 'claim-filler',
+                            encode(sha256(convert_to(n::text, 'UTF8')), 'hex'),
+                            r.intent_digest, r.model, r.offer_id, r.provider, r.adapter, r.quote, 0,
+                            statement_timestamp() - interval '4 seconds', statement_timestamp() - interval '2 seconds'
+                        FROM gateway_requests r CROSS JOIN generate_series(1, 63) n WHERE r.id = :'healthy'
+                        RETURNING id
+                    )
+                    INSERT INTO gateway_provider_runs (request_id, binding_digest, upstream_model, upstream_handle,
+                        accepted_at, poll_after, poll_deadline, queue_state)
+                    SELECT f.id, p.binding_digest, p.upstream_model, f.id,
+                        statement_timestamp() - interval '4 seconds', statement_timestamp() - interval '1 second',
+                        statement_timestamp() + interval '1 minute', 'in_queue'
+                    FROM fillers f CROSS JOIN gateway_provider_runs p WHERE p.request_id = :'healthy'
+                """, healthy=healthy["id"])
+
+        with hold_provider_run(psql, directory, pg_env, held["id"]) as holder:
+            services.enter_context(service("claim-worker", [gateway], directory, worker,
+                                           lambda: call(worker_port, "/ready", (200, 503))[0] is not None))
+            try:
+                wait_for_status(port, healthy, auth, "succeeded", 5)
+            except AssertionError as error:
+                blocked = query("SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                                "WHERE :'holder'::integer = ANY(pg_blocking_pids(pid)))", holder=holder)
+                raise AssertionError(f"{lane} peer request stalled with the provider row held. Lock wait was {blocked}.") from error
+            eventually(lambda: call(worker_port, "/ready", (200, 503))[0]["ready"],
+                       "the worker to remain ready with the provider row locked", timeout=5)
+            assert query("SELECT lease_until IS NULL FROM gateway_provider_runs WHERE request_id = :'held'",
+                         held=held["id"]) == "t"
+        wait_for_status(port, held, auth, "succeeded", 5)
+        with connector.lock:
+            assert all(connector.jobs[receipt["id"]] == 1 for receipt in (held, healthy))
+        print(f"PASS {lane} skipped the locked provider row, completed independent work, and resumed without a duplicate send")
 
 
 def verify(gateway, directory, settings, session, account, project):
@@ -877,6 +962,10 @@ def main():
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-provider-throttle-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory), verification=verify)
+    for lane in ("submission", "polling", "saturated polling"):
+        with TemporaryDirectory(prefix="tokencraft-provider-claim-") as directory:
+            rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
+                     verification=partial(verify_claim_contention, lane=lane))
     with TemporaryDirectory(prefix="tokencraft-chat-lease-") as directory:
         rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(directory),
                  verification=verify_chat_recovery)

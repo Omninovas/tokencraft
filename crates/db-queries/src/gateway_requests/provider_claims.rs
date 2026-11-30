@@ -41,6 +41,7 @@ pub async fn claim_provider_run(
     loop {
         // Limit before trying the shared advisory lock. The sorted scan
         // itself must not take a lock on every connector scope it examines.
+        // Skip candidates with either row locked before start updates the provider run.
         // The lock key is shared with queue_cooldowns::lock_for_record.
         let ready = sqlx::query!(
             r#"WITH ready AS MATERIALIZED (
@@ -73,7 +74,7 @@ pub async fn claim_provider_run(
                        AND c.available_after > statement_timestamp()
                    ))
                  ORDER BY coalesce(q.turn, 0), r.dispatch_after, r.sid
-                 LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+                 LIMIT 1 FOR UPDATE OF r, p SKIP LOCKED
                )
                SELECT id AS "id!", lock_key AS "lock_key?",
                    CASE WHEN lock_key IS NULL THEN true ELSE pg_try_advisory_xact_lock_shared(lock_key)

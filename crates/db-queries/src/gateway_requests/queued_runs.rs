@@ -37,7 +37,8 @@ pub async fn claim_queue_poll(
     };
     // A small ordered probe lets PostgreSQL use the schedule index even
     // when it overestimates the number of due rows. If the probe fills,
-    // use the full eligible set to preserve fairness across projects.
+    // use the full eligible set to preserve fairness across projects. Lock both
+    // rows before updating the lease so one busy provider run cannot hold the lane.
     let poll = sqlx::query_as!(
         ClaimedQueuePoll,
         r#"WITH prefix AS MATERIALIZED (
@@ -51,7 +52,7 @@ pub async fn claim_queue_poll(
            ), saturated AS MATERIALIZED (
              SELECT count(*) = 65 AS full_queue FROM prefix
            ), ranked_prefix AS MATERIALIZED (
-             SELECT p.request_id, p.recheck_requested_at, p.poll_after, r.sid,
+             SELECT p.request_id, p.poll_after, r.sid,
                     coalesce(q.turn, 0) AS turn
              FROM prefix p
              CROSS JOIN LATERAL (
@@ -69,10 +70,11 @@ pub async fn claim_queue_poll(
              FROM ranked_prefix p
              CROSS JOIN LATERAL (
                  SELECT r.id, r.project_id FROM gateway_requests r
+                 JOIN gateway_provider_runs run ON run.request_id = r.id
                  WHERE r.id = p.request_id AND r.adapter = 'connector_queue'
                    AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
-                   AND (r.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
-                 LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+                   AND (r.uncertain_at IS NULL OR run.recheck_requested_at IS NOT NULL)
+                 LIMIT 1 FOR UPDATE OF r, run SKIP LOCKED
              ) candidate
              ORDER BY p.turn, p.poll_after, p.sid LIMIT 1
            ), ready_full AS (
@@ -87,7 +89,7 @@ pub async fn claim_queue_poll(
                AND num_nonnulls(r.succeeded_at, r.failed_at, r.canceled_at) = 0
                AND (r.uncertain_at IS NULL OR p.recheck_requested_at IS NOT NULL)
              ORDER BY coalesce(q.turn, 0), p.poll_after, r.sid
-             LIMIT 1 FOR UPDATE OF r SKIP LOCKED
+             LIMIT 1 FOR UPDATE OF r, p SKIP LOCKED
            ), ready AS (
              SELECT id, project_id FROM ready_prefix
              UNION ALL
@@ -95,7 +97,8 @@ pub async fn claim_queue_poll(
            ), leased AS (
              UPDATE gateway_provider_runs p SET lease_until = clock_timestamp() + interval '20 seconds',
                  poll_retry_after = NULL
-             FROM ready WHERE p.request_id = ready.id AND p.poll_after IS NOT NULL
+             FROM ready WHERE p.request_id = ready.id AND p.binding_digest = ANY($1::text[])
+               AND p.poll_after IS NOT NULL
                AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= clock_timestamp()
                AND p.poll_deadline > clock_timestamp()
              RETURNING p.request_id, p.binding_digest, p.upstream_model, p.upstream_handle, p.lease_until,
