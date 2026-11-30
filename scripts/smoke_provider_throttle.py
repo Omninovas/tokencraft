@@ -131,7 +131,8 @@ def verify_fallback_price_authorization(directory, psql, pg_env, account, projec
     """, encoding="utf-8")
     *decisions, encoded = command(*psql, "-q", "-v", f"account={account}", "-v", f"project={project}",
                                   "-f", fixture, cwd=directory, env=pg_env).splitlines()
-    assert decisions == ["t|t|t", "t|t|f", "f|t|t", "t|t|f", "t|t|t"], decisions
+    # These operator-funded requests still have to pass the wallet funding gate.
+    assert decisions == ["t|t|t|t", "t|t|f|t", "f|t|t|t", "t|t|f|t", "t|t|t|t"], decisions
     sent, capped, stale, reserved, primary = json.loads(encoded)
     assert all(row["staged"] and row["quote_intact"] for row in (sent, capped, stale, reserved, primary))
     assert sent["estimate"] == 40 and sent["reservation"] == 100
