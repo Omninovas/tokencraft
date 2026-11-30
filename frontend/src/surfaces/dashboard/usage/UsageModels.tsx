@@ -4,8 +4,8 @@ import { type UsageReport } from "@/surfaces/comparison/api";
 import { usageModelName } from "./usageData";
 import type { UsageResult } from "./useUsageReport";
 
-export function UsageModels({ result, report, model, onModel }: {
-  result?: UsageResult; report?: UsageReport; model: string; onModel: (model: string) => void;
+export function UsageModels({ result, report, model, onModel, onRetry }: {
+  result?: UsageResult; report?: UsageReport; model: string; onModel: (model: string) => void; onRetry: () => void;
 }) {
   const catalog = result?.report;
   const ranked = (catalog?.groups ?? []).flatMap(({ key, requests }) => key === null ? [] : [{ model: key, requests }])
@@ -56,7 +56,12 @@ export function UsageModels({ result, report, model, onModel }: {
                 </li>;
               })}
             </ol>
-          ) : <p className="mt-4 text-sm text-muted" role="status">{!result ? "Loading models…" : result.error ? "Model activity is unavailable." : "No model activity in this period."}</p>}
+          ) : result?.error ? (
+            <div className="mt-4 space-y-2" role="alert">
+              <p className="text-sm text-muted">Model activity is unavailable.</p>
+              <Button type="button" size="sm" variant="outline" onClick={onRetry}>Retry model activity</Button>
+            </div>
+          ) : <p className="mt-4 text-sm text-muted" role="status">{result ? "No model activity in this period." : "Loading models…"}</p>}
         </>
       )}
     </Card>

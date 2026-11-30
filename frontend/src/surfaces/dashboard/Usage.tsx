@@ -19,15 +19,16 @@ const linkClass = "inline-flex min-h-9 items-center gap-1.5 rounded-lg border bo
 const refreshedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
 
 export default function Usage() {
-  const { scope, project } = useProject();
+  const { scope, project, reload } = useProject();
   if (!scope || !project) return <ProjectStatus />;
   return <UsageWorkspace key={JSON.stringify([scope, project.client_ref, project.role])} scope={scope}
     projectName={project.is_default ? "Default project" : project.name} boundClient={project.client_ref}
-    canSettle={project.role === "admin"} canReadRequests={project.role !== "billing_viewer"} />;
+    canSettle={project.role === "admin"} canReadRequests={project.role !== "billing_viewer"} reloadProjects={reload} />;
 }
 
-function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadRequests }: {
+function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadRequests, reloadProjects }: {
   scope: ProjectScope; projectName: string; boundClient: string | null; canSettle: boolean; canReadRequests: boolean;
+  reloadProjects: () => void;
 }) {
   const [query, setQuery] = useState<UsageSelection>(() => ({
     ...recentWindow(7), provider: "", model: "", client_ref: "", app_ref: "", api_key_ref: "", credential_id: "",
@@ -59,11 +60,14 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
   const modelFirstPage = groupBy === "model" && !query.model && !after;
   const dayFirstPage = groupBy === "day" && !after;
 
-  const timeline = useUsageReport(scope, dayFilters, null, revision, { allDays: true });
-  const modelActivity = useUsageReport(scope, modelFilters, null, revision);
-  const groupPage = useUsageReport(scope, groupFilters, after, revision, { enabled: !modelFirstPage && !dayFirstPage });
-  const denial = [timeline, modelActivity, groupPage].find((result) => result?.denied);
-  const breakdown = modelFirstPage ? modelActivity : dayFirstPage ? timeline : groupPage;
+  const timelineRequest = useUsageReport(scope, dayFilters, null, revision, { allDays: true });
+  const modelRequest = useUsageReport(scope, modelFilters, null, revision);
+  const groupRequest = useUsageReport(scope, groupFilters, after, revision, { enabled: !modelFirstPage && !dayFirstPage });
+  const breakdownRequest = modelFirstPage ? modelRequest : dayFirstPage ? timelineRequest : groupRequest;
+  const timeline = timelineRequest.result;
+  const modelActivity = modelRequest.result;
+  const breakdown = breakdownRequest.result;
+  const denial = [timeline, modelActivity, breakdown].find((result) => result?.denied);
   const report = timeline?.report;
   const chartError = timeline?.error ?? timeline?.seriesError;
   const current = report ?? breakdown?.report;
@@ -95,7 +99,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
         <h1 className="text-lg font-semibold">Usage unavailable</h1>
         <p className="text-sm text-muted">{denial.error}</p>
       </div>
-      <Button type="button" size="sm" variant="outline" onClick={refresh}>Retry usage</Button>
+      <Button type="button" size="sm" variant="outline" onClick={reloadProjects}>Retry usage</Button>
     </Card>
   );
 
@@ -135,11 +139,12 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
             {chartError ? <div role="alert">
               <p className="font-semibold">Usage chart unavailable</p>
               <p className="mt-1 text-sm text-muted">{chartError}</p>
-              <Button type="button" size="sm" variant="outline" className="mt-3 rounded-md" onClick={refresh}>Retry usage</Button>
+              <Button type="button" size="sm" variant="outline" className="mt-3 rounded-md" onClick={timelineRequest.retry}>Retry usage</Button>
             </div> : <p className="text-sm text-muted" role="status">Loading usage chart…</p>}
           </Card>
         )}
-        <UsageModels result={modelActivity} report={current} model={query.model} onModel={(model) => changeFilters({ ...query, model })} />
+        <UsageModels result={modelActivity} report={current} model={query.model} onRetry={modelRequest.retry}
+          onModel={(model) => changeFilters({ ...query, model })} />
       </div>
 
       {current && <UsageCharges report={current} />}
@@ -147,7 +152,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
         onGroup={(group) => { setGroupBy(group); setCursors([]); }}
         onPrevious={() => setCursors((pages) => pages.slice(0, -1))}
         onNext={(cursor) => setCursors((pages) => [...pages, cursor])}
-        onRetry={refresh} onKeyFilter={(api_key_ref) => changeFilters({ ...query, api_key_ref })}
+        onRetry={breakdownRequest.retry} onKeyFilter={(api_key_ref) => changeFilters({ ...query, api_key_ref })}
         requestLink={canReadRequests ? (entry, group) => usageRequestsLink(scope, entry, group) : undefined} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted">

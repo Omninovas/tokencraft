@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/lib/api";
 import type { ProjectScope } from "@/lib/gateway";
 import { comparisonApi, errorMessage, type UsageFilters, type UsageReport } from "@/surfaces/comparison/api";
@@ -12,12 +12,15 @@ export function useUsageReport(
   scope: ProjectScope, filters: UsageFilters, after: string | null, revision: number,
   { enabled = true, allDays = false } = {},
 ) {
-  // A response belongs to exactly one scope, set of filters, cursor, and refresh.
-  const key = JSON.stringify([scope, filters, after, revision, allDays]);
-  const [result, setResult] = useState<{ key: string; data: UsageResult }>();
+  const [attempt, setAttempt] = useState(0);
+  // Use a fresh identity even when navigation returns to the same filters.
+  const request = useMemo(() => ({ scope, filters, after, revision, attempt, enabled, allDays }),
+    [scope, filters, after, revision, attempt, enabled, allDays]);
+  const [result, setResult] = useState<{ request: typeof request; data: UsageResult }>();
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!request.enabled) return;
+    const { scope, filters, after, allDays } = request;
     const controller = new AbortController();
     const deadline = AbortSignal.timeout(USAGE_READ_TIMEOUT_MS);
     const signal = AbortSignal.any([controller.signal, deadline]);
@@ -31,7 +34,7 @@ export function useUsageReport(
         // A 92-day window can span two gateway pages. Keep the report used for
         // export intact and collect the full series independently of the table.
         firstPage = report;
-        setResult({ key, data: { report } });
+        setResult({ request, data: { report } });
         const visited = new Set<string>();
         for (let cursor: string | null = report.next_after; cursor; ) {
           if (visited.has(cursor)) throw new Error("Repeated usage cursor");
@@ -42,7 +45,7 @@ export function useUsageReport(
         }
       }
       signal.throwIfAborted();
-      setResult({ key, data: { report, groups } });
+      setResult({ request, data: { report, groups } });
     }
 
     void load().catch((failure) => {
@@ -51,10 +54,13 @@ export function useUsageReport(
       const message = deadline.aborted && !(failure instanceof ApiError)
         ? "Timed out reading usage." : errorMessage(failure);
       const data = firstPage && !denied ? { report: firstPage, seriesError: message } : { error: message, denied };
-      setResult({ key, data });
+      setResult({ request, data });
     });
     return () => controller.abort();
-  }, [scope, filters, after, revision, key, enabled, allDays]);
+  }, [request]);
 
-  return enabled && result?.key === key ? result.data : undefined;
+  return {
+    result: request.enabled && result?.request === request ? result.data : undefined,
+    retry: () => setAttempt((value) => value + 1),
+  };
 }
