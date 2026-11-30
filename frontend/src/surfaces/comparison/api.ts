@@ -566,7 +566,7 @@ export const comparisonApi = {
     for (const [name, value] of Object.entries(filters)) if (value) params.set(name, value);
     if (after) params.set("after", after);
     if (limit !== undefined) params.set("limit", String(limit));
-    return request<UsageReport>(`/v1/usage?${params}`, { signal });
+    return request<UsageReport>(`/v1/usage?${params}`, { signal, cache: "no-store" });
   },
 };
 

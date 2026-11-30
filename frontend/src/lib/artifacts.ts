@@ -1,4 +1,5 @@
 import { parseRetryAfter } from "./retryAfter.ts";
+import { waitForDelay } from "./deadline.ts";
 
 export type ArtifactReference = { byte_length: number; sha256: string };
 export type ArtifactRetryReason = "busy" | "interrupted";
@@ -26,21 +27,6 @@ const extensions: Record<string, string> = {
 export function artifactFilename(stem: string, mime: string): string {
   const name = stem.replace(/[^a-zA-Z0-9_-]/g, "-").slice(0, 80) || "tokencraft-output";
   return `${name}.${Object.hasOwn(extensions, mime) ? extensions[mime] : "bin"}`;
-}
-
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    signal.throwIfAborted();
-    const cancel = () => {
-      clearTimeout(timer);
-      reject(signal.reason);
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", cancel);
-      resolve();
-    }, ms);
-    signal.addEventListener("abort", cancel, { once: true });
-  });
 }
 
 function retryDelay(response: Response): number | undefined {
@@ -84,7 +70,7 @@ export async function readArtifact(
       reason = "interrupted";
     }
     onRetry(reason);
-    await pause(delay, signal);
+    await waitForDelay(delay, signal);
     onRetry();
   }
 }
