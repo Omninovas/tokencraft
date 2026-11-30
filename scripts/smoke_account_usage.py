@@ -558,7 +558,7 @@ def verify_key_history_pages(port, directory, settings, owner, scope, request_id
         INSERT INTO gateway_requests (
             id, account_id, project_id, actor_id, idempotency_digest, intent_digest, client_ref,
             model, offer_id, provider, quote, adapter, estimated_usd_nanos, created_at, admitting_key_id,
-            trace_id, admission_span_id, caller_trace_id, caller_span_id
+            trace_id, admission_span_id, caller_trace_id, caller_span_id, dispatched_at, succeeded_at
         )
         SELECT 'req_' || lpad((7000 + n)::text, 26, '0'), r.account_id, r.project_id, r.actor_id,
                lpad(to_hex(n), 64, '0'), r.intent_digest,
@@ -567,10 +567,20 @@ def verify_key_history_pages(port, directory, settings, owner, scope, request_id
                now() - n * interval '1 minute', CASE WHEN n <= 40 THEN :'old' ELSE :'rotated' END,
                CASE WHEN n % 3 = 0 THEN :'trace' ELSE lpad(to_hex(n), 32, '0') END, repeat('a', 16),
                CASE WHEN n % 3 = 1 OR n % 6 = 0 THEN :'trace' END,
-               CASE WHEN n % 3 = 1 OR n % 6 = 0 THEN repeat('b', 16) END
+               CASE WHEN n % 3 = 1 OR n % 6 = 0 THEN repeat('b', 16) END, now(), now()
         FROM gateway_requests r CROSS JOIN generate_series(1, 50) n
         WHERE r.id = :'id' AND r.account_id = :'account' AND r.project_id = :'project'
-        ORDER BY n
+        ORDER BY n;
+        INSERT INTO gateway_supplier_settlements (
+            request_id, revision, amount_usd_nanos, delta_usd_nanos, evidence_ref, idempotency_digest
+        )
+        SELECT r.id, revision, CASE WHEN n % 7 = 0 THEN 0 ELSE 100 * revision + n END,
+               0, 'history-fixture', lpad(to_hex(revision), 64, '0')
+        FROM generate_series(1, 50) n
+        JOIN gateway_requests r ON r.id = 'req_' || lpad((7000 + n)::text, 26, '0')
+        CROSS JOIN generate_series(1, 2) revision
+        WHERE r.account_id = :'account' AND r.project_id = :'project' AND n % 4 <> 0
+        ORDER BY n, revision
     """, id=request_id, old=old["id"], rotated=rotated["id"], trace=trace,
         account=scope["account_id"], project=scope["project_id"])
 
@@ -578,10 +588,14 @@ def verify_key_history_pages(port, directory, settings, owner, scope, request_id
         return [f"req_{7000 + n:026d}" for n in range(high, low - 1, -1) if n % 5 != 0]
 
     for route in ("/v1/requests", "/v1/model-requests"):
-        def read(**filters):
+        def read_page(**filters):
             query = urlencode({**scope, "client_ref": "client-a", "api_key_ref": old["principal_id"], **filters})
             page, headers = call(port, route + "?" + query, 200, headers=owner)
             assert_private_response(headers)
+            return page
+
+        def read(**filters):
+            page = read_page(**filters)
             return [row["id"] for row in page["requests"]], page["next_after"]
 
         for credential, expected in (({}, ids(50, 1)), ({"credential_id": old["id"]}, ids(40, 1))):
@@ -599,7 +613,21 @@ def verify_key_history_pages(port, directory, settings, owner, scope, request_id
         assert read(trace_id=trace, after=cursor) == (expected[25:], None)
         assert read(trace_id=trace, after=f"req_{7050:026d}") == ([], None)
         assert read(trace_id="d" * 32) == ([], None)
+        settled = {"cost_state": "supplier_settled"}
+        expected = [f"req_{7000 + n:026d}" for n in range(50, 0, -1) if n % 5 != 0 and n % 4 != 0]
+        expected.append(request_id)
+        first = read_page(**settled)
+        assert [row["id"] for row in first["requests"]] == expected[:25]
+        assert all(row["supplier_settlement"]["revision"] == 2 for row in first["requests"])
+        assert first["requests"][0]["supplier_settlement"]["amount_usd_nanos"] == "0"
+        assert first["next_after"] == expected[24]
+        assert read(**settled, status="succeeded", after=first["next_after"]) == (expected[25:], None)
+        assert read(**settled, status="failed") == ([], None)
+        assert read(**settled, after=f"req_{7050:026d}") == ([], None)
+        unsettled = [f"req_{7000 + n:026d}" for n in range(50, 0, -1) if n % 5 != 0 and n % 4 == 0]
+        assert read(cost_state="estimated") == (unsettled, None)
     print("PASS request history pages by stable key, credential, and deduplicated trace within the authorized client")
+    print("PASS settled history paginates without duplicate revisions and includes a zero-dollar correction")
 
 
 def verify(gateway, admin, directory, settings, owner, account, project):

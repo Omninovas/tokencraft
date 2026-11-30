@@ -225,13 +225,14 @@ pub async fn list_requests<'e, E: PgExecutor<'e>>(
     if indexed_filter && !(scope.client_ref.is_some() && filter.app_ref.is_some()) {
         push_indexed_page(&mut query, scope, filter.app_ref, filter.after);
     } else {
-        if filter.status.is_some() || filter.cost_state.is_some() {
+        let needs_cost_evidence = filter.cost_state.is_some_and(|cost| cost != CostState::SupplierSettled);
+        if filter.status.is_some() || needs_cost_evidence {
             query.push(ATTEMPT);
         }
         if filter.status.is_some() {
             query.push(STATUS);
         }
-        if filter.cost_state.is_some() {
+        if needs_cost_evidence {
             query.push(COST_EVIDENCE);
         }
         query.push(" WHERE ");
@@ -358,8 +359,17 @@ fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilte
     if let Some(status) = filter.status {
         query.push(" AND lifecycle.status = ").push_bind(status);
     }
-    if let Some(cost) = filter.cost_state {
-        query.push(" AND cost.cost_state = ").push_bind(cost);
+    match filter.cost_state {
+        Some(CostState::SupplierSettled) => {
+            // Every settlement has an amount, including zero. Read revisions only for the page.
+            query.push(
+                " AND EXISTS (SELECT 1 FROM gateway_supplier_settlements s WHERE s.request_id = r.id)",
+            );
+        }
+        Some(cost) => {
+            query.push(" AND cost.cost_state = ").push_bind(cost);
+        }
+        None => {}
     }
     if let Some(from) = filter.from {
         query.push(" AND r.created_at >= ").push_bind(from);
