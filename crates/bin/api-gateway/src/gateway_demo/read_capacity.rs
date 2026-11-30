@@ -1,5 +1,4 @@
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, LazyLock,
@@ -11,6 +10,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::capacity::POOL_SLOTS;
+use super::transaction_start;
 use crate::error::{ApiError, ApiResult};
 
 // History and reports share four slots. Routing must remain available while
@@ -574,39 +574,10 @@ struct ReadPermits {
     _pool: OwnedSemaphorePermit,
 }
 
-type StartingTransaction = Pin<Box<dyn Future<Output = sqlx::Result<Transaction<'static, Postgres>>> + Send>>;
-
-struct StartingRead {
-    transaction: Option<StartingTransaction>,
-    permits: Option<ReadPermits>,
-}
-
-impl Drop for StartingRead {
-    fn drop(&mut self) {
-        if let (Some(begin), Some(permits)) = (self.transaction.take(), self.permits.take()) {
-            // SQLx records the transaction only after PostgreSQL answers BEGIN.
-            // Finish that exchange before returning the connection to the pool.
-            tokio::spawn(async move {
-                if let Ok(transaction) = begin.await {
-                    let _ = transaction.rollback().await;
-                }
-                drop(permits);
-            });
-        }
-    }
-}
-
 impl ActiveRead {
     async fn begin(pool: &db::PgPool, statement: &'static str, permits: ReadPermits) -> sqlx::Result<Self> {
-        // Waiting for a connection can still be cancelled. Only BEGIN needs cleanup.
-        let connection = pool.acquire().await?;
-        let mut starting = StartingRead {
-            transaction: Some(Transaction::begin(connection, Some(statement.into()))),
-            permits: Some(permits),
-        };
-        let result = starting.transaction.as_mut().expect("read is starting").await;
-        starting.transaction = None;
-        Ok(Self { transaction: Some(result?), permits: starting.permits.take() })
+        let (transaction, permits) = transaction_start::begin(pool, statement, permits).await?;
+        Ok(Self { transaction: Some(transaction), permits: Some(permits) })
     }
 
     pub(super) fn transaction(&mut self) -> &mut Transaction<'static, Postgres> {
@@ -710,76 +681,6 @@ mod tests {
         assert_eq!(capacity.0.history_waiters.available_permits(), MAX_HISTORY_WAITERS);
         drop((admitted, admitted_next));
         assert_eq!(capacity.signals().request_history_active, 0);
-    }
-
-    #[tokio::test]
-    #[ignore = "requires the disposable FOUNDATION_TEST_DATABASE_URL fixture"]
-    async fn abandoned_begin_returns_a_writable_connection() {
-        const KEY: i64 = 814_520_723;
-        const BEGIN: &str = "BEGIN READ ONLY; SELECT pg_advisory_xact_lock(814520723)";
-        let fixture = db::test_fixtures::create_test_pool().await;
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with(fixture.connect_options().as_ref().clone())
-            .await
-            .unwrap();
-        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&pool).await.unwrap();
-        let mut holder = fixture.begin().await.unwrap();
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(KEY)
-            .execute(&mut *holder)
-            .await
-            .unwrap();
-
-        let lane = Lane::new(1);
-        let permits = ReadPermits {
-            _lane: lane.permits.clone().try_acquire_owned().unwrap(),
-            _group: None,
-            _pool: POOL_SLOTS.clone().try_acquire_owned().unwrap(),
-        };
-        let read = tokio::spawn({
-            let pool = pool.clone();
-            async move { ActiveRead::begin(&pool, BEGIN, permits).await }
-        });
-        timeout(Duration::from_secs(3), async {
-            loop {
-                let waiting: bool = sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                     WHERE pid = $1 AND wait_event = 'advisory')",
-                )
-                .bind(pid)
-                .fetch_one(&fixture)
-                .await
-                .unwrap();
-                if waiting {
-                    break;
-                }
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("BEGIN reached PostgreSQL");
-
-        read.abort();
-        assert!(matches!(read.await, Err(error) if error.is_cancelled()));
-        assert_eq!(lane.active(), 1);
-        holder.rollback().await.unwrap();
-        timeout(Duration::from_secs(3), async {
-            while lane.active() != 0 {
-                sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("abandoned BEGIN released its slot after rollback");
-
-        let (reused_pid, read_only): (i32, String) = sqlx::query_as(
-            "SELECT pg_backend_pid(), current_setting('transaction_read_only')",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(reused_pid, pid);
-        assert_eq!(read_only, "off");
     }
 
     #[tokio::test]

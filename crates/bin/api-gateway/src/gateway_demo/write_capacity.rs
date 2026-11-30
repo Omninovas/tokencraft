@@ -13,6 +13,7 @@ use sqlx::{Postgres, Transaction};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::capacity::POOL_SLOTS;
+use super::transaction_start;
 use crate::error::{ApiError, ApiResult};
 
 const QUEUE_WAIT: Duration = Duration::from_millis(250);
@@ -203,9 +204,7 @@ impl WriteKind {
             Self::DefaultProject => (1_500, 2_000),
         };
         let begin = async {
-            let tx = pool
-                .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-                .await?;
+            let (tx, permits) = transaction_start::begin(pool, "BEGIN ISOLATION LEVEL READ COMMITTED", permits).await?;
             let mut write = WriteTransaction {
                 tx: Some(tx),
                 permits: Some(permits),
