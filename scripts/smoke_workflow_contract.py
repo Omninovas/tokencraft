@@ -850,6 +850,125 @@ def verify_workflow_credential_writes(port, peer, session, account, workflow, pn
           "and a rotated key recovered the original receipt")
 
 
+def verify_browser_workflow_writes(port, peer, owner, account, project, workflow, png, query_db, hold_rows):
+    query = f"?account_id={account}"
+    base = f"/v1/projects/{project}"
+    manage = f"{base}/workflows/{workflow}"
+    uploads = f"{base}/workflow-endpoints/{workflow}/uploads{query}"
+    trials = manage + "/test-runs" + query
+    document, _ = call(port, manage + query, 200, headers=owner)
+    revision, version = document["revision"], document["active_version"]
+
+    def join(role):
+        credentials = {"email": f"workflow-smoke-{token_hex(8)}@example.test", "password": token_hex(24)}
+        session, _, _ = provision(port, **credentials)
+        invitation, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                             body={"email": credentials["email"], "role": role})
+        call(port, f"/v1/invitations/{invitation['invitation_id']}/accept", 200, method="POST", headers=session,
+             body={"invitation": invitation["code"]})
+
+        def login():
+            _, response = call(peer, "/v1/auth/login", 200, method="POST", body=credentials)
+            return {"Cookie": response["Set-Cookie"].split(";", 1)[0]}
+
+        return session, login
+
+    def state():
+        return query_db("""
+            SELECT (SELECT count(*) FROM workflows WHERE account_id = :'account' AND project_id = :'project'),
+              (SELECT ROW(revision, paused, active_version) FROM workflows WHERE id = :'workflow'),
+              (SELECT count(*) FROM workflow_versions WHERE workflow_id = :'workflow'),
+              (SELECT count(*) FROM workflow_apps WHERE workflow_id = :'workflow'),
+              (SELECT count(*) FROM workflow_keys WHERE workflow_id = :'workflow'),
+              (SELECT count(revoked_at) FROM workflow_keys WHERE workflow_id = :'workflow'),
+              (SELECT count(*) FROM workflow_uploads WHERE workflow_id = :'workflow'),
+              (SELECT count(*) FROM workflow_runs WHERE workflow_id = :'workflow'),
+              (SELECT count(*) FROM workflow_runs WHERE workflow_id = :'workflow' AND status = 'canceled'),
+              (SELECT coalesce(sum(budget_reserved_usd_nanos), 0) FROM workflow_runs WHERE workflow_id = :'workflow'),
+              (SELECT credit FROM gateway_submission_limits WHERE account_id = :'account')
+        """, account=account, project=project, workflow=workflow)
+
+    def workflow_lock():
+        return hold_rows("SELECT id FROM workflows WHERE id = :'id' FOR UPDATE", id=workflow)
+
+    def logout(session):
+        call(peer, "/v1/auth/logout", 200, method="POST", headers=session)
+
+    def blocked(session, method, path, body, lock, marker, *, headers=None, change=None):
+        before = state()
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with lock:
+                result = tasks.submit(call, port, path, 403 if change else 401, method=method, body=body,
+                                      headers={**session, **(headers or {})}, timeout=12)
+                end = monotonic() + 5
+                while query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                               "AND query LIKE '%' || :'marker' || '%'", marker=marker) != "1":
+                    if monotonic() >= end:
+                        raise AssertionError(f"Browser workflow write did not wait on {marker}")
+                    sleep(0.04)
+                if change:
+                    change()
+                else:
+                    logout(session)
+            denied, failure = result.result(timeout=10)
+        assert_private_response(failure)
+        assert denied["error"]["code"] == ("forbidden" if change else "unauthorized")
+        assert state() == before
+
+    member, login = join("member")
+    identity, _ = call(port, "/v1/auth/me", 200, headers=member)
+    grant_path = f"{base}/grants/{identity['user']['id']}{query}"
+
+    def grant(role):
+        call(peer, grant_path, 204, method="PUT", headers=owner, body={"role": role})
+
+    grant("developer")
+    file_headers = {"Content-Type": "image/png", "X-TokenCraft-Content-Sha256": sha256(png).hexdigest()}
+    locked_workflow = "FROM workflows WHERE account_id = "
+    blocked(member, "POST", uploads, png, workflow_lock(), locked_workflow, headers=file_headers,
+            change=lambda: grant("billing_viewer"))
+    grant("developer")
+    media, _ = call(port, uploads, 201, method="POST", body=png, headers={**member, **file_headers})
+    trial = {"revision": revision, "inputs": {"image": {"upload_id": media["upload_id"]}}}
+    retry = {"Idempotency-Key": token_hex(16)}
+    quota_lock = hold_rows("SELECT credit FROM gateway_submission_limits WHERE account_id = :'id' FOR UPDATE", id=account)
+    blocked(member, "POST", trials, trial, quota_lock, "gateway_consume_submission_credit", headers=retry)
+    member = login()
+    admitted, _ = call(port, trials, 202, method="POST", body=trial, headers={**member, **retry})
+    blocked(member, "POST", trials, trial, workflow_lock(), locked_workflow, headers=retry)
+    member = login()
+    replay, _ = call(peer, trials, 200, method="POST", body=trial, headers={**member, **retry})
+    assert replay == {**admitted, "replayed": True}
+    run_path = admitted["status_url"].split("?", 1)[0]
+    run_lock = hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=admitted["id"])
+    blocked(member, "POST", run_path + "/cancel" + query, None, run_lock, "UPDATE workflow_runs SET status = 'canceled'")
+    assert query_db("SELECT status FROM workflow_runs WHERE id = :'id'", id=admitted["id"]) == "queued"
+    member = login()
+    call(peer, run_path + "/cancel" + query, 204, method="POST", headers=member)
+    save = {"revision": revision, "graph": document["draft"]}
+    blocked(member, "PUT", manage + query, save, workflow_lock(), "UPDATE workflows SET draft",
+            change=lambda: grant("billing_viewer"))
+    print("PASS browser workflow uploads, draft tests, receipt replays, saves and cancellations require current authority")
+
+    _, admin_login = join("admin")
+    issue = {"name": "Browser authority fixture", "days": 1, "scopes": ["runs:read"]}
+    credential, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=owner, body=issue)
+    project_lock = hold_rows("SELECT id FROM gateway_projects WHERE id = :'id' FOR UPDATE", id=project)
+    blocked(admin_login(), "POST", base + "/workflows" + query, document["draft"], project_lock, "INSERT INTO workflows")
+    blocked(admin_login(), "POST", manage + "/versions" + query, {"revision": revision, "active_version": version},
+            workflow_lock(), locked_workflow)
+    blocked(admin_login(), "POST", manage + "/activation" + query,
+            {"expected_version": version, "version": version, "paused": True}, workflow_lock(), locked_workflow)
+    blocked(admin_login(), "POST", manage + "/apps" + query, issue, workflow_lock(), locked_workflow)
+    app_lock = hold_rows("SELECT id FROM workflow_apps WHERE id = :'id' FOR UPDATE", id=credential["app_id"])
+    blocked(admin_login(), "POST", manage + f"/apps/{credential['app_id']}/keys" + query,
+            {"days": 1}, app_lock, "INSERT INTO workflow_keys")
+    key_lock = hold_rows("SELECT id FROM workflow_keys WHERE id = :'id' FOR UPDATE", id=credential["key_id"])
+    blocked(admin_login(), "DELETE", manage + f"/keys/{credential['key_id']}" + query,
+            None, key_lock, "UPDATE workflow_keys SET revoked_at")
+    print("PASS a revoked administrator session could not create, publish, activate or change workflow credentials")
+
+
 def verify_workflow(port, peer, session, account, project, stop_worker, restart_worker, receiver, check_rollout,
                     submit_trial, query_db, hold_rows):
     project_path = f"/v1/projects/{project}"
@@ -976,6 +1095,7 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     print("PASS canceled run queued one durable event with the delivery worker stopped")
     verify_workflow_operations(port, session, auth, query, project, sibling_project["id"])
     verify_workflow_credential_writes(port, peer, session, account, (project, draft["id"]), png, query_db, hold_rows)
+    verify_browser_workflow_writes(port, peer, session, account, project, draft["id"], png, query_db, hold_rows)
     check_rollout(sibling_project["id"], binding["revision"])
 
     sibling, _ = call(port, manage + "/apps" + query, 201, method="POST", headers=session, body={

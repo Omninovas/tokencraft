@@ -1,10 +1,11 @@
-use db_queries::{api_keys, gateway_mcp, gateway_projects, gateway_routing_policies, members, sessions, users};
+use db_queries::{api_keys, gateway_mcp, gateway_projects, gateway_requests::RequestScope,
+    gateway_routing_policies, members, sessions, users};
 use enums::MemberRole;
-use ids::{ApiKeyId, GatewayMcpGrantId, GatewayPrincipalId, GatewayProjectKeyId, SessionId, UserId};
+use ids::{AccountId, ApiKeyId, GatewayMcpGrantId, GatewayPrincipalId, GatewayProjectKeyId, SessionId, UserId};
 use sqlx::{Postgres, Transaction};
 
 use super::{role_allows, Access, Permission};
-use crate::error::{ApiError, ApiResult};
+use crate::{error::{ApiError, ApiResult}, middleware::AuthContext};
 
 pub(super) enum Authority {
     AccountKey(ApiKeyId),
@@ -23,9 +24,7 @@ impl Access {
     ) -> ApiResult<()> {
         match &self.authority {
             Authority::Session { user, version, .. } => {
-                if users::lock_session_version(tx, user).await? != Some(*version) {
-                    return Err(ApiError::Unauthorized("invalid session".into()));
-                }
+                lock_user_version(tx, user, *version).await?;
             }
             Authority::Delegated { user, .. } => {
                 if users::lock_session_version(tx, user).await?.is_none() {
@@ -36,10 +35,7 @@ impl Access {
             Authority::Workflow => return Ok(()),
             _ => {}
         }
-        if !gateway_routing_policies::lock_active_for_admission(&mut **tx, &self.account).await? {
-            return Err(ApiError::NotFound("account not found".into()));
-        }
-        Ok(())
+        lock_account(tx, &self.account).await
     }
 
     pub(in crate::gateway_demo) async fn lock_submission_authority(
@@ -72,9 +68,7 @@ impl Access {
             Authority::Session { user, session, .. } => {
                 let project_client = self.lock_member(tx, user, permission).await?;
                 self.require_client_scope(project_client.as_deref(), None)?;
-                if !sessions::lock_live_session(tx, user, session).await? {
-                    return Err(ApiError::Unauthorized("invalid session".into()));
-                }
+                lock_session(tx, user, session).await?;
             }
             Authority::Delegated { user, grant, access_hash } => {
                 let project_client = self.lock_member(tx, user, permission).await?;
@@ -106,14 +100,7 @@ impl Access {
         user: &UserId,
         permission: Permission,
     ) -> ApiResult<Option<String>> {
-        let member = members::lock_active_membership(tx, &self.account, user)
-            .await?
-            .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
-        let project = gateway_projects::lock_member_access(
-            tx, self.scope(), &member.id, MemberRole::ADMINS.contains(&member.role),
-        )
-        .await?
-        .ok_or_else(|| ApiError::NotFound("project not found".into()))?;
+        let project = lock_member_project(tx, self.scope(), user).await?;
         if !role_allows(&project.role, permission) {
             return Err(ApiError::Forbidden(format!("requires {}", permission.as_str())));
         }
@@ -128,4 +115,59 @@ impl Access {
         }
         Ok(())
     }
+}
+
+/// Keep the account and user stable while the write waits on application rows.
+pub(in crate::gateway_demo) async fn lock_browser_subject(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+    account: &AccountId,
+) -> ApiResult<()> {
+    lock_user_version(tx, &auth.user.id, auth.user.session_version).await?;
+    lock_account(tx, account).await
+}
+
+/// Resolve the browser's current project role and session before committing a write.
+pub(in crate::gateway_demo) async fn lock_browser_project(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+    scope: RequestScope<'_>,
+) -> ApiResult<gateway_projects::MemberAccess> {
+    let project = lock_member_project(tx, scope, &auth.user.id).await?;
+    lock_session(tx, &auth.user.id, &auth.session_id).await?;
+    Ok(project)
+}
+
+async fn lock_account(tx: &mut Transaction<'_, Postgres>, account: &AccountId) -> ApiResult<()> {
+    if !gateway_routing_policies::lock_active_for_admission(&mut **tx, account).await? {
+        return Err(ApiError::NotFound("account not found".into()));
+    }
+    Ok(())
+}
+
+async fn lock_user_version(tx: &mut Transaction<'_, Postgres>, user: &UserId, version: i32) -> ApiResult<()> {
+    if users::lock_session_version(tx, user).await? != Some(version) {
+        return Err(ApiError::Unauthorized("invalid session".into()));
+    }
+    Ok(())
+}
+
+async fn lock_session(tx: &mut Transaction<'_, Postgres>, user: &UserId, session: &SessionId) -> ApiResult<()> {
+    if !sessions::lock_live_session(tx, user, session).await? {
+        return Err(ApiError::Unauthorized("invalid session".into()));
+    }
+    Ok(())
+}
+
+async fn lock_member_project(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: RequestScope<'_>,
+    user: &UserId,
+) -> ApiResult<gateway_projects::MemberAccess> {
+    let member = members::lock_active_membership(tx, scope.account, user)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
+    gateway_projects::lock_member_access(tx, scope, &member.id, MemberRole::ADMINS.contains(&member.role))
+        .await?
+        .ok_or_else(|| ApiError::NotFound("project not found".into()))
 }

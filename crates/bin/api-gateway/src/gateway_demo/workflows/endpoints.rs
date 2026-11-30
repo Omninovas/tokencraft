@@ -13,6 +13,7 @@ use db_queries::{
 use ids::{AccountId, GatewayProjectId, WorkflowAppId, WorkflowId, WorkflowKeyId, WorkflowRunId};
 use ring::rand::{SecureRandom, SystemRandom};
 use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Transaction};
 
 use super::super::{
     access as native_access, artifacts, catalog_refresh::CatalogStore, handlers, providers::ProviderRuntime, requests,
@@ -134,6 +135,50 @@ struct App {
     scopes: Vec<String>,
 }
 
+enum RunAuthority<'a> {
+    App(&'a AppKey),
+    Browser(&'a AuthContext),
+}
+
+impl RunAuthority<'_> {
+    async fn lock_subject(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: db::Scope<'_>,
+        missing_app_account: fn() -> ApiError,
+    ) -> ApiResult<()> {
+        if let Self::Browser(auth) = self {
+            return native_access::lock_browser_subject(tx, auth, scope.account).await;
+        }
+        if !gateway_routing_policies::lock_active_for_admission(&mut **tx, scope.account).await? {
+            return Err(missing_app_account());
+        }
+        Ok(())
+    }
+
+    async fn lock_write(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: db::Scope<'_>,
+        permission: Permission,
+        reusing: bool,
+    ) -> ApiResult<()> {
+        match self {
+            Self::App(key) => key.lock(tx, scope, permission, reusing).await,
+            Self::Browser(auth) => management::lock_console_write(
+                tx, auth, RequestScope { account: scope.account, project: scope.project, client_ref: None }, false,
+            ).await,
+        }
+    }
+
+    fn actor(&self) -> &str {
+        match self {
+            Self::App(key) => key.principal.as_str(),
+            Self::Browser(auth) => auth.user.id.as_str(),
+        }
+    }
+}
+
 struct AccessInput<'a> {
     pool: &'a sqlx::PgPool,
     security: &'a Security,
@@ -227,6 +272,13 @@ impl Reader {
     fn can_read(&self, row: &db::Run) -> bool {
         self.actor().is_none_or(|actor| row.version.is_some() && row.actor_id == actor)
     }
+
+    fn write_authority<'a>(&'a self, session: Option<&'a AuthContext>) -> ApiResult<RunAuthority<'a>> {
+        if let Some(key) = self.key.as_ref() {
+            return Ok(RunAuthority::App(key));
+        }
+        Ok(RunAuthority::Browser(session.ok_or_else(runner::unavailable)?))
+    }
 }
 
 #[derive(Deserialize)]
@@ -247,15 +299,15 @@ pub(super) struct Trial {
 }
 
 enum Origin<'a> {
-    Test { revision: i64, actor: &'a str },
+    Test { revision: i64, auth: &'a AuthContext },
     App(&'a App),
 }
 
 impl Origin<'_> {
-    fn actor(&self) -> &str {
+    fn authority(&self) -> RunAuthority<'_> {
         match self {
-            Self::Test { actor, .. } => actor,
-            Self::App(app) => app.key.principal.as_str(),
+            Self::Test { auth, .. } => RunAuthority::Browser(auth),
+            Self::App(app) => RunAuthority::App(&app.key),
         }
     }
 
@@ -347,16 +399,15 @@ async fn admit(
         (None, None) => serde_json::to_vec(&(revision, &inputs)),
     }.map_err(|_| runner::unavailable())?;
     let intent_digest = args.security.digest(&intent);
-    let actor = args.origin.actor();
+    let authority = args.origin.authority();
+    let actor = authority.actor();
     let mut tx = args.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    if !gateway_routing_policies::lock_active_for_admission(&mut *tx, args.scope.account).await? {
-        return Err(management::missing());
-    }
+    authority.lock_subject(&mut tx, args.scope, management::missing).await?;
     let row = db::lock_workflow(&mut *tx, args.scope)
         .await?
         .ok_or_else(management::missing)?;
     let mut requires_output_access = reuse_run_id.is_some();
-    let app = if let Origin::App(app) = &args.origin {
+    let application = if let Origin::App(app) = &args.origin {
         for input in inputs.values() {
             match input {
                 Value::MediaReference(MediaReference::Artifact { .. }) => {
@@ -369,11 +420,10 @@ async fn admit(
         if requires_output_access {
             require_reuse(&app.scopes)?;
         }
-        Some(&app.key)
+        Some(&app.key.principal)
     } else {
         None
     };
-    let application = app.map(|key| &key.principal);
     if let Some(replay) = db::find_replay(
         &mut *tx,
         db::ReplayLookup {
@@ -384,9 +434,7 @@ async fn admit(
     )
     .await?
     {
-        if let Some(app) = app {
-            app.lock(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
-        }
+        authority.lock_write(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
         if replay.intent_digest != intent_digest {
             return Err(ApiError::Conflict(
                 "the idempotency key belongs to a different invocation".into(),
@@ -495,11 +543,9 @@ async fn admit(
         budget::verify_reservation(&mut tx, request_scope, &policies, application_ref).await?;
     }
     let retry_after = submission_limits::consume(&mut tx, args.scope.account).await?;
+    authority.lock_write(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
     if retry_after > 0 {
         return Err(ApiError::SubmissionRateLimit(retry_after));
-    }
-    if let Some(app) = app {
-        app.lock(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
     }
     tx.commit().await?;
     receipt(&args, id, version, false)
@@ -518,19 +564,9 @@ pub(super) async fn upload(
         pool: &state.pool, security: &security, headers: &parts.headers,
         project: &path.project, workflow: &path.workflow,
     };
-    let app = if parts.headers.contains_key(header::AUTHORIZATION) {
-        Some(access.app(Permission::Submit).await?)
-    } else {
-        None
-    };
-    let (account, actor) = if let Some(app) = &app {
-        (app.account.clone(), app.key.principal.as_str())
-    } else {
-        let reader = access.reader(auth.as_ref(), query, Permission::Submit).await?;
-        let actor = auth.as_ref().ok_or_else(runner::unavailable)?.user.id.as_str();
-        (reader.account, actor)
-    };
-    let scope = access.scope(&account);
+    let reader = access.reader(auth.as_ref(), query, Permission::Submit).await?;
+    let authority = reader.write_authority(auth.as_ref())?;
+    let scope = access.scope(&reader.account);
     // Hold the slot through encryption and commit as those operations also retain upload bytes.
     let Ok(_slot) = security.upload_slots.try_acquire() else {
         let error = ApiError::ServiceUnavailable("workflow uploads are busy; retry this file".into());
@@ -538,11 +574,9 @@ pub(super) async fn upload(
     };
     let pending = uploads::receive(&parts.headers, body).await?;
     let mut tx = state.pool.begin().await?;
-    if app.is_some() && !gateway_routing_policies::lock_active_for_admission(&mut *tx, scope.account).await? {
-        return Err(invalid_credential());
-    }
+    authority.lock_subject(&mut tx, scope, invalid_credential).await?;
     let workflow = db::lock_workflow(&mut *tx, scope).await?.ok_or_else(management::missing)?;
-    let definition = if app.is_some() {
+    let definition = if reader.key.is_some() {
         let version = workflow.active_version.filter(|_| !workflow.paused)
             .ok_or_else(|| ApiError::Conflict("the workflow endpoint is unavailable".into()))?;
         db::find_version(&mut *tx, scope, version).await?.ok_or_else(management::missing)?.graph
@@ -552,10 +586,8 @@ pub(super) async fn upload(
     if !pending.compatible(&management::decode(definition)?) {
         return Err(ApiError::BadRequest("the workflow has no request input for this media type".into()));
     }
-    let receipt = pending.store(&mut tx, &security, scope, actor).await?;
-    if let Some(app) = &app {
-        app.key.lock(&mut tx, scope, Permission::Submit, false).await?;
-    }
+    let receipt = pending.store(&mut tx, &security, scope, authority.actor()).await?;
+    authority.lock_write(&mut tx, scope, Permission::Submit, false).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(receipt)).into_response())
 }
@@ -639,7 +671,7 @@ pub(super) async fn test(
             providers: providers.as_deref(),
             origin: Origin::Test {
                 revision: input.revision,
-                actor: auth.user.id.as_str(),
+                auth: &auth,
             },
             idempotency_key: handlers::idempotency_key(&headers)?,
         },
@@ -876,10 +908,9 @@ pub(super) async fn cancel(
         .reader(auth.as_ref(), query, Permission::Cancel)
         .await?;
     let scope = access.scope(&reader.account);
+    let authority = reader.write_authority(auth.as_ref())?;
     let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    if reader.key.is_some() && !gateway_routing_policies::lock_active_for_admission(&mut *tx, scope.account).await? {
-        return Err(invalid_credential());
-    }
+    authority.lock_subject(&mut tx, scope, invalid_credential).await?;
     let outcome = db::cancel_run(
         &mut tx,
         db::CancelRun {
@@ -898,9 +929,7 @@ pub(super) async fn cancel(
         )
         .await?;
     }
-    if let Some(key) = reader.key.as_ref() {
-        key.lock(&mut tx, scope, Permission::Cancel, false).await?;
-    }
+    authority.lock_write(&mut tx, scope, Permission::Cancel, false).await?;
     match outcome {
         db::CancelOutcome::Canceled { .. } => {
             tx.commit().await?;
@@ -1125,6 +1154,7 @@ pub(super) async fn create_app(
     }
     let mut tx = state.pool.begin().await?;
     let scope = project.scope(&path.workflow);
+    project.lock_subject(&mut tx).await?;
     db::lock_workflow(&mut *tx, scope)
         .await?
         .ok_or_else(management::missing)?;
@@ -1157,6 +1187,7 @@ pub(super) async fn create_app(
         },
     )
     .await?;
+    project.lock_write(&mut tx, true).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(key)))
 }
@@ -1177,6 +1208,7 @@ pub(super) async fn rotate(
     };
     project.authorize(true).await?;
     let mut tx = state.pool.begin().await?;
+    project.lock_subject(&mut tx).await?;
     let key = issue(
         &mut tx,
         Issue {
@@ -1188,6 +1220,7 @@ pub(super) async fn rotate(
         },
     )
     .await?;
+    project.lock_write(&mut tx, true).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(key)))
 }
@@ -1205,9 +1238,12 @@ pub(super) async fn revoke(
         project: &project,
     };
     project.authorize(true).await?;
-    if db::revoke_key(&state.pool, project.scope(&workflow), &key).await? {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(management::missing())
+    let mut tx = state.pool.begin().await?;
+    project.lock_subject(&mut tx).await?;
+    if !db::revoke_key(&mut *tx, project.scope(&workflow), &key).await? {
+        return Err(management::missing());
     }
+    project.lock_write(&mut tx, true).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

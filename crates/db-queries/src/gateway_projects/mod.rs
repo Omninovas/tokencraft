@@ -32,7 +32,7 @@ pub use list_keys::list_keys;
 pub use list_principals::list_principals;
 pub use list_projects::{list_projects, ProjectFilter};
 pub use lock_credential::lock_credential;
-pub use lock_member_access::lock_member_access;
+pub use lock_member_access::{lock_member_access, MemberAccess};
 pub use put_grant::{put_grant, ProjectGrant};
 pub use revoke_key::revoke_key;
 pub use revoke_principal::revoke_principal;
