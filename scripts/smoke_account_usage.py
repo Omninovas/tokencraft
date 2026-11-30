@@ -338,7 +338,7 @@ def verify_usage_capacity(port, directory, settings, owner, scope, request_id, s
         with lock("LOCK TABLE gateway_service_principals IN ACCESS EXCLUSIVE MODE;"):
             pending = [clients.submit(call, port, usage + "&group_by=api_key", 503,
                                       headers=owner, timeout=13) for _ in range(4)]
-            waiting("WITH activity AS", minimum=4)
+            waiting("WITH scoped_requests AS", minimum=4)
             assert report_signals() == (4, 4, rejected, timed_out)
             for path in (usage, admin):
                 busy, headers = call(port, path, 503, headers=owner, timeout=2)
@@ -393,7 +393,7 @@ def verify_usage_read_authority(port, peer, directory, settings, owner, scope, p
         with ThreadPoolExecutor(max_workers=1) as clients:
             with lock("LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
                 pending = clients.submit(call, port, url, expected, headers=auth, timeout=12)
-                waiting("WITH activity AS")
+                waiting("WITH scoped_requests AS")
                 change()
             body, headers = pending.result(timeout=8)
         assert_private_response(headers)

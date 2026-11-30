@@ -61,7 +61,29 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
         ($client_filter:literal, $credential_filter:literal) => {
             sqlx::query_as!(
                 UsageRow,
-                r#"WITH activity AS (
+                r#"WITH scoped_requests AS NOT MATERIALIZED (
+            SELECT r.id, r.account_id, r.provider, r.model, r.client_ref, r.app_ref, r.actor_id, r.adapter,
+                   r.estimated_usd_nanos, r.created_at, r.succeeded_at, r.canceled_at, r.failed_at, r.uncertain_at
+            FROM gateway_requests r
+            WHERE r.account_id = $1 AND r.project_id = $2 AND r.created_at >= $3 AND r.created_at < $4
+              AND "# + $client_filter + r#"
+              AND ($6::text IS NULL OR r.provider = $6)
+              AND ($7::text IS NULL OR r.model IN ($7, $12::text))
+              AND ($11::text IS NULL OR r.app_ref = $11)
+              AND ($13::text IS NULL OR r.actor_id = $13)
+              AND "# + $credential_filter + r#"
+          ), settlement_probe AS MATERIALIZED (
+            -- Small ledgers can be read once. A full probe keeps the indexed lookup per request.
+            SELECT s.request_id, s.revision, s.amount_usd_nanos
+            FROM gateway_supplier_settlements s JOIN scoped_requests r ON r.id = s.request_id
+            LIMIT 1024
+          ), settlement_probe_full AS MATERIALIZED (
+            SELECT count(*) = 1024 AS use_index FROM settlement_probe
+          ), latest_settlement AS (
+            SELECT DISTINCT ON (s.request_id) s.request_id, s.amount_usd_nanos
+            FROM settlement_probe s WHERE NOT (SELECT use_index FROM settlement_probe_full)
+            ORDER BY s.request_id, s.revision DESC
+          ), activity AS (
             SELECT CASE $8::text
                    WHEN 'provider' THEN r.provider
                    WHEN 'model' THEN r.model
@@ -74,8 +96,12 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
                  r.provider, u.charge_unit, u.charge_quantity,
                  r.adapter <> 'mock' AS provider_request,
                  u.mock_reported, u.provider_reported, u.provider_reports_missing_cost, u.output_count,
-                 u.input_tokens, u.output_tokens, settled.amount_usd_nanos AS supplier_settled
-            FROM gateway_requests r
+                 u.input_tokens, u.output_tokens,
+                 CASE WHEN (SELECT use_index FROM settlement_probe_full) THEN (
+                   SELECT amount_usd_nanos FROM gateway_supplier_settlements
+                   WHERE request_id = r.id ORDER BY revision DESC LIMIT 1
+                 ) ELSE settled.amount_usd_nanos END AS supplier_settled
+            FROM scoped_requests r
             LEFT JOIN LATERAL (
               SELECT sum(o.amount_usd_nanos) FILTER (WHERE o.source = 'mock_provider') AS mock_reported,
                      sum(o.amount_usd_nanos) FILTER (
@@ -92,17 +118,7 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
               FROM gateway_usage_observations o
               WHERE o.account_id = r.account_id AND o.request_id = r.id
             ) u ON true
-            LEFT JOIN LATERAL (
-              SELECT amount_usd_nanos FROM gateway_supplier_settlements
-              WHERE request_id = r.id ORDER BY revision DESC LIMIT 1
-            ) settled ON true
-            WHERE r.account_id = $1 AND r.project_id = $2 AND r.created_at >= $3 AND r.created_at < $4
-              AND "# + $client_filter + r#"
-              AND ($6::text IS NULL OR r.provider = $6)
-              AND ($7::text IS NULL OR r.model IN ($7, $12::text))
-              AND ($11::text IS NULL OR r.app_ref = $11)
-              AND ($13::text IS NULL OR r.actor_id = $13)
-              AND "# + $credential_filter + r#"
+            LEFT JOIN latest_settlement settled ON settled.request_id = r.id
           ), totals AS (
             SELECT group_key, GROUPING(group_key) = 1 AS is_total,
               count(*) AS requests,

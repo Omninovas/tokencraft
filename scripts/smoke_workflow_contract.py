@@ -1397,7 +1397,7 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     def change_token_during_read(tokens, path, fields, *, name="get_result"):
         table, prefix = {
             "get_result": ("gateway_provider_runs", "SELECT p.response_payload AS "),
-            "get_usage": ("gateway_usage_observations", "WITH activity AS"),
+            "get_usage": ("gateway_usage_observations", "WITH scoped_requests AS"),
         }[name]
         with ThreadPoolExecutor(max_workers=1) as clients:
             with hold_database_locks((*psql, "-q"), directory, pg_env,
@@ -1440,7 +1440,7 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
                                  "LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
             reads = [clients.submit(call, port, usage_url, 200, headers=session, timeout=8) for _ in range(3)]
             delegated = clients.submit(tool, active, "get_usage", 200)
-            wait_for_reads("gateway_usage_observations", "WITH activity AS", minimum=4)
+            wait_for_reads("gateway_usage_observations", "WITH scoped_requests AS", minimum=4)
             http_busy, busy_headers = call(port, usage_url, 503, headers=session, timeout=2)
             assert http_busy["error"]["code"] == "usage_capacity" and busy_headers["Retry-After"] == "2"
             assert_private_response(busy_headers)
