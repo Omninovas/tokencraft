@@ -124,11 +124,22 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
               sum(output_tokens)::bigint AS provider_output_tokens,
               round(avg(extract(epoch FROM succeeded_at - created_at) * 1000))::bigint AS avg_success_latency_ms
             FROM activity GROUP BY GROUPING SETS ((), (group_key))
+          ), page AS (
+            SELECT * FROM totals
+            WHERE is_total OR $9::text IS NULL OR group_key COLLATE "C" > $9
+            ORDER BY is_total DESC, group_key COLLATE "C" NULLS FIRST LIMIT $10
           ), charges_by_unit AS (
-            SELECT group_key, GROUPING(group_key) = 1 AS is_total, provider, charge_unit,
-                   sum(charge_quantity)::text AS quantity, count(*) AS observations
-            FROM activity WHERE charge_unit IS NOT NULL
-            GROUP BY GROUPING SETS ((provider, charge_unit), (group_key, provider, charge_unit))
+            -- Keep every charge in the grand total and build breakdowns for this page.
+            SELECT page.group_key, GROUPING(page.group_key) = 1 AS is_total, a.provider, a.charge_unit,
+                   sum(a.charge_quantity)::text AS quantity, count(*) AS observations
+            FROM activity a
+            LEFT JOIN page ON NOT page.is_total
+              AND (page.group_key IS NULL) = (a.group_key IS NULL)
+              AND coalesce(page.group_key, '') = coalesce(a.group_key, '')
+            WHERE a.charge_unit IS NOT NULL
+            GROUP BY GROUPING SETS ((a.provider, a.charge_unit),
+                                    (page.group_key, page.is_total, a.provider, a.charge_unit))
+            HAVING GROUPING(page.group_key) = 1 OR page.is_total IS FALSE
           ), charges AS (
             SELECT group_key, is_total,
                    jsonb_agg(jsonb_build_object('provider', provider, 'unit', charge_unit,
@@ -151,10 +162,9 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
             coalesce(charges.metrics, '[]'::jsonb) AS "provider_charges!: sqlx::types::Json<Vec<UsageChargeTotal>>",
             supplier_settled_usd_nanos, supplier_settled_requests AS "supplier_settled_requests!",
             provider_input_tokens, provider_output_tokens, avg_success_latency_ms
-          FROM totals LEFT JOIN charges ON charges.is_total = totals.is_total
+          FROM page totals LEFT JOIN charges ON charges.is_total = totals.is_total
             AND charges.group_key IS NOT DISTINCT FROM totals.group_key
-          WHERE totals.is_total OR $9::text IS NULL OR totals.group_key COLLATE "C" > $9
-          ORDER BY totals.is_total DESC, totals.group_key COLLATE "C" NULLS FIRST LIMIT $10"#,
+          ORDER BY totals.is_total DESC, totals.group_key COLLATE "C" NULLS FIRST"#,
                 scope.account.as_str(),
                 scope.project.as_str(),
                 filter.from,

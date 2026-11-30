@@ -327,6 +327,54 @@ def verify_usage_read_authority(port, peer, directory, settings, owner, scope, p
     print("PASS Usage reports honor current client grants, sessions, project keys and account keys")
 
 
+def verify_usage_pages(port, directory, settings):
+    owner, account, project = provision(port)
+    sql, _, _ = project_fixture_database(directory, settings)
+    sql("""
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest, client_ref, model,
+            offer_id, provider, quote, adapter, estimated_usd_nanos, dispatched_at, succeeded_at
+        )
+        SELECT 'usage_page_fixture_' || n, :'account', :'project', 'usage_page_fixture',
+               lpad(to_hex(n), 64, '0'), repeat('0', 64),
+               CASE WHEN n > 0 THEN 'client-' || lpad(n::text, 2, '0') END,
+               'runtime_image', 'fixture', 'self_hosted', '{}', 'connector_queue', 100, now(), now()
+        FROM generate_series(0, 52) n;
+        INSERT INTO gateway_usage_observations (
+            account_id, request_id, attempt_number, source, output_count, reported_at, charge_unit, charge_quantity
+        )
+        SELECT :'account', 'usage_page_fixture_' || n, 1, 'connector_charge', 0, now(), 'credit',
+               CASE WHEN n = 0 THEN 1.50 WHEN n = 1 THEN 0.00 ELSE n * 0.01 END
+        FROM generate_series(0, 52) n WHERE n <> 2
+    """, account=account, project=project)
+
+    def page(**cursor):
+        query = urlencode({"account_id": account, "project_id": project, "group_by": "client", **cursor})
+        result, headers = call(port, "/v1/usage?" + query, 200, headers=owner)
+        assert_private_response(headers)
+        return result
+
+    def charge(quantity, observations=1):
+        return [{"provider": "self_hosted", "unit": "credit", "quantity": quantity, "observations": observations}]
+
+    first = page()
+    assert first["totals"]["requests"] == 53 and first["totals"]["provider_charges"] == charge("15.25", 52)
+    assert [row["key"] for row in first["groups"]] == [None, *(f"client-{n:02d}" for n in range(1, 50))]
+    assert first["groups"][0]["provider_charges"] == charge("1.50")
+    assert first["groups"][1]["provider_charges"] == charge("0.00")
+    assert "provider_charges" not in first["groups"][2]
+    assert first["next_after"] == "client-49"
+
+    second = page(after=first["next_after"])
+    assert second["totals"] == first["totals"] and second["next_after"] is None
+    assert [row["key"] for row in second["groups"]] == ["client-50", "client-51", "client-52"]
+    assert [row["provider_charges"] for row in second["groups"]] == [charge(f"0.{n}") for n in range(50, 53)]
+
+    past_end = page(after="client-52")
+    assert past_end["totals"] == first["totals"] and past_end["groups"] == [] and past_end["next_after"] is None
+    print("PASS Usage pages preserve grand totals and exact native charges for visible groups")
+
+
 def verify(gateway, admin, directory, settings, owner, account, project):
     # Use the queued image fixture to accept prompts without contacting a provider.
     with backpressure_api(gateway, directory, settings) as port:
@@ -507,6 +555,7 @@ def verify(gateway, admin, directory, settings, owner, account, project):
             verify_usage_read_authority(port, peer, directory, settings, owner, scope, rotated, legacy)
             verify_project_credential_authority(port, peer, owner, account, directory, settings)
             verify_project_grant_authority(port, peer, directory, settings)
+            verify_usage_pages(peer, directory, settings)
 
 
 def main():
