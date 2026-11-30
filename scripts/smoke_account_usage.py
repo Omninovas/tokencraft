@@ -580,7 +580,25 @@ def verify_key_history_pages(port, directory, settings, owner, scope, request_id
         JOIN gateway_requests r ON r.id = 'req_' || lpad((7000 + n)::text, 26, '0')
         CROSS JOIN generate_series(1, 2) revision
         WHERE r.account_id = :'account' AND r.project_id = :'project' AND n % 4 <> 0
-        ORDER BY n, revision
+        ORDER BY n, revision;
+        INSERT INTO gateway_provider_attempts (
+            request_id, account_id, attempt_number, provider_handle, submitted_at,
+            complete_after, completed_at, reported_usd_nanos
+        )
+        SELECT r.id, r.account_id, 1, 'history-fixture', now(), now(), now(), evidence.amount
+        FROM (VALUES (4, 0), (8, 8), (12, 12)) AS evidence(n, amount)
+        JOIN gateway_requests r ON r.id = 'req_' || lpad((7000 + evidence.n)::text, 26, '0')
+        WHERE r.account_id = :'account' AND r.project_id = :'project';
+        INSERT INTO gateway_usage_observations (
+            account_id, request_id, attempt_number, source, amount_usd_nanos, output_count, reported_at
+        )
+        SELECT r.account_id, r.id, 1, evidence.source, evidence.amount, 1, now()
+        FROM (VALUES (8, 'local_chat_report', NULL), (8, 'openrouter_report', 40),
+                     (12, 'local_chat_report', 0), (16, 'local_chat_report', NULL),
+                     (16, 'openrouter_report', 41), (20, 'openrouter_report', 15),
+                     (49, 'openrouter_report', 49)) AS evidence(n, source, amount)
+        JOIN gateway_requests r ON r.id = 'req_' || lpad((7000 + evidence.n)::text, 26, '0')
+        WHERE r.account_id = :'account' AND r.project_id = :'project'
     """, id=request_id, old=old["id"], rotated=rotated["id"], trace=trace,
         account=scope["account_id"], project=scope["project_id"])
 
@@ -620,14 +638,20 @@ def verify_key_history_pages(port, directory, settings, owner, scope, request_id
         assert [row["id"] for row in first["requests"]] == expected[:25]
         assert all(row["supplier_settlement"]["revision"] == 2 for row in first["requests"])
         assert first["requests"][0]["supplier_settlement"]["amount_usd_nanos"] == "0"
+        assert first["requests"][0]["upstream"]["reported_usd_nanos"] == "49"
         assert first["next_after"] == expected[24]
         assert read(**settled, status="succeeded", after=first["next_after"]) == (expected[25:], None)
         assert read(**settled, status="failed") == ([], None)
         assert read(**settled, after=f"req_{7050:026d}") == ([], None)
-        unsettled = [f"req_{7000 + n:026d}" for n in range(50, 0, -1) if n % 5 != 0 and n % 4 == 0]
-        assert read(cost_state="estimated") == (unsettled, None)
+        assert read(cost_state="mock_reported", status="succeeded") == ([f"req_{n:026d}" for n in (7008, 7004)], None)
+        provider, = read_page(cost_state="provider_reported")["requests"]
+        assert provider["id"] == f"req_{7012:026d}" and provider["upstream"]["reported_usd_nanos"] == "0"
+        estimates = [f"req_{7000 + n:026d}" for n in range(50, 0, -1)
+                     if n % 5 != 0 and n % 4 == 0 and n not in (4, 8, 12)]
+        assert read(cost_state="estimated") == (estimates, None)
     print("PASS request history pages by stable key, credential, and deduplicated trace within the authorized client")
     print("PASS settled history paginates without duplicate revisions and includes a zero-dollar correction")
+    print("PASS history preserves cost precedence, first-source nulls, and complete evidence on returned rows")
 
 
 def verify(gateway, admin, directory, settings, owner, account, project):

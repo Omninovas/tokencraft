@@ -99,18 +99,19 @@ LEFT JOIN gateway_provider_attempts a
   ON a.account_id = r.account_id AND a.request_id = r.id AND a.attempt_number = 1
 "#;
 
-const COST_EVIDENCE: &str = r#"
+const SETTLEMENT_LOOKUP: &str = r#"
 LEFT JOIN LATERAL (
   SELECT revision, amount_usd_nanos, recorded_at FROM gateway_supplier_settlements
-  WHERE request_id = r.id ORDER BY revision DESC LIMIT 1
-) settled ON true
+  WHERE request_id = r.id"#;
+
+const PROVIDER_USAGE_LOOKUP: &str = r#"
 LEFT JOIN LATERAL (
   SELECT input_tokens, output_tokens, amount_usd_nanos FROM gateway_usage_observations
   WHERE account_id = r.account_id AND request_id = r.id AND attempt_number = 1
     AND source IN ('openrouter_report', 'openrouter_stream_partial',
-                   'local_chat_report', 'local_chat_stream_partial')
-  ORDER BY source LIMIT 1
-) u ON true
+                   'local_chat_report', 'local_chat_stream_partial')"#;
+
+const COST_STATE: &str = r#"
 CROSS JOIN LATERAL (
   SELECT CASE
            WHEN settled.amount_usd_nanos IS NOT NULL THEN 'supplier_settled'
@@ -225,15 +226,15 @@ pub async fn list_requests<'e, E: PgExecutor<'e>>(
     if indexed_filter && !(scope.client_ref.is_some() && filter.app_ref.is_some()) {
         push_indexed_page(&mut query, scope, filter.app_ref, filter.after);
     } else {
-        let needs_cost_evidence = filter.cost_state.is_some_and(|cost| cost != CostState::SupplierSettled);
-        if filter.status.is_some() || needs_cost_evidence {
+        let cost_filter = filter.cost_state.filter(|cost| *cost != CostState::SupplierSettled);
+        if filter.status.is_some() || cost_filter.is_some() {
             query.push(ATTEMPT);
         }
         if filter.status.is_some() {
             query.push(STATUS);
         }
-        if needs_cost_evidence {
-            query.push(COST_EVIDENCE);
+        if cost_filter.is_some() {
+            push_cost_evidence(&mut query, cost_filter);
         }
         query.push(" WHERE ");
         push_scope(&mut query, scope);
@@ -400,15 +401,32 @@ fn push_filters<'a>(query: &mut QueryBuilder<'a, Postgres>, filter: RequestFilte
     }
 }
 
+fn push_cost_evidence(query: &mut QueryBuilder<'_, Postgres>, page_filter: Option<CostState>) {
+    // An incompatible attempt amount rules out estimated or mock cost for this page.
+    let attempt_gate = match page_filter {
+        Some(CostState::Estimated) => " AND a.reported_usd_nanos IS NULL",
+        Some(CostState::MockReported) => " AND a.reported_usd_nanos IS NOT NULL",
+        _ => "",
+    };
+    query
+        .push(SETTLEMENT_LOOKUP)
+        .push(attempt_gate)
+        .push("\n  ORDER BY revision DESC LIMIT 1\n) settled ON true\n")
+        .push(PROVIDER_USAGE_LOOKUP)
+        .push(attempt_gate);
+    // A settlement determines cost state. Detail reads still include provider evidence.
+    if page_filter.is_some() {
+        query.push(" AND settled.amount_usd_nanos IS NULL");
+    }
+    query.push("\n  ORDER BY source LIMIT 1\n) u ON true\n").push(COST_STATE);
+}
+
 fn push_details(query: &mut QueryBuilder<'_, Postgres>, include_provider_history: bool) {
     query.push(REQUEST_PROJECTION);
     if include_provider_history {
         query.push(PROVIDER_HISTORY);
     }
-    query
-        .push(REQUEST_SOURCE)
-        .push(ATTEMPT)
-        .push(COST_EVIDENCE)
-        .push(STATUS)
-        .push(TRACE_DETAILS);
+    query.push(REQUEST_SOURCE).push(ATTEMPT);
+    push_cost_evidence(query, None);
+    query.push(STATUS).push(TRACE_DETAILS);
 }
