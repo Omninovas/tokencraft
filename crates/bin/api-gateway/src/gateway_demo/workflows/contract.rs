@@ -117,8 +117,8 @@ pub(super) fn document(graph: &Graph, endpoint: &str, version: i32) -> Value {
                 "parameters":[run_id],
                 "post":{
                     "operationId":"cancelWorkflowRun", "x-workflow-required-scope":"runs:cancel",
-                    "description":"Stop admitting work for this run. Already admitted jobs can continue.",
-                    "responses":{"204":{"description":"Run canceled"},"409":gateway_error,"default":gateway_error}
+                    "description":"Cancel the run and any child requests that still allow cancellation. Jobs past the paid dispatch boundary can continue.",
+                    "responses":{"204":{"description":"Run canceled or already canceled"},"409":gateway_error,"default":gateway_error}
                 }
             }
         },

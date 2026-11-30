@@ -39,8 +39,7 @@ mod remove_content;
 mod report_usage;
 pub mod workflow_frames;
 
-pub use cancel_mock_attempts::cancel_mock_attempts;
-pub use cancel_request::cancel_request;
+pub use cancel_request::{cancel_request, cancel_workflow_children};
 pub use complete_mock_attempts::complete_mock_attempts;
 pub use dispatch_mock_requests::dispatch_mock_requests;
 pub use find_admission::{find_admission, lock_admission_key, AdmissionKey};

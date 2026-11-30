@@ -156,6 +156,7 @@ def verify_admission_backpressure(port):
         canceled, _ = call(port, f"/v1/requests/{receipt['id']}/cancel", 200,
                            method="POST", headers=bearer, body={})
         assert canceled["status"] == "canceled"
+        return canceled
 
     first_key, retry_key = token_hex(16), token_hex(16)
     first, _ = submit("/v1/image", image, first_key, 202)
@@ -173,7 +174,7 @@ def verify_admission_backpressure(port):
         assert_private_response(response)
 
     assert submit("/v1/image", image, first_key, 200)[0] == first
-    cancel(first)
+    assert cancel(first) == cancel(first)
     second, _ = submit("/v1/image", image, retry_key, 202)
     assert first["id"] != second["id"] and submit("/v1/image", image, retry_key, 200)[0] == second
     history, _ = call(port, "/v1/requests", 200, headers=bearer)
@@ -1580,7 +1581,7 @@ def verify_admission_pause(port, peer, stop_worker, start_worker, operator, quer
 
 
 def verify_budget_reservations(port, peer, stop_worker, start_worker, query_db, hold_budget, receiver, check_rollout,
-                               hold_worker_slots):
+                               hold_worker_slots, hold_rows):
     session, account, project = provision(port)
     query = f"?account_id={account}"
     base = f"/v1/projects/{project}"
@@ -1943,6 +1944,75 @@ def verify_budget_reservations(port, peer, stop_worker, start_worker, query_db, 
     assert usage["client_ref"] == clients[0] and usage["totals"]["requests"] == 1
     call(peer, f"/v1/usage?client_ref={clients[1]}", 404, headers=credential)
     print("PASS shared workflow key attributes customers in signed webhook retries, traces, and usage under app and client budgets")
+
+    stop_worker()
+    reference = "cancel-fixture"
+    pending = []
+    for target in (port, peer):
+        receipt, _ = call(target, runs, 202, method="POST", body={**empty, "client_ref": reference},
+                          headers={**auth, "Idempotency-Key": token_hex(16)})
+        pending.append(receipt)
+    target, neighbor = pending
+    fixture_keys = {"run": target["id"], "neighbor": neighbor["id"]}
+    initial = query_db("SELECT encode(content, 'hex') FROM workflow_runs WHERE id = :'run'", **fixture_keys)
+    query_db("""
+        CREATE FUNCTION delay_workflow_fixture_dispatch() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NEW.actor_id IN (TG_ARGV[0], TG_ARGV[1]) THEN
+                NEW.dispatch_after := clock_timestamp() + interval '10 minutes';
+            END IF;
+            RETURN NEW;
+        END;
+        $$;
+        CREATE TRIGGER delay_workflow_fixture_dispatch BEFORE INSERT ON gateway_requests
+            FOR EACH ROW EXECUTE FUNCTION delay_workflow_fixture_dispatch(:'run', :'neighbor')
+        """, **fixture_keys)
+    start_worker()
+    try:
+        wait_for_db("SELECT count(*) = 2 FROM gateway_requests WHERE actor_id IN (:'run', :'neighbor')",
+                    "Workflow workers did not admit both children", **fixture_keys)
+    finally:
+        stop_worker()
+        query_db("DROP TRIGGER delay_workflow_fixture_dispatch ON gateway_requests; "
+                 "DROP FUNCTION delay_workflow_fixture_dispatch()")
+    # Reproduce the durable child admission and pre-checkpoint state left by a worker crash.
+    query_db("UPDATE workflow_runs SET content = decode(:'content', 'hex') WHERE id = :'run'",
+             content=initial, run=target["id"])
+    snapshot, _ = call(port, target["status_url"], 200, headers=auth)
+    assert snapshot["steps"] == []
+    assert budget_for(reference) == run_cap * 2
+    cancel = target["status_url"] + "/cancel"
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        with hold_rows("SELECT id FROM workflow_runs WHERE id = :'id' FOR UPDATE", id=target["id"]):
+            attempts = [threads.submit(call, replica, cancel, 204, method="POST", headers=auth)
+                        for replica in (port, peer)]
+            wait_for_db(
+                "SELECT count(*) = 2 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                "AND query LIKE '%UPDATE workflow_runs SET status = ''canceled''%'",
+                "Both cancellation attempts did not reach the run lock",
+            )
+        for retry in attempts:
+            assert retry.result(timeout=10)[0] == b""
+    stored, _ = call(peer, target["status_url"], 200, headers=auth)
+    assert stored["status"] == "canceled"
+    assert query_db("SELECT count(*) FROM gateway_webhook_deliveries WHERE workflow_run_id = :'run'",
+                    run=target["id"]) == "1"
+    assert query_db("SELECT (canceled_at IS NOT NULL AND dispatched_at IS NULL) FROM gateway_requests "
+                    "WHERE actor_id = :'run'", run=target["id"]) == "t"
+    assert query_db("SELECT (canceled_at IS NULL AND dispatched_at IS NULL) FROM gateway_requests "
+                    "WHERE actor_id = :'neighbor'", neighbor=neighbor["id"]) == "t"
+    assert budget_for(reference) == run_cap
+
+    # Record an already-authorized paid dispatch on the synthetic sibling request.
+    query_db("UPDATE gateway_requests SET billable_dispatch_at = clock_timestamp() WHERE actor_id = :'neighbor'",
+             neighbor=neighbor["id"])
+    call(peer, neighbor["status_url"] + "/cancel", 204, method="POST", headers=auth)
+    assert query_db("SELECT (canceled_at IS NULL AND billable_dispatch_at IS NOT NULL) FROM gateway_requests "
+                    "WHERE actor_id = :'neighbor'", neighbor=neighbor["id"]) == "t"
+    assert budget_for(reference) == estimate
+    start_worker()
+    print("PASS concurrent cancellation retries stopped an uncheckpointed child once, released unused budget, "
+          "and preserved another run's child and a paid dispatch")
 
 
 class ComputeFixture(BaseHTTPRequestHandler):
@@ -2694,7 +2764,7 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
                     wait_for_run(api_port, receipt, session)
 
             verify_budget_reservations(api_port, peer_port, workers.close, start_worker, query_db, hold_budget, receiver,
-                                       check_generation, hold_worker_slots)
+                                       check_generation, hold_worker_slots, hold_rows)
             verify_operations(directory, env, psql, pg_env, api_port, worker_port, account, project, capacity_token,
                               session, profile, compute, workers.close, operator, test_path, trial)
 

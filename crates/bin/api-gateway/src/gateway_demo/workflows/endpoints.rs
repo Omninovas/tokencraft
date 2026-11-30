@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, Utc};
 use db_queries::{
-    gateway_requests::{submission_limits, RequestScope},
+    gateway_requests::{self, submission_limits, RequestScope},
     gateway_routing_policies, gateway_webhooks, workflows as db,
 };
 use ids::{AccountId, GatewayProjectId, WorkflowAppId, WorkflowId, WorkflowKeyId, WorkflowRunId};
@@ -876,16 +876,12 @@ pub(super) async fn cancel(
         .reader(auth.as_ref(), query, Permission::Cancel)
         .await?;
     let scope = access.scope(&reader.account);
-    let row = db::find_run(&state.pool, scope, &path.run)
-        .await?
-        .filter(|row| reader.can_read(row))
-        .ok_or_else(management::missing)?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     if reader.key.is_some() && !gateway_routing_policies::lock_active_for_admission(&mut *tx, scope.account).await? {
         return Err(invalid_credential());
     }
-    let canceled = db::cancel_run(
-        &mut *tx,
+    let outcome = db::cancel_run(
+        &mut tx,
         db::CancelRun {
             scope,
             id: &path.run,
@@ -893,20 +889,25 @@ pub(super) async fn cancel(
         },
     )
     .await?;
+    if let db::CancelOutcome::Canceled { client_ref } = &outcome {
+        gateway_requests::cancel_workflow_children(
+            &mut tx,
+            RequestScope { account: scope.account, project: scope.project, client_ref: client_ref.as_deref() },
+            scope.workflow,
+            &path.run,
+        )
+        .await?;
+    }
     if let Some(key) = reader.key.as_ref() {
         key.lock(&mut tx, scope, Permission::Cancel, false).await?;
     }
-    tx.commit().await?;
-    if canceled {
-        let content = runner::State::read(&security, &row)?;
-        if let Some(step) = content.as_ref().and_then(|value| value.steps.last()) {
-            let _ = requests::cancel(&state.pool, runner::scope(&row), &step.request).await;
+    match outcome {
+        db::CancelOutcome::Canceled { .. } => {
+            tx.commit().await?;
+            Ok(StatusCode::NO_CONTENT)
         }
-    }
-    if canceled || row.status == "canceled" {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::Conflict("the run has already finished".into()))
+        db::CancelOutcome::Finished => Err(ApiError::Conflict("the run has already finished".into())),
+        db::CancelOutcome::Missing => Err(management::missing()),
     }
 }
 
