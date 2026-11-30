@@ -4,40 +4,51 @@ export type TabReceipt = {
 };
 
 const recoveryWindowMs = 24 * 60 * 60 * 1000;
-const tabReceipts = new Map<string, TabReceipt>();
+const tabReceipts = new Map<string, { receipt: TabReceipt; persisted: boolean } | null>();
 
 export function pendingTabReceipt(storageKey: string): (TabReceipt & Record<string, unknown>) | undefined {
-  let receipt: unknown = tabReceipts.get(storageKey);
-  try {
-    const stored = sessionStorage.getItem(storageKey);
-    if (stored !== null) receipt = JSON.parse(stored);
-  } catch {
-    // The in-memory receipt still supports retries when storage is unavailable.
+  const cached = tabReceipts.get(storageKey);
+  if (cached === null) return undefined;
+  let receipt: unknown = cached?.receipt;
+  const readStorage = cached?.persisted !== false;
+  if (readStorage) {
+    try {
+      const stored = sessionStorage.getItem(storageKey);
+      receipt = stored === null ? undefined : JSON.parse(stored);
+    } catch {
+      // Retain the last valid receipt if the browser stops allowing reads.
+    }
   }
-  if (!receipt || typeof receipt !== "object") return undefined;
-  const candidate = receipt as TabReceipt & Record<string, unknown>;
+  const candidate = receipt && typeof receipt === "object" ? receipt as TabReceipt & Record<string, unknown> : undefined;
   const now = Date.now();
-  if (typeof candidate.key !== "string" || !/^[0-9a-f-]{36}$/.test(candidate.key)
+  if (!candidate || typeof candidate.key !== "string" || !/^[0-9a-f-]{36}$/.test(candidate.key)
       || !Number.isFinite(candidate.stagedAt) || candidate.stagedAt > now
-      || candidate.stagedAt <= now - recoveryWindowMs) return undefined;
+      || candidate.stagedAt <= now - recoveryWindowMs) {
+    if (readStorage) tabReceipts.delete(storageKey);
+    return undefined;
+  }
+  if (readStorage) tabReceipts.set(storageKey, { receipt: candidate, persisted: true });
   return candidate;
 }
 
 export function storeTabReceipt<T extends TabReceipt>(storageKey: string, receipt: T): T {
-  tabReceipts.set(storageKey, receipt);
+  let persisted = false;
   try {
     sessionStorage.setItem(storageKey, JSON.stringify(receipt));
+    persisted = true;
   } catch {
-    // Retain the in-memory receipt while the page stays loaded.
+    // A failed write may leave an older copy in storage.
   }
+  tabReceipts.set(storageKey, { receipt, persisted });
   return receipt;
 }
 
 export function clearTabReceipt(storageKey: string) {
-  tabReceipts.delete(storageKey);
   try {
     sessionStorage.removeItem(storageKey);
+    tabReceipts.delete(storageKey);
   } catch {
-    // Storage may be disabled.
+    // Keep a dismissal authoritative until this page can write the key again.
+    tabReceipts.set(storageKey, null);
   }
 }

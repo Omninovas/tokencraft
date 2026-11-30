@@ -15,10 +15,14 @@ const ThemeCtx = createContext<{ mode: Mode; toggle: () => void; set: (m: Mode) 
   set: () => {},
 });
 
-function initialMode(surface: string): Mode {
-  const stored = localStorage.getItem(`theme:${surface}`) as Mode | null;
-  if (stored === "light" || stored === "dark") return stored;
-  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+function initialMode(surface: string, defaultMode?: Mode): Mode {
+  try {
+    const stored = localStorage.getItem(`theme:${surface}`);
+    if (stored === "light" || stored === "dark") return stored;
+  } catch {
+    // A browser can disable storage while the rest of the console still works.
+  }
+  return defaultMode ?? (window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light");
 }
 
 export function ThemeProvider({
@@ -30,10 +34,14 @@ export function ThemeProvider({
   defaultMode?: Mode;
   children: ReactNode;
 }) {
-  const [mode, setMode] = useState<Mode>(() => defaultMode ?? initialMode(surface));
+  const [mode, setMode] = useState<Mode>(() => initialMode(surface, defaultMode));
 
   useEffect(() => {
-    localStorage.setItem(`theme:${surface}`, mode);
+    try {
+      localStorage.setItem(`theme:${surface}`, mode);
+    } catch {
+      // The selected theme remains active for the current page.
+    }
   }, [surface, mode]);
 
   const set = (m: Mode) => setMode(m);

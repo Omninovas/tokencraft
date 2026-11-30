@@ -99,6 +99,29 @@ try {
       continue;
     }
     if (viewport.width === 1440) {
+      const theme = page.getByRole('button', { name: 'Toggle day / night' });
+      await theme.locator('.lucide-sun').waitFor();
+      await theme.click();
+      await theme.locator('.lucide-moon').waitFor();
+      await page.waitForFunction(() => localStorage.getItem('theme:dashboard') === 'light');
+      await page.reload();
+      await theme.locator('.lucide-moon').waitFor();
+
+      const restricted = await context.newPage();
+      const renderErrors = [];
+      restricted.on('pageerror', (error) => renderErrors.push(error.message));
+      await restricted.addInitScript(() => {
+        for (const key of ['localStorage', 'sessionStorage']) {
+          Object.defineProperty(window, key, { get() { throw new DOMException('Storage denied', 'SecurityError'); } });
+        }
+      });
+      await restricted.goto(`${origin}/playground?${scope}&model=consumer_image`);
+      await restricted.getByLabel('Image prompt').waitFor();
+      await restricted.getByRole('button', { name: 'Toggle day / night' }).locator('.lucide-sun').waitFor();
+      assert.deepEqual(renderErrors, []);
+      await restricted.close();
+      console.log('PASS dashboard theme survives reload and the Playground loads when browser storage is denied');
+
       await page.getByRole('link', { name: 'Connect fal' }).click();
       await page.getByRole('heading', { name: 'Connected providers' }).waitFor();
       const field = page.getByLabel('fal API key');

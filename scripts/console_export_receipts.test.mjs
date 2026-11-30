@@ -1,19 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { clearTabReceipt } from "../frontend/src/lib/tabReceipts.ts";
+import { clearTabReceipt, storeTabReceipt } from "../frontend/src/lib/tabReceipts.ts";
 import { exportCreationStorageKey, pendingExportCreation, stageExportCreation } from "../frontend/src/surfaces/dashboard/exportReceipts.ts";
 
-function tabStorage(t, unavailable = false) {
+function tabStorage(t, control = {}) {
   const records = new Map();
   const existing = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
   Object.defineProperty(globalThis, "sessionStorage", {
     configurable: true,
     get() {
-      if (unavailable) throw new Error("Storage unavailable");
+      if (control.unavailable) throw new Error("Storage unavailable");
       return {
         getItem: (key) => records.get(key) ?? null,
-        setItem: (key, value) => records.set(key, value),
-        removeItem: (key) => records.delete(key),
+        setItem: (key, value) => {
+          if (control.writeDenied) throw new Error("Write denied");
+          records.set(key, value);
+        },
+        removeItem: (key) => {
+          if (control.writeDenied) throw new Error("Removal denied");
+          records.delete(key);
+        },
       };
     },
   });
@@ -53,10 +59,43 @@ test("a reopened view recovers only a valid, unexpired draft from tab storage", 
 });
 
 test("storage denial keeps the original attempt available while the page stays loaded", (t) => {
-  tabStorage(t, true);
+  tabStorage(t, { unavailable: true });
   const key = exportCreationStorageKey("actor", "account", "blocked-storage");
   const attempt = stageExportCreation(key, intent);
   assert.deepEqual(pendingExportCreation(key), attempt);
   clearTabReceipt(key);
   assert.equal(pendingExportCreation(key), undefined);
+});
+
+test("a readable stale copy cannot overwrite a locally staged or dismissed receipt", (t) => {
+  const control = {};
+  const records = tabStorage(t, control);
+  const key = exportCreationStorageKey("actor", "account", "partially-blocked");
+  const persisted = stageExportCreation(key, intent);
+  control.writeDenied = true;
+  const latest = storeTabReceipt(key, { ...persisted, key: crypto.randomUUID(), clientRef: "latest" });
+  assert.deepEqual(pendingExportCreation(key), latest);
+  clearTabReceipt(key);
+  assert.equal(pendingExportCreation(key), undefined);
+  assert.deepEqual(JSON.parse(records.get(key)), persisted);
+  control.writeDenied = false;
+  const fresh = stageExportCreation(key, intent);
+  assert.notEqual(fresh.key, persisted.key);
+  assert.deepEqual(JSON.parse(records.get(key)), fresh);
+  clearTabReceipt(key);
+});
+
+test("a receipt restored from storage stays available if access is later denied", (t) => {
+  const control = {};
+  const records = tabStorage(t, control);
+  const key = exportCreationStorageKey("actor", "account", "later-denied");
+  const saved = { ...intent, key: crypto.randomUUID(), stagedAt: Date.now() };
+  records.set(key, JSON.stringify(saved));
+  assert.deepEqual(pendingExportCreation(key), saved);
+  control.unavailable = true;
+  assert.deepEqual(pendingExportCreation(key), saved);
+  clearTabReceipt(key);
+  control.unavailable = false;
+  assert.equal(pendingExportCreation(key), undefined);
+  clearTabReceipt(key);
 });
