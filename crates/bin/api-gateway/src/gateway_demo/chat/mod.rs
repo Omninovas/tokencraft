@@ -554,7 +554,7 @@ async fn execute(
         ));
     }
     let response = async {
-        let progress = wait_for_terminal(
+        let (progress, completion) = wait_for_buffered_completion(
             &state.pool, &runtime.buffered_chat_reads, read.scope(), &accepted.id,
         ).await?;
         if progress.content_removed_at.is_some() {
@@ -562,13 +562,7 @@ async fn execute(
         }
         match progress.status {
             RequestStatus::Succeeded => {
-                let completion = read_completion(
-                    &state.pool,
-                    &runtime.buffered_chat_reads,
-                    read.scope(),
-                    &accepted.id,
-                )
-                .await?;
+                let completion = completion.ok_or_else(result_expired)?;
                 let result: ChatResult = requests::decode_provider_result(runtime, &accepted.id, &completion.payload)?;
                 let finish_reason = supported_finish_reason(result.finish_reason.as_deref())?;
                 let created = completion.created_at.timestamp();
@@ -694,21 +688,29 @@ fn json_error(error: JsonRejection) -> ChatError {
     ChatError::new(status, code, message)
 }
 
-async fn wait_for_terminal(
+async fn wait_for_buffered_completion(
     pool: &db::PgPool,
     slots: &Arc<Semaphore>,
     scope: RequestScope<'_>,
     id: &GatewayRequestId,
-) -> ApiResult<chat_streams::ChatProgress> {
+) -> ApiResult<(chat_streams::ChatProgress, Option<chat_streams::CompletedChat>)> {
     let mut delay = Duration::from_millis(100);
     loop {
-        let progress = read_capacity::chat_read(pool, slots, async |connection| {
-            chat_streams::progress(connection, scope, id).await
+        let state = read_capacity::chat_read(pool, slots, async |connection| {
+            let Some(progress) = chat_streams::progress(&mut *connection, scope, id).await? else {
+                return Ok(None);
+            };
+            let completion = if progress.status == RequestStatus::Succeeded && progress.content_removed_at.is_none() {
+                chat_streams::completed(connection, scope, id, true).await?
+            } else {
+                None
+            };
+            Ok(Some((progress, completion)))
         }).await?;
-        if let Some(progress) = progress {
-            let progress = progress.ok_or_else(|| ApiError::NotFound("request not found".into()))?;
+        if let Some(state) = state {
+            let (progress, completion) = state.ok_or_else(|| ApiError::NotFound("request not found".into()))?;
             if !matches!(progress.status, RequestStatus::Queued | RequestStatus::Running) {
-                return Ok(progress);
+                return Ok((progress, completion));
             }
         }
         wait_for_change(&mut delay, Duration::from_millis(600)).await;
@@ -720,11 +722,12 @@ async fn read_completion(
     slots: &Arc<Semaphore>,
     scope: RequestScope<'_>,
     id: &GatewayRequestId,
+    include_usage: bool,
 ) -> Result<chat_streams::CompletedChat, ChatError> {
     let mut delay = Duration::from_millis(100);
     loop {
         let completion = read_capacity::chat_read(pool, slots, async |connection| {
-            chat_streams::completed(connection, scope, id).await
+            chat_streams::completed(connection, scope, id, include_usage).await
         }).await.map_err(ApiError::from)?;
         if let Some(completion) = completion {
             return completion.ok_or_else(result_expired);

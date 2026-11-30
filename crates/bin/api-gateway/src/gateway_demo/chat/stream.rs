@@ -256,7 +256,10 @@ impl Reader {
                     wait_for_change(&mut delay, MAX_POLL_DELAY).await;
                 }
                 RequestStatus::Succeeded => {
-                    let completion = read_completion(&self.state.pool, &self.runtime.stream_batch_reads, scope, id).await;
+                    let include_usage = !matches!(self.wire, Wire::Chat { include_usage: false });
+                    let completion = read_completion(
+                        &self.state.pool, &self.runtime.stream_batch_reads, scope, id, include_usage,
+                    ).await;
                     self.read.confirm(&self.state).await?;
                     self.read.confirm_content(&self.state, id).await?;
                     let completion = completion?;

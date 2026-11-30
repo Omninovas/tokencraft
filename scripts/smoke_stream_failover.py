@@ -467,6 +467,21 @@ def run(gateway, directory, settings, session, account, project):
             assert events[-1]["type"] == "response.completed"
             assert events[-1]["response"]["usage"]["total_tokens"] == 4
 
+        without_usage = json.loads(body)
+        del without_usage["stream_options"]
+        with hold_database_locks(psql, directory, pg_env, "LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+            with stream(ingress, submission, json.dumps(without_usage)) as replay:
+                assert replay.headers["TokenCraft-Request-Id"] == request_id
+                events = list(frames(replay))
+                assert events[-1] == "[DONE]" and len(events) == 5
+                assert all("usage" not in frame for frame in events[:-1])
+                assert [frame["choices"][0]["delta"] for frame in events[:-1]] == [
+                    {"role": "assistant"}, {"content": "first"}, {"content": "second"}, {},
+                ]
+                assert events[-2]["choices"][0]["finish_reason"] == "stop"
+        assert supplier.submissions == 1
+        print("PASS a stream without usage replayed through DONE while usage storage was locked")
+
         with ExitStack() as readers_in_replay:
             with hold_database_locks(psql, directory, pg_env, "LOCK TABLE gateway_chat_deltas IN ACCESS EXCLUSIVE MODE;"):
                 replays = [readers_in_replay.enter_context(stream(peer, submission, body)) for _ in range(10)]

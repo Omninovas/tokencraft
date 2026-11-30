@@ -182,28 +182,41 @@ pub async fn completed<'e, E: PgExecutor<'e>>(
     exec: E,
     scope: RequestScope<'_>,
     request: &GatewayRequestId,
+    include_usage: bool,
 ) -> sqlx::Result<Option<CompletedChat>> {
-    sqlx::query_as!(
-        CompletedChat,
-        r#"SELECT r.created_at, r.succeeded_at AS "succeeded_at!", p.response_payload AS "payload!",
-                  usage.input_tokens AS "input_tokens?", usage.output_tokens AS "output_tokens?"
+    macro_rules! select_completion {
+        ($counts:literal, $join:literal) => {
+            sqlx::query_as!(
+                CompletedChat,
+                r#"SELECT r.created_at, r.succeeded_at AS "succeeded_at!", p.response_payload AS "payload!",
+                  "# + $counts + r#"
            FROM gateway_requests r JOIN gateway_provider_runs p ON p.request_id = r.id
-           LEFT JOIN LATERAL (
-             SELECT input_tokens, output_tokens FROM gateway_usage_observations
-             WHERE account_id = r.account_id AND request_id = r.id AND attempt_number = 1
-               AND source IN ('openrouter_report', 'openrouter_stream_partial',
-                              'local_chat_report', 'local_chat_stream_partial')
-             ORDER BY source LIMIT 1
-           ) usage ON true
+           "# + $join + r#"
            WHERE r.id = $1 AND r.account_id = $2 AND r.project_id = $3
              AND ($4::text IS NULL OR r.client_ref = $4)
              AND r.adapter IN ('openrouter_chat', 'openai_compatible_chat')
              AND r.succeeded_at IS NOT NULL AND r.content_removed_at IS NULL
              AND p.result_expires_at > statement_timestamp() AND p.response_payload IS NOT NULL"#,
-        request.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref,
-    )
-    .fetch_optional(exec)
-    .await
+                request.as_str(), scope.account.as_str(), scope.project.as_str(), scope.client_ref,
+            )
+        };
+    }
+
+    if include_usage {
+        select_completion!(
+            r#"usage.input_tokens AS "input_tokens?", usage.output_tokens AS "output_tokens?""#,
+            "LEFT JOIN LATERAL (
+             SELECT input_tokens, output_tokens FROM gateway_usage_observations
+             WHERE account_id = r.account_id AND request_id = r.id AND attempt_number = 1
+               AND source IN ('openrouter_report', 'openrouter_stream_partial',
+                              'local_chat_report', 'local_chat_stream_partial')
+             ORDER BY source LIMIT 1
+           ) usage ON true"
+        ).fetch_optional(exec).await
+    } else {
+        select_completion!(r#"NULL::integer AS "input_tokens?", NULL::integer AS "output_tokens?""#, "")
+            .fetch_optional(exec).await
+    }
 }
 
 pub async fn record_detach(pool: &PgPool, request: &GatewayRequestId) -> sqlx::Result<()> {
