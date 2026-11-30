@@ -59,6 +59,59 @@ test("usage rejects invalid page sizes before fetching", async () => {
   assert.equal(reads, 1);
 });
 
+test("usage retries the same scoped page after backpressure", async () => {
+  const queries = [];
+  const client = new TokenCraft({ ...options, usageMaxAttempts: 3, fetch: async (url, init) => {
+    assert.equal(init.method, "GET");
+    assert.equal(init.cache, "no-store");
+    assert.equal(init.headers.get("Authorization"), "Bearer fixture_key");
+    queries.push(url.href);
+    if (queries.length === 1) {
+      return Response.json({}, { status: 503, headers: { "Retry-After": "0" } });
+    }
+    if (queries.length === 2) {
+      return Response.json({}, { status: 429, headers: { "Retry-After": "Sun, 06 Nov 1994 08:49:37 GMT" } });
+    }
+    return Response.json({ groups: [{ key_label: "Rendering" }] });
+  } });
+  const report = await client.usage({
+    clientRef: "studio-a", appRef: "craft:film", apiKeyRef: "svc_fixture", credentialId: "gpk_fixture",
+    groupBy: "api_key", limit: 1, after: "!",
+  });
+  assert.equal(report.groups[0].key_label, "Rendering");
+  assert.equal(queries.length, 3);
+  assert.match(queries[0], /[?&]after=%21(?:&|$)/);
+  assert.ok(queries.every(query => query === queries[0]));
+});
+
+test("usage retries respect attempt limits, hints, and the original deadline", async () => {
+  for (const [usageMaxAttempts, status, hint, expected] of [
+    [undefined, 503, "0", 1], [2, 503, undefined, 1], [2, 503, "0, 1", 1],
+    [2, 404, "0", 1], [2, 503, "0", 2],
+  ]) {
+    let reads = 0;
+    const client = new TokenCraft({ ...options, usageMaxAttempts, submitMaxAttempts: 3, fetch: async () => {
+      reads++;
+      return Response.json({ error: { code: "usage_capacity" } },
+        { status, headers: hint === undefined ? {} : { "Retry-After": hint } });
+    } });
+    await assert.rejects(client.usage(), { status, code: "usage_capacity" });
+    assert.equal(reads, expected);
+  }
+  assert.throws(() => new TokenCraft({ ...options, usageMaxAttempts: 9 }), RangeError);
+
+  const controller = new AbortController();
+  const reason = new Error("stop reading usage");
+  let reads = 0;
+  const client = new TokenCraft({ ...options, timeoutMs: 100, usageMaxAttempts: 2, fetch: async () => {
+    if (++reads === 2) setTimeout(() => controller.abort(reason), 0);
+    return Response.json({}, { status: 503, headers: { "Retry-After": "60" } });
+  } });
+  await assert.rejects(client.usage(), { name: "TokenCraftTimeoutError" });
+  await assert.rejects(client.usage({ signal: controller.signal }), error => error === reason);
+  assert.equal(reads, 2);
+});
+
 test("unusable error bodies preserve the HTTP status and request ID", async () => {
   const diagnostic = JSON.stringify({ error: { code: "proxy_diagnostic", message: "diagnostic line\n".repeat(5_000) } });
   const headers = { "TokenCraft-Request-Id": requestId };

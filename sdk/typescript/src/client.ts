@@ -19,7 +19,7 @@ import type {
 const inspectable = new Set(["succeeded", "failed", "canceled", "awaiting_reconciliation"]);
 
 type GatewayRead<T> = { value: T; headers: Headers; status: number };
-type RetryOperation = "submission" | "download";
+type RetryOperation = "submission" | "download" | "usage";
 
 interface WireOptions extends CallOptions {
   auth?: boolean;
@@ -59,6 +59,7 @@ export class TokenCraft {
     this.#maxAttempts = {
       submission: attemptLimit(options.submitMaxAttempts ?? 1, "submitMaxAttempts"),
       download: attemptLimit(options.downloadMaxAttempts ?? 1, "downloadMaxAttempts"),
+      usage: attemptLimit(options.usageMaxAttempts ?? 1, "usageMaxAttempts"),
     };
     this.#fetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   }
@@ -269,7 +270,7 @@ export class TokenCraft {
       client_ref: options.clientRef, after: options.after, from: options.from, to: options.to,
       group_by: options.groupBy, model: options.model, provider: options.provider, app_ref: options.appRef,
       api_key_ref: options.apiKeyRef, credential_id: options.credentialId, limit: limit?.toString(),
-    }), { auth: true, signal: options.signal });
+    }), { auth: true, cache: "no-store", retry: "usage", signal: options.signal });
   }
 
   /** Use an application key issued by this published workflow. */

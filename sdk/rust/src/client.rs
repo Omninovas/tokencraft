@@ -26,6 +26,7 @@ pub struct TokenCraftClient {
     timeout: Duration,
     submit_max_attempts: u8,
     download_max_attempts: u8,
+    usage_max_attempts: u8,
 }
 
 impl TokenCraftClient {
@@ -96,6 +97,7 @@ impl TokenCraftClient {
             timeout,
             submit_max_attempts: 1,
             download_max_attempts: 1,
+            usage_max_attempts: 1,
         })
     }
 
@@ -310,6 +312,18 @@ impl TokenCraftClient {
             return Err(Error::InvalidInput("supply 1 to 8 download attempts"));
         }
         self.download_max_attempts = attempts;
+        Ok(self)
+    }
+
+    /// Allow up to 8 attempts for a Usage page, including the first.
+    ///
+    /// The default is one attempt. A retry requires HTTP 429 or 503 with a
+    /// valid Retry-After. Every attempt shares the client's timeout.
+    pub fn with_usage_max_attempts(mut self, attempts: u8) -> Result<Self, Error> {
+        if !(1..=8).contains(&attempts) {
+            return Err(Error::InvalidInput("supply 1 to 8 usage attempts"));
+        }
+        self.usage_max_attempts = attempts;
         Ok(self)
     }
 
@@ -723,12 +737,46 @@ impl TokenCraftClient {
         filters: impl Serialize,
         app_ref: Option<&str>,
     ) -> Result<T, Error> {
-        let request = self.request(Method::GET, "v1/usage", true)?.query(&filters);
+        let request = self
+            .request(Method::GET, "v1/usage", true)?
+            .header(CACHE_CONTROL, "no-store")
+            .query(&filters);
         let request = match app_ref {
             Some(reference) => request.query(&[("app_ref", reference)]),
             None => request,
         };
-        self.send(request, None).await
+        if self.usage_max_attempts == 1 {
+            return self.send(request, None).await;
+        }
+
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let mut request_id = None;
+        let mut remaining = self.usage_max_attempts;
+        let result = tokio::time::timeout_at(deadline, async {
+            loop {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(Error::Timeout { request_id: request_id.clone() });
+                }
+                remaining -= 1;
+                let attempt = request
+                    .try_clone()
+                    .ok_or(Error::InvalidInput("usage request cannot be replayed"))?;
+                let response = attempt.send().await
+                    .map_err(|source| Error::from_http(source, request_id.clone()))?;
+                if let Some(id) = response_request_id(&response) {
+                    request_id = Some(id.to_owned());
+                }
+                if remaining > 0 && retryable(response.status()) {
+                    if let Some(delay) = retry_after(&response) {
+                        drop(response);
+                        tokio::time::sleep(delay.min(self.timeout)).await;
+                        continue;
+                    }
+                }
+                return Self::decode(response, request_id.as_deref()).await;
+            }
+        }).await;
+        result.map_err(|_| Error::Timeout { request_id })?
     }
 
     pub async fn wait(&self, id: &str, options: WaitOptions) -> Result<RequestTrace, Error> {

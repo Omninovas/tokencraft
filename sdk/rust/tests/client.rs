@@ -854,10 +854,7 @@ async fn usage_sends_the_app_filter_with_grouping_and_client_scope() {
     assert_eq!(query.get("app_ref").map(String::as_str), Some("craft:film"));
 }
 
-#[tokio::test]
-async fn filtered_usage_preserves_key_attribution_and_the_opaque_cursor() {
-    use tokencraft_sdk::{UsageFilters, UsageGrouping};
-
+fn filtered_usage_fixture() -> String {
     let totals = json!({
         "requests": 1, "succeeded": 1, "canceled": 0, "failed": 0,
         "awaiting_reconciliation": 0, "in_progress": 0, "provider_requests": 1,
@@ -868,14 +865,20 @@ async fn filtered_usage_preserves_key_attribution_and_the_opaque_cursor() {
     let mut group = totals.clone();
     group["key"] = json!("svc_fixture");
     group["key_label"] = json!("Rendering");
-    let response = json!({
+    json!({
         "project_id": PROJECT, "window": {"from": "2026-11-01", "to": "2026-11-10"},
         "as_of": "2026-11-10T00:00:00Z", "source": "provider", "currency": "USD",
         "group_by": "api_key", "client_ref": "studio-a", "app_ref": "craft:film",
         "api_key_ref": "svc_fixture", "credential_id": "gpk_fixture",
         "totals": totals, "groups": [group], "next_after": null,
-    }).to_string();
-    let (origin, captured) = reply("200 OK", "", &response).await;
+    }).to_string()
+}
+
+#[tokio::test]
+async fn filtered_usage_preserves_key_attribution_and_the_opaque_cursor() {
+    use tokencraft_sdk::{UsageFilters, UsageGrouping};
+
+    let (origin, captured) = reply("200 OK", "", &filtered_usage_fixture()).await;
     let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
     let report = client.usage_filtered(UsageFilters {
         client_ref: Some("studio-a"), app_ref: Some("craft:film"),
@@ -915,6 +918,83 @@ async fn filtered_usage_rejects_out_of_range_limits() {
         let result = client.usage_filtered(UsageFilters { limit: Some(limit), ..Default::default() }).await;
         assert!(matches!(result, Err(Error::InvalidInput("usage limit must be 1 to 92"))));
     }
+}
+
+
+#[tokio::test]
+async fn usage_retries_the_same_scoped_page_after_backpressure() {
+    use tokencraft_sdk::{UsageFilters, UsageGrouping};
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/edge/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let busy = wire_response("503 Service Unavailable", "Retry-After: 0\r\n", "{}");
+        let limited = wire_response(
+            "429 Too Many Requests",
+            "Retry-After: Sun, 06 Nov 1994 08:49:37 GMT\r\n",
+            "{}",
+        );
+        let ready = wire_response("200 OK", "", &filtered_usage_fixture());
+        let (first, _) = capture_and_reply(&listener, &busy).await;
+        for response in [limited, ready] {
+            let (repeated, _) = capture_and_reply(&listener, &response).await;
+            assert_eq!(first, repeated);
+        }
+        first
+    });
+    let client = TokenCraftClient::with_timeout(&origin, Some("fixture"), Duration::from_secs(2))
+        .unwrap().with_usage_max_attempts(3).unwrap();
+    let page = client.usage_filtered(UsageFilters {
+        client_ref: Some("studio-a"), app_ref: Some("craft:film"),
+        api_key_ref: Some("svc_fixture"), credential_id: Some("gpk_fixture"),
+        after: Some("!"), group_by: Some(UsageGrouping::ApiKey), limit: Some(1),
+        ..Default::default()
+    }).await.unwrap();
+    assert_eq!(page.groups[0].key_label.as_deref(), Some("Rendering"));
+    let head = server.await.unwrap();
+    assert!(head.starts_with("get /edge/v1/usage?"));
+    assert!(head.contains("after=%21"));
+    assert!(head.contains("authorization: bearer fixture\r\n"));
+    assert!(head.contains("cache-control: no-store\r\n"));
+}
+
+#[tokio::test]
+async fn usage_retry_is_opt_in_and_requires_an_unambiguous_hint() {
+    use tokencraft_sdk::UsageOptions;
+
+    let problem = r#"{"error":{"code":"usage_capacity","message":"busy"}}"#;
+    for (attempts, status, header, expected) in [
+        (1, "503 Service Unavailable", "Retry-After: 0\r\n", 503),
+        (2, "503 Service Unavailable", "", 503),
+        (2, "503 Service Unavailable", "Retry-After: 0\r\nRetry-After: 1\r\n", 503),
+        (2, "404 Not Found", "Retry-After: 0\r\n", 404),
+    ] {
+        let (origin, captured) = reply(status, header, problem).await;
+        let client = TokenCraftClient::with_timeout(&origin, Some("fixture"), Duration::from_secs(2))
+            .unwrap().with_submit_max_attempts(3).unwrap();
+        let client = if attempts == 1 { client } else {
+            client.with_usage_max_attempts(attempts).unwrap()
+        };
+        let error = client.usage_for_app("craft:film", UsageOptions::default()).await.unwrap_err();
+        assert!(matches!(error, Error::Gateway { status, code, .. }
+            if status.as_u16() == expected && code == "usage_capacity"));
+        captured.await.unwrap();
+    }
+
+    let (origin, captured) = reply(
+        "503 Service Unavailable",
+        &format!("Retry-After: 60\r\nTokenCraft-Request-Id: {REQUEST}\r\n"),
+        problem,
+    ).await;
+    let client = TokenCraftClient::with_timeout(&origin, Some("fixture"), Duration::from_millis(250))
+        .unwrap();
+    for invalid in [0, 9] {
+        assert!(matches!(client.clone().with_usage_max_attempts(invalid), Err(Error::InvalidInput(_))));
+    }
+    let client = client.with_usage_max_attempts(2).unwrap();
+    let error = client.usage(UsageOptions::default()).await.unwrap_err();
+    assert!(matches!(error, Error::Timeout { request_id: Some(id) } if id == REQUEST));
+    captured.await.unwrap();
 }
 
 #[tokio::test]

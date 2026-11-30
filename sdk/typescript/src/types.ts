@@ -287,6 +287,10 @@ export interface ClientOptions {
    * Retries cover interrupted transfers and HTTP 429 or 503 with a valid Retry-After.
    */
   downloadMaxAttempts?: number;
+  /** Total attempts for a Usage page, including the first. Defaults to 1.
+   * Retries require HTTP 429 or 503 with a valid Retry-After.
+   */
+  usageMaxAttempts?: number;
   fetch?: typeof fetch;
 }
 

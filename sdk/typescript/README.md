@@ -62,6 +62,11 @@ if (first.next_after !== null) {
 Reuse the same filters and pass the cursor unchanged. Each page's totals cover
 the entire filtered window. [Usage API](../../docs/api-schema.md#page-a-usage-report)
 
+Usage reads make one attempt by default. Set `usageMaxAttempts: 3` on the client to
+retry HTTP 429 or 503 responses with a valid `Retry-After` header. Each retry
+uses the same filters and cursor, and all attempts share the original timeout.
+A `usage_report_timeout` response calls for a shorter date window.
+
 ## Discover asset workload presets
 
 Use `model.operation_workloads` to populate image edit and image-to-video
