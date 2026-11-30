@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use super::settings::{Client, Settings};
 use super::SharedSettings;
+use super::super::read_capacity::{credential_read, CredentialRead};
 use crate::{auth::service::sha256_hex, error::ApiError, state::AppState};
 
 pub(super) const SCOPES: [&str; 4] = [
@@ -73,8 +74,10 @@ pub(super) async fn authenticate(
         .filter(|_| headers.get_all(header::AUTHORIZATION).iter().count() == 1)
         .map(|(_, token)| token)
         .ok_or_else(unauthorized)?;
-    let grant = gateway_mcp::find_access(&state.pool, &sha256_hex(token), &settings.resource)
-        .await.map_err(|error| ApiError::from(error).into_response())?
+    let hash = sha256_hex(token);
+    let grant = credential_read(&state.pool, CredentialRead::Mcp, async |connection| {
+        Ok(gateway_mcp::find_access(connection, &hash, &settings.resource).await?)
+    }).await.map_err(IntoResponse::into_response)?
         .ok_or_else(unauthorized)?;
     settings.client(&grant.oauth_client_id).ok_or_else(unauthorized)?;
     Ok(grant)

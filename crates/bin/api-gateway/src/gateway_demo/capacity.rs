@@ -18,7 +18,8 @@ use super::{
 
 type ProbeMac = Hmac<Sha256>;
 
-// The ten-connection pool reserves one slot for cancellations and one for other work.
+// The ten-connection pool leaves two slots outside the shared budget.
+// Cancellations and credential checks can each claim one.
 pub(super) const SHARED_POOL_LIMIT: usize = 8;
 pub(super) static POOL_SLOTS: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(SHARED_POOL_LIMIT)));

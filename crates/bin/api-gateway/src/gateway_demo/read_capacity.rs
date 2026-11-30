@@ -27,6 +27,8 @@ const SCOPED_STATEMENT_MS: i32 = 2_500;
 const CHAT_READ_DEADLINE_MS: i32 = 1_000;
 const SHORT_READ_WAIT: Duration = Duration::from_millis(500);
 const SHORT_STATEMENT_MS: i32 = 350;
+const CREDENTIAL_READ_LIMIT: usize = 4;
+const SNAPSHOT_READ: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static CATALOG_RATE_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static INPUT_ASSET_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
@@ -35,6 +37,12 @@ static STATUS_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
 static RESULT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static CONTENT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static EXPORT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
+static CREDENTIAL_READS: LazyLock<[Lane; 5]> =
+    LazyLock::new(|| std::array::from_fn(|_| Lane::new(2)));
+static CREDENTIAL_SLOTS: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(CREDENTIAL_READ_LIMIT)));
+static CREDENTIAL_RESERVE: LazyLock<Arc<Semaphore>> =
+    LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static RESULT_BUFFERS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 
 struct Lane {
@@ -104,6 +112,10 @@ pub(super) struct ReadSignals {
     export_reads_capacity: usize,
     export_reads_rejected_total: u64,
     export_reads_timed_out_total: u64,
+    credential_reads_active: usize,
+    credential_reads_capacity: usize,
+    credential_reads_rejected_total: u64,
+    credential_reads_timed_out_total: u64,
     result_buffers_active: usize,
     result_buffers_capacity: usize,
     result_buffers_rejected_total: u64,
@@ -161,6 +173,10 @@ impl ReadCapacity {
             export_reads_capacity: EXPORT_READS.limit,
             export_reads_rejected_total: EXPORT_READS.rejected.load(Ordering::Relaxed),
             export_reads_timed_out_total: EXPORT_READS.timed_out.load(Ordering::Relaxed),
+            credential_reads_active: CREDENTIAL_READ_LIMIT - CREDENTIAL_SLOTS.available_permits(),
+            credential_reads_capacity: CREDENTIAL_READ_LIMIT,
+            credential_reads_rejected_total: CREDENTIAL_READS.iter().map(|lane| lane.rejected.load(Ordering::Relaxed)).sum(),
+            credential_reads_timed_out_total: CREDENTIAL_READS.iter().map(|lane| lane.timed_out.load(Ordering::Relaxed)).sum(),
             result_buffers_active: RESULT_BUFFERS.active(),
             result_buffers_capacity: RESULT_BUFFERS.limit,
             result_buffers_rejected_total: RESULT_BUFFERS.rejected.load(Ordering::Relaxed),
@@ -216,7 +232,7 @@ impl ReadCapacity {
             .await.map_err(|_| reject())??;
         let active = ActiveRead {
             transaction: Some(transaction),
-            permits: Some(ReadPermits { _lane: lane_permit, _reports: Some(shared_permit), _pool: pool_permit }),
+            permits: Some(ReadPermits { _lane: lane_permit, _group: Some(shared_permit), _pool: pool_permit }),
         };
         // Report windows vary, and an exact trace can match one request or a large caller batch.
         let custom_plan = matches!(kind, ReadKind::Usage | ReadKind::History { exact_trace: true });
@@ -282,6 +298,40 @@ pub(super) async fn export_read<T>(
     scoped_read(pool, &EXPORT_READS, || ApiError::ExportCapacity, query).await
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum CredentialRead {
+    Session,
+    AccountKey,
+    ProjectKey,
+    WorkflowKey,
+    Mcp,
+}
+
+pub(crate) async fn credential_read<T>(
+    pool: &db::PgPool,
+    kind: CredentialRead,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    let lane = &CREDENTIAL_READS[kind as usize];
+    let busy = || ApiError::DatabaseBusy;
+    let permits = async {
+        let lane = Arc::clone(&lane.permits).acquire_owned().await?;
+        let group = Arc::clone(&CREDENTIAL_SLOTS).acquire_owned().await?;
+        // The tenth slot lets a healthy credential get through even when
+        // workload queries have filled their shared budget.
+        let pool = tokio::select! {
+            biased;
+            shared = Arc::clone(&POOL_SLOTS).acquire_owned() => shared?,
+            reserve = Arc::clone(&CREDENTIAL_RESERVE).acquire_owned() => reserve?,
+        };
+        Ok(ReadPermits { _lane: lane, _group: Some(group), _pool: pool })
+    };
+    // Each credential lookup is one statement. Read its current snapshot
+    // independently of the statement that configures the transaction.
+    let begin = begin_read(pool, lane, &busy, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY", permits);
+    run_scoped_read(lane, busy, begin, query).await
+}
+
 pub(super) fn reserve_result_buffer() -> ApiResult<OwnedSemaphorePermit> {
     Arc::clone(&RESULT_BUFFERS.permits).try_acquire_owned().map_err(|_| {
         RESULT_BUFFERS.rejected.fetch_add(1, Ordering::Relaxed);
@@ -295,9 +345,19 @@ async fn scoped_read<T>(
     busy: impl Fn() -> ApiError,
     query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
 ) -> ApiResult<T> {
+    let begin = begin_scoped_read(pool, lane, &busy, SNAPSHOT_READ);
+    run_scoped_read(lane, &busy, begin, query).await
+}
+
+async fn run_scoped_read<T>(
+    lane: &Lane,
+    busy: impl Fn() -> ApiError,
+    begin: impl Future<Output = ApiResult<ActiveRead>>,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
     let read = async {
-        let mut active = begin_scoped_read(pool, lane, &busy, "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
-        let result = query(active.transaction.as_mut().expect("scoped read transaction")).await;
+        let mut active = begin.await?;
+        let result = query(active.transaction()).await;
         active.finish().await?;
         result
     };
@@ -362,18 +422,28 @@ async fn begin_scoped_read(
     begin: &'static str,
 ) -> ApiResult<ActiveRead> {
     let slots = async {
-        let lane_permit = Arc::clone(&lane.permits).acquire_owned().await?;
-        let pool_permit = Arc::clone(&POOL_SLOTS).acquire_owned().await?;
-        Ok::<_, tokio::sync::AcquireError>((lane_permit, pool_permit))
+        let lane = Arc::clone(&lane.permits).acquire_owned().await?;
+        let pool = Arc::clone(&POOL_SLOTS).acquire_owned().await?;
+        Ok(ReadPermits { _lane: lane, _group: None, _pool: pool })
     };
-    let Ok(Ok((lane_permit, pool_permit))) = tokio::time::timeout(SCOPED_QUEUE_WAIT, slots).await else {
+    begin_read(pool, lane, busy, begin, slots).await
+}
+
+async fn begin_read(
+    pool: &db::PgPool,
+    lane: &Lane,
+    busy: impl Fn() -> ApiError,
+    begin: &'static str,
+    slots: impl Future<Output = Result<ReadPermits, tokio::sync::AcquireError>>,
+) -> ApiResult<ActiveRead> {
+    let Ok(Ok(permits)) = tokio::time::timeout(SCOPED_QUEUE_WAIT, slots).await else {
         lane.rejected.fetch_add(1, Ordering::Relaxed);
         return Err(busy());
     };
     let transaction = pool.begin_with(begin).await?;
     let mut active = ActiveRead {
         transaction: Some(transaction),
-        permits: Some(ReadPermits { _lane: lane_permit, _reports: None, _pool: pool_permit }),
+        permits: Some(permits),
     };
     // Keep the slot occupied until PostgreSQL finishes cleanup after client cancellation.
     active.set_policy(SCOPED_STATEMENT_MS, false).await?;
@@ -388,7 +458,7 @@ pub(super) async fn chat_read<T>(
     let permits = async {
         let lane = slots.clone().acquire_owned().await?;
         let pool = Arc::clone(&POOL_SLOTS).acquire_owned().await?;
-        Ok::<_, tokio::sync::AcquireError>(ReadPermits { _lane: lane, _reports: None, _pool: pool })
+        Ok::<_, tokio::sync::AcquireError>(ReadPermits { _lane: lane, _group: None, _pool: pool })
     };
     let Ok(Ok(permits)) = tokio::time::timeout(CONNECTION_WAIT, permits).await else {
         return Ok(None);
@@ -432,7 +502,7 @@ async fn short_read<T>(
         let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
         let active = ActiveRead {
             transaction: Some(transaction),
-            permits: Some(ReadPermits { _lane: permit, _reports: None, _pool: pool_permit }),
+            permits: Some(ReadPermits { _lane: permit, _group: None, _pool: pool_permit }),
         };
         active.query(SHORT_STATEMENT_MS, false, query).await
     }).await;
@@ -461,7 +531,7 @@ pub(super) struct ActiveRead {
 
 struct ReadPermits {
     _lane: OwnedSemaphorePermit,
-    _reports: Option<OwnedSemaphorePermit>,
+    _group: Option<OwnedSemaphorePermit>,
     _pool: OwnedSemaphorePermit,
 }
 

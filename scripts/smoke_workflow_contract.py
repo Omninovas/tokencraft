@@ -1656,6 +1656,78 @@ def verify_credential_selection(port, owner, account, project, account_key):
         _, denied = call(port, endpoint, 401, method="POST", headers=mixed, body=payload)
         assert_private_response(denied)
     print("PASS credential selection handled split cookies and rejected ambiguous or invalid explicit keys")
+    return {"Authorization": bearer}
+
+
+def verify_credential_capacity(port, owner, account_headers, project_headers, account, project, hold, query_db):
+    session = ("/v1/auth/me", owner)
+    account_key = ("/v1/requests", account_headers)
+    project_key = (f"/v1/requests?account_id={account}&project_id={project}", project_headers)
+    credential_types = [
+        ("gateway_project_keys", "FROM gateway_project_keys k JOIN", project_key, (session, account_key)),
+        ("sessions", "FROM sessions s", session, (project_key, account_key)),
+        ("api_keys", "FROM api_keys\n", account_key, (session, project_key)),
+    ]
+    query = "?" + urlencode({"account_id": account})
+    plan, _ = call(port, "/v1/workflows/plan" + query + "&project_id=" + project, 200, method="POST",
+                   headers=owner, body={"intent": "Credential capacity fixture",
+                                        "primitives": [{"kind": "image", "title": "Image"}]})
+    draft, _ = call(port, f"/v1/projects/{project}/workflows{query}", 201,
+                    method="POST", headers=owner, body=plan)
+    browser_contract = f"/v1/projects/{project}/workflow-endpoints/{draft['id']}/openapi.json{query}"
+
+    def wait_for(probe):
+        deadline = monotonic() + 2.5
+        while monotonic() < deadline:
+            if probe():
+                return
+            sleep(0.05)
+        raise AssertionError("Credential reads did not reach the expected capacity")
+
+    def assert_busy(response):
+        body, headers = response
+        assert body["error"]["code"] == "database_busy", body
+        assert headers["Retry-After"] == "2"
+        assert_private_response(headers)
+
+    def waiting(marker):
+        return int(query_db("""
+            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+               AND query LIKE '%' || :'marker' || '%'
+        """, marker=marker))
+
+    for table, marker, blocked, healthy in credential_types:
+        path, auth = blocked
+        with ThreadPoolExecutor(max_workers=10) as requests:
+            with hold(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"):
+                admitted = [requests.submit(call, port, path, 503, headers=auth) for _ in range(2)]
+                wait_for(lambda: waiting(marker) == 2)
+                excess = [requests.submit(call, port, path, 503, headers=auth) for _ in range(8)]
+                wait_for(lambda: waiting(marker) == 10 or all(task.done() for task in excess))
+                count = waiting(marker)
+                assert count == 2, f"Expected two blocked {table} credential reads, observed {count}"
+                for task in excess:
+                    assert_busy(task.result())
+                for other_path, other_auth in healthy:
+                    call(port, other_path, 200, headers=other_auth)
+                if table == "sessions":
+                    assert_busy(call(port, browser_contract, 503, headers=owner))
+                for task in admitted:
+                    assert_busy(task.result(timeout=3))
+        call(port, path, 200, headers=auth)
+    print("PASS blocked project keys, browser sessions, and account keys preserve other credential types and recover after retry")
+    secret = project_headers["Authorization"].split(" ", 1)[1]
+    with ThreadPoolExecutor(max_workers=1) as requests:
+        with hold("""
+            LOCK TABLE gateway_project_keys IN ACCESS EXCLUSIVE MODE;
+            UPDATE gateway_project_keys SET revoked_at = clock_timestamp() WHERE key_hash = :'hash';
+        """, commit=True, hash=sha256(secret.encode()).hexdigest()):
+            denied = requests.submit(call, port, project_key[0], 401, headers=project_headers)
+            wait_for(lambda: waiting("FROM gateway_project_keys k JOIN") == 1)
+        body, denied_headers = denied.result(timeout=5)
+    assert body["error"]["code"] == "unauthorized"
+    assert_private_response(denied_headers)
+    print("PASS a credential lookup that waited on PostgreSQL denied the key revoked before release")
 
 
 def verify_account_key_reads(port, psql, directory, pg_env, query_db):
@@ -1705,7 +1777,15 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
     stamp = observed_stamp()
     call(port, read_path, 200, headers=headers)
     assert query_db(stamp_query, key=key_id) == stamp
-    verify_credential_selection(port, owner, account, sibling, issued["secret"])
+    project_headers = verify_credential_selection(port, owner, account, sibling, issued["secret"])
+
+    def hold(statement, *, commit=False, **bindings):
+        args = [argument for key, value in bindings.items() for argument in ("-v", f"{key}={value}")]
+        return hold_database_locks((*psql, "-q", *args), directory, pg_env, statement, commit=commit)
+
+    verify_credential_capacity(
+        port, owner, headers, project_headers, account, sibling, hold, query_db,
+    )
     call(port, key_path + f"/{key_id}", 200, method="DELETE", headers=owner)
     _, denial = call(port, read_path, 401, headers=headers)
     assert_private_response(denial)

@@ -17,7 +17,8 @@ use sqlx::{Postgres, Transaction};
 
 use super::super::{
     access as native_access, artifacts, catalog_refresh::CatalogStore, handlers, providers::ProviderRuntime, requests,
-    read_capacity::{content_read, LockingRead}, routing_policy::Policies, write_capacity::WriteKind,
+    read_capacity::{content_read, credential_read, CredentialRead, LockingRead},
+    routing_policy::Policies, write_capacity::WriteKind,
 };
 use super::graph::{Graph, InputValues, MediaReference, Output, Value, ValueType};
 use super::management::{self, ConsoleQuery, Project};
@@ -204,9 +205,9 @@ impl AccessInput<'_> {
             return Err(invalid_credential());
         }
         let digest = self.security.digest(raw.as_bytes());
-        let app = db::find_credential(self.pool, &digest)
-            .await?
-            .ok_or_else(invalid_credential)?;
+        let app = credential_read(self.pool, CredentialRead::WorkflowKey, async |connection| {
+            db::find_credential(connection, &digest).await?.ok_or_else(invalid_credential)
+        }).await?;
         if &app.project_id != self.project || &app.workflow_id != self.workflow {
             return Err(management::missing());
         }
@@ -216,6 +217,17 @@ impl AccessInput<'_> {
             key: AppKey { principal: app.app_id, key: app.key_id },
             scopes: app.scopes,
         })
+    }
+
+    async fn session(&self, state: &AppState) -> ApiResult<Option<AuthContext>> {
+        if self.headers.contains_key(header::AUTHORIZATION) {
+            return Ok(None);
+        }
+        match AuthContext::authenticate(self.headers, state).await {
+            Ok(session) => Ok(Some(session)),
+            Err(ApiError::Unauthorized(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     async fn reader(
@@ -553,7 +565,6 @@ async fn admit(
 
 pub(super) async fn upload(
     State(state): State<AppState>,
-    auth: Option<AuthContext>,
     Query(query): Query<ReadQuery>,
     Path(path): Path<WorkflowPath>,
     Extension(security): Extension<Arc<Security>>,
@@ -564,6 +575,7 @@ pub(super) async fn upload(
         pool: &state.pool, security: &security, headers: &parts.headers,
         project: &path.project, workflow: &path.workflow,
     };
+    let auth = access.session(&state).await?;
     let reader = access.reader(auth.as_ref(), query, Permission::Submit).await?;
     let authority = reader.authority(auth.as_ref())?;
     let scope = access.scope(&reader.account);
@@ -820,7 +832,6 @@ fn published_results(
 
 pub(super) async fn status(
     State(state): State<AppState>,
-    auth: Option<AuthContext>,
     Query(query): Query<ReadQuery>,
     Path(path): Path<RunPath>,
     headers: HeaderMap,
@@ -834,6 +845,7 @@ pub(super) async fn status(
         project: &path.project,
         workflow: &path.workflow,
     };
+    let auth = access.session(&state).await?;
     let reader = access
         .reader(auth.as_ref(), query, Permission::Read)
         .await?;
@@ -949,7 +961,6 @@ async fn render_status(
 
 pub(super) async fn cancel(
     State(state): State<AppState>,
-    auth: Option<AuthContext>,
     Query(query): Query<ReadQuery>,
     Path(path): Path<RunPath>,
     headers: HeaderMap,
@@ -962,6 +973,7 @@ pub(super) async fn cancel(
         project: &path.project,
         workflow: &path.workflow,
     };
+    let auth = access.session(&state).await?;
     let reader = access
         .reader(auth.as_ref(), query, Permission::Cancel)
         .await?;
@@ -1004,7 +1016,6 @@ pub(super) async fn cancel(
 
 pub(super) async fn asset(
     State(state): State<AppState>,
-    auth: Option<AuthContext>,
     Query(query): Query<ReadQuery>,
     Path(path): Path<AssetPath>,
     headers: HeaderMap,
@@ -1019,6 +1030,7 @@ pub(super) async fn asset(
         project: &path.project,
         workflow: &path.workflow,
     };
+    let auth = access.session(&state).await?;
     let reader = access
         .reader(auth.as_ref(), query, Permission::Outputs)
         .await?;
@@ -1072,7 +1084,6 @@ pub(super) async fn asset(
 
 pub(super) async fn contract(
     State(state): State<AppState>,
-    auth: Option<AuthContext>,
     Query(query): Query<ReadQuery>,
     Path(path): Path<WorkflowPath>,
     headers: HeaderMap,
@@ -1085,6 +1096,7 @@ pub(super) async fn contract(
         project: &path.project,
         workflow: &path.workflow,
     };
+    let auth = access.session(&state).await?;
     let reader = access
         .reader(auth.as_ref(), query, Permission::Submit)
         .await?;

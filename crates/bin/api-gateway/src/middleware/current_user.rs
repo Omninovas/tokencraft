@@ -12,7 +12,9 @@ use db_queries::{sessions, users, User};
 use ids::{SessionId, UserId};
 
 use crate::auth::cookie::{session_cookie, SessionCookie};
+use crate::auth::token::SessionClaims;
 use crate::error::ApiError;
+use crate::gateway_demo::{credential_read, CredentialRead};
 use crate::state::AppState;
 
 /// The resolved caller — present only when a valid, live session cookie was supplied.
@@ -46,7 +48,10 @@ impl AuthContext {
   }
 
   pub(crate) async fn authenticate(headers: &HeaderMap, state: &AppState) -> Result<Self, ApiError> {
-    Self::authenticate_on(&state.pool, headers, state).await
+    let claims = session_claims(headers, state)?;
+    credential_read(&state.pool, CredentialRead::Session, async |connection| {
+      Self::load_session(connection, claims).await
+    }).await
   }
 
   pub(crate) async fn authenticate_on<'e>(
@@ -54,18 +59,13 @@ impl AuthContext {
     headers: &HeaderMap,
     state: &AppState,
   ) -> Result<Self, ApiError> {
-    let token = match session_cookie(headers) {
-      SessionCookie::Token(token) => token,
-      SessionCookie::Missing => return Err(ApiError::Unauthorized("authentication required".into())),
-      SessionCookie::Invalid => return Err(ApiError::Unauthorized("invalid session".into())),
-    };
+    Self::load_session(exec, session_claims(headers, state)?).await
+  }
 
-    // 1. Signature + expiry (cheap, no DB).
-    let claims = state
-      .jwt
-      .verify(token)
-      .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
-
+  async fn load_session<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
+    claims: SessionClaims,
+  ) -> Result<Self, ApiError> {
     // Read ownership, revocation, and the current user version from the same snapshot.
     let session_id = SessionId::from_trusted(claims.sid);
     let user_id = UserId::from_trusted(claims.uid);
@@ -78,6 +78,15 @@ impl AuthContext {
 
     Ok(AuthContext { user: session.user, session_id, impersonating: session.impersonating })
   }
+}
+
+fn session_claims(headers: &HeaderMap, state: &AppState) -> Result<SessionClaims, ApiError> {
+  let token = match session_cookie(headers) {
+    SessionCookie::Token(token) => token,
+    SessionCookie::Missing => return Err(ApiError::Unauthorized("authentication required".into())),
+    SessionCookie::Invalid => return Err(ApiError::Unauthorized("invalid session".into())),
+  };
+  state.jwt.verify(token).ok_or_else(|| ApiError::Unauthorized("invalid session".into()))
 }
 
 #[async_trait]

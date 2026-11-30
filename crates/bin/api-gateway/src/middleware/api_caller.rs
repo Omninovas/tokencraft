@@ -23,6 +23,7 @@ use tokio::sync::Semaphore;
 
 use crate::auth::service::sha256_hex;
 use crate::error::ApiError;
+use crate::gateway_demo::{credential_read, CredentialRead};
 use crate::state::AppState;
 
 use super::current_user::AuthContext;
@@ -141,9 +142,12 @@ impl Caller {
   ) -> Result<Self, ApiError> {
     match key {
       Some(PresentedKey::Account(secret)) => {
-        let key = db_queries::api_keys::find_live_api_key_by_hash(&state.pool, &sha256_hex(&secret))
-          .await?
-          .ok_or_else(invalid_key)?;
+        let hash = sha256_hex(&secret);
+        let key = credential_read(&state.pool, CredentialRead::AccountKey, async |connection| {
+          db_queries::api_keys::find_live_api_key_by_hash(connection, &hash)
+            .await?
+            .ok_or_else(invalid_key)
+        }).await?;
         record_key_use(state, &key);
         Ok(Self::ApiKey(key))
       }

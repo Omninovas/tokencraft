@@ -13,7 +13,7 @@ use enums::MemberRole;
 use ids::{AccountId, ApiKeyId, GatewayPrincipalId, GatewayProjectId, GatewayProjectKeyId, UserId};
 use serde::{Deserialize, Serialize};
 
-use super::requests::validate_client_ref;
+use super::{read_capacity::{credential_read, CredentialRead}, requests::validate_client_ref};
 use crate::{
     auth::service::sha256_hex,
     error::{ApiError, ApiResult},
@@ -64,10 +64,12 @@ impl GatewayCaller {
         let key = presented_key(headers)?;
         if let Some(PresentedKey::Project(token)) = key {
             let hash = sha256_hex(token);
-            return gateway_projects::find_credential(&state.pool, &hash)
-                .await?
-                .map(Self::Project)
-                .ok_or_else(|| ApiError::Unauthorized("invalid project credential".into()));
+            return credential_read(&state.pool, CredentialRead::ProjectKey, async |connection| {
+                gateway_projects::find_credential(connection, &hash)
+                    .await?
+                    .map(Self::Project)
+                    .ok_or_else(|| ApiError::Unauthorized("invalid project credential".into()))
+            }).await;
         }
         Ok(Self::Account(Caller::from_key(key, headers, state).await?))
     }
