@@ -74,6 +74,16 @@ def verify_scoped_request_reads(port, reader, visible, other):
             assert result["id"] == visible and result["events"]
         elif suffix == "/trace":
             assert result["evidence"]["request_id"] == visible
+            assert result["observed_at"] == headers["TokenCraft-Trace-Observed-At"]
+            tag = headers["ETag"]
+            conditional_auth = {**auth, "If-None-Match": tag}
+            unchanged, conditional = call(port, request + suffix, 304, headers=conditional_auth)
+            assert unchanged == b"" and conditional["ETag"] == tag
+            assert conditional["TokenCraft-Trace-Observed-At"]
+            assert_private_response(conditional)
+            _, denied = call(port, outside + suffix, 404, headers=conditional_auth)
+            assert denied["ETag"] is None
+            assert_private_response(denied)
         elif suffix == "/trace/otlp":
             assert result["resourceSpans"] and visible in str(result)
         else:

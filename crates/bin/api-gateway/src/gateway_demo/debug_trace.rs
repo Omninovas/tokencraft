@@ -1,5 +1,10 @@
-use axum::{extract::{Path, Query, State}, http::HeaderMap, Json};
-use chrono::{DateTime, Utc};
+use axum::{
+    extract::{Path, Query, State},
+    http::{HeaderMap, HeaderValue},
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::{DateTime, SecondsFormat, Utc};
 use db_queries::gateway_requests::{self, RequestScope};
 use db_queries::gateway_webhooks::{self, Delivery, DeliveryAttempt};
 use ids::GatewayRequestId;
@@ -21,6 +26,8 @@ mod compute;
 mod provider_path;
 mod summary;
 use provider_path::ProviderPath;
+
+pub(crate) const TRACE_OBSERVED_AT_HEADER: &str = "tokencraft-trace-observed-at";
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[schema(as = RequestTraceSnapshot)]
@@ -178,9 +185,22 @@ impl Log {
 #[utoipa::path(
     get, path = "/v1/requests/{id}/trace", operation_id = "getGatewayRequestTrace", tag = "native",
     security(("project_api_key" = []), ("session_cookie" = []), ("api_key" = [])),
-    params(("id" = String, Path, description = "Durable request ID."), ScopeQuery),
+    params(
+        ("id" = String, Path, description = "Durable request ID."),
+        ("If-None-Match" = Option<String>, Header, description = "Validator from a previous scoped trace response."),
+        ScopeQuery,
+    ),
     responses(
-        (status = 200, description = "Scoped timing, routing, and cost evidence.", body = Snapshot),
+        (status = 200, description = "Scoped timing, routing, and cost evidence.", body = Snapshot,
+            headers(
+                ("ETag" = String, description = "Weak validator for the trace evidence."),
+                ("TokenCraft-Trace-Observed-At" = String, description = "Time the gateway observed the trace, in RFC 3339."),
+            )),
+        (status = 304, description = "The authorized trace evidence has not changed.",
+            headers(
+                ("ETag" = String, description = "Current trace evidence validator."),
+                ("TokenCraft-Trace-Observed-At" = String, description = "Fresh observation time for the retained trace, in RFC 3339."),
+            )),
         (status = 404, description = "Request is outside scope or unavailable.", body = crate::error::GatewayError),
         (status = "default", response = super::RequestErrorResponse),
     ),
@@ -191,8 +211,18 @@ pub(super) async fn get(
     Query(scope): Query<ScopeQuery>,
     Path(raw): Path<String>,
     headers: HeaderMap,
-) -> ApiResult<Json<Snapshot>> {
-    load_authorized(&state, caller, scope, &raw, headers).await.map(Json)
+) -> ApiResult<Response> {
+    let snapshot = load_authorized(&state, caller, scope, &raw, headers.clone()).await?;
+    // The trace revision already covers evidence and provider path. The weak validator
+    // also covers the remaining metadata that is independent of the observation clock.
+    let metadata = serde_json::to_vec(&(&snapshot.revision, snapshot.analysis_available, &snapshot.correlation))
+        .map_err(|_| ApiError::Internal("could not encode trace validator".into()))?;
+    let tag = digest(metadata);
+    let observed = HeaderValue::from_str(&snapshot.observed_at.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+        .map_err(|_| ApiError::Internal("could not encode trace observation time".into()))?;
+    let mut response = super::polling::conditional_response(&headers, &tag, || Json(snapshot).into_response())?;
+    response.headers_mut().insert(TRACE_OBSERVED_AT_HEADER, observed);
+    Ok(response)
 }
 
 async fn load_authorized(

@@ -30,6 +30,10 @@ Concurrent signup requests can resolve to the same user after verifying the save
 
 Verification and recovery each allow five link issuances per user per rolling hour, with a 60-second cooldown for the same verification address or recovery identity. An authenticated verification request at the limit returns `429` with `Retry-After`. Password-reset requests give the same `200` response whether a link was issued, delivery was suppressed, or the address is unknown. Suppressed requests leave previously issued links usable until their normal expiry or revocation.
 
+## Poll request traces
+
+To poll `GET /v1/requests/{id}/trace`, send the `ETag` from the previous response as `If-None-Match` with the same request and scope. An authorized `304` lets the client keep its trace evidence. Use the new `TokenCraft-Trace-Observed-At` timestamp to advance the clock for any open intervals. When evidence changes, the gateway returns `200` with the new snapshot. Responses remain private and non-storable.
+
 ## Manage project webhooks
 
 Rotate using `POST /v1/projects/{project}/webhooks/{subscription}/rotations?account_id=…` with an administrator session, a fresh random `Idempotency-Key` of 32 to 128 allowed characters, and JSON `{"expected_signing_version":1}` using the current version. If the response is lost, the same administrator can repeat that exact request to recover the new signing key during the original 24-hour overlap. Normal subscription reads return metadata. Save the returned key in the receiver's secret store. The console keeps the rotation intent in the current browser tab while recovery is available.

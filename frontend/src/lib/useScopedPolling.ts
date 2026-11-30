@@ -6,7 +6,7 @@ import { errorMessage, type ProjectScope } from "./gateway";
 const READ_TIMEOUT_MS = 10_000;
 const monotonicNow = () => performance.now();
 
-type ReadRequest<T> = (scope: ProjectScope, id: string, signal: AbortSignal, validator: string | null) =>
+type ReadRequest<T> = (scope: ProjectScope, id: string, signal: AbortSignal, validator: string | null, latest: T | undefined) =>
   Promise<{ data: T | null; validator: string | null; delay?: number | null; retryAfterMs?: number }>;
 
 type Observation<T> = { key: string; data?: T; error?: string; retrying?: boolean; failureStatus?: number };
@@ -32,6 +32,7 @@ export function useScopedPolling<T>(
     let stopped = false;
     let failures = 0;
     let validator: string | null = null;
+    let latest: T | undefined;
     let delay: number | null = 1_000;
 
     function retryUntil() {
@@ -62,12 +63,13 @@ export function useScopedPolling<T>(
       const deadline = AbortSignal.timeout(READ_TIMEOUT_MS);
       const signal = AbortSignal.any([controller.signal, deadline]);
       try {
-        const next = await read({ account_id, project_id }, requestId, signal, validator);
+        const next = await read({ account_id, project_id }, requestId, signal, validator, latest);
         signal.throwIfAborted();
         failures = 0;
         validator = next.data ? next.validator : next.validator ?? validator;
         rememberRetryHint(next.retryAfterMs);
         if (next.data) {
+          latest = next.data;
           if (next.delay !== undefined) delay = next.delay;
           setObservation({ key, data: next.data });
         } else {

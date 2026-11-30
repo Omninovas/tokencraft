@@ -513,9 +513,19 @@ export const comparisonApi = {
     request<RoutePreview>(`/v1/requests/${encodeURIComponent(id)}/route-preview?${new URLSearchParams(scope)}`, {
       method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),
     }),
-  debugTrace: (scope: ProjectScope, id: string, signal: AbortSignal) => request<TraceSnapshot>(
-    "/v1/requests/" + encodeURIComponent(id) + "/trace?" + new URLSearchParams(scope), { signal },
-  ),
+  async debugTrace(scope: ProjectScope, id: string, signal: AbortSignal, validator: string | null) {
+    const response = await gatewayResponse(`/v1/requests/${encodeURIComponent(id)}/trace?${new URLSearchParams(scope)}`, {
+      signal, cache: "no-store", headers: validator ? { "If-None-Match": validator } : undefined,
+    });
+    const timestamp = response.headers.get("TokenCraft-Trace-Observed-At");
+    const observedAt = timestamp && Number.isFinite(Date.parse(timestamp)) ? timestamp : null;
+    return {
+      snapshot: response.status === 304 ? null : await response.json() as TraceSnapshot,
+      validator: observedAt ? response.headers.get("ETag") : null,
+      observedAt,
+      retryAfterMs: parseRetryAfter(response.headers.get("Retry-After")),
+    };
+  },
   traceBaseline: (scope: ProjectScope, id: string, signal: AbortSignal) => request<TraceBaseline>(
     "/v1/requests/" + encodeURIComponent(id) + "/trace/baseline?" + new URLSearchParams(scope), { signal },
   ),

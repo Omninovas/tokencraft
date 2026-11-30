@@ -91,6 +91,7 @@ pub(crate) use exports::{
     HAS_MORE_HEADER, NEXT_AFTER_HEADER, PUBLICATION_PENDING_HEADER, SHA256_HEADER,
 };
 pub(crate) use handlers::{RECEIPT_CHECKED_AT_HEADER, REQUEST_ID_HEADER};
+pub(crate) use debug_trace::TRACE_OBSERVED_AT_HEADER;
 pub(crate) use requests::APP_REF;
 pub(crate) use process::ProcessRole;
 

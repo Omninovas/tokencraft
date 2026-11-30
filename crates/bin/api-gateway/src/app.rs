@@ -246,6 +246,7 @@ fn build_router_inner(
       RETRY_AFTER,
       HeaderName::from_static(gateway_demo::REQUEST_ID_HEADER),
       HeaderName::from_static(gateway_demo::RECEIPT_CHECKED_AT_HEADER),
+      HeaderName::from_static(gateway_demo::TRACE_OBSERVED_AT_HEADER),
       HeaderName::from_static(TRACE_ID_HEADER),
       HeaderName::from_static(gateway_demo::X_REQUEST_ID),
       HeaderName::from_static(gateway_demo::X_SHOULD_RETRY),

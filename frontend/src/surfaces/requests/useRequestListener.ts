@@ -18,11 +18,15 @@ async function readStatus(scope: ProjectScope, id: string, signal: AbortSignal, 
   };
 }
 
-async function readEvidence(scope: ProjectScope, id: string, signal: AbortSignal) {
-  const data = await comparisonApi.debugTrace(scope, id, signal);
+async function readEvidence(scope: ProjectScope, id: string, signal: AbortSignal, validator: string | null, latest?: TraceSnapshot) {
+  const response = await comparisonApi.debugTrace(scope, id, signal, validator);
+  const confirmedAt = response.validator === validator ? response.observedAt : null;
+  const data = response.snapshot ?? (latest && confirmedAt ? { ...latest, observed_at: confirmedAt } : latest ?? null);
+  const nextValidator = response.snapshot || confirmedAt ? response.validator : null;
+  if (!data) return { data, validator: nextValidator, retryAfterMs: response.retryAfterMs };
   const { status, delivery_status } = data.evidence;
   const deliveryActive = delivery_status === "pending" || delivery_status === "sending";
-  return { data, validator: null, delay: deliveryActive ? 2_000 : requestDelay(status) };
+  return { data, validator: nextValidator, delay: deliveryActive ? 2_000 : requestDelay(status), retryAfterMs: response.retryAfterMs };
 }
 
 function requestDelay(status?: Trace["status"]) {

@@ -348,6 +348,11 @@ def verify(gateway, directory, settings, session, account, project, case):
                  404, headers=healthy_session)
             call(api, f"/v1/requests/{queued}/trace?account_id={healthy_account}&project_id={healthy_project}",
                  404, headers=healthy_session)
+            trace_path = f"/v1/requests/{queued}/trace?account_id={account}&project_id={project}"
+            _, original_trace = call(api, trace_path, 200, headers=session)
+            trace_poll = {**session, "If-None-Match": original_trace["ETag"]}
+            unchanged, _ = call(api, trace_path, 304, headers=trace_poll)
+            assert unchanged == b""
             print("PASS scoped webhook list, detail, and request trace report the earliest eligible attempt")
             with service("webhook-replacement-worker", [gateway], directory, worker, lambda: ready(worker_port)):
                 sample = slow.received.get(timeout=3)
@@ -380,6 +385,9 @@ def verify(gateway, directory, settings, session, account, project, case):
                     )
 
                 eventually(schedules_cleared, "completed deliveries with no pending schedules")
+                changed, updated_trace = call(api, trace_path, 200, headers=trace_poll)
+                assert changed["evidence"]["delivery_status"] == "delivered"
+                assert updated_trace["ETag"] != original_trace["ETag"]
             print("PASS receiver delay survived worker replacement, held its alias, and preserved signed event replay")
 
         if case == "locked-head":

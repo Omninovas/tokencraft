@@ -7780,6 +7780,18 @@
             }
           },
           {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "Validator from a previous scoped trace response.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
             "name": "account_id",
             "in": "query",
             "description": "Account ID for session callers. A bearer key already carries its account.",
@@ -7801,11 +7813,42 @@
         "responses": {
           "200": {
             "description": "Scoped timing, routing, and cost evidence.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Weak validator for the trace evidence."
+              },
+              "TokenCraft-Trace-Observed-At": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Time the gateway observed the trace, in RFC 3339."
+              }
+            },
             "content": {
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RequestTraceSnapshot"
                 }
+              }
+            }
+          },
+          "304": {
+            "description": "The authorized trace evidence has not changed.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Current trace evidence validator."
+              },
+              "TokenCraft-Trace-Observed-At": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "Fresh observation time for the retained trace, in RFC 3339."
               }
             }
           },

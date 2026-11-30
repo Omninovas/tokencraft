@@ -17,18 +17,28 @@ pub(super) fn status_response(
     let body = serde_json::to_vec(value)
         .map_err(|_| ApiError::Internal("could not encode request status".into()))?;
     let tag = digest(&body);
+    let mut response = conditional_response(request_headers, &tag, || {
+        ([(CONTENT_TYPE, "application/json")], body).into_response()
+    })?;
+    if matches!(status, RequestStatus::Queued | RequestStatus::Running) {
+        response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("1"));
+    }
+    Ok(response)
+}
+
+pub(super) fn conditional_response(
+    request_headers: &HeaderMap,
+    tag: &str,
+    full_response: impl FnOnce() -> Response,
+) -> ApiResult<Response> {
     let validator = HeaderValue::from_str(&format!("W/\"{tag}\""))
         .map_err(|_| ApiError::Internal("could not encode request validator".into()))?;
     let mut response = if matches_validator(request_headers, tag.as_bytes()) {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
-        ([(CONTENT_TYPE, "application/json")], body).into_response()
+        full_response()
     };
-    let headers = response.headers_mut();
-    headers.insert(ETAG, validator);
-    if matches!(status, RequestStatus::Queued | RequestStatus::Running) {
-        headers.insert(RETRY_AFTER, HeaderValue::from_static("1"));
-    }
+    response.headers_mut().insert(ETAG, validator);
     Ok(response)
 }
 
