@@ -21,14 +21,24 @@ WITH RECURSIVE due_head AS MATERIALIZED (
         LIMIT 1 FOR UPDATE OF d SKIP LOCKED FOR SHARE OF s SKIP LOCKED
     ) ready
     ORDER BY h.available_at, h.id LIMIT 1
+), fallback_due AS MATERIALIZED (
+    -- A few paused or locked deliveries can fill the head while most
+    -- subscriptions are asleep. Probe the due index before walking all lanes.
+    SELECT d.subscription_id
+    FROM gateway_webhook_deliveries d
+    WHERE d.state IN ('pending', 'sending') AND d.available_at <= statement_timestamp()
+      AND NOT EXISTS (SELECT 1 FROM preferred)
+      AND (SELECT count(*) FROM due_head) = $4
+    ORDER BY d.available_at, d.id LIMIT 64
+), fallback_full AS MATERIALIZED (
+    SELECT count(*) = 64 AS saturated FROM fallback_due
 ), active_subscriptions AS (
     -- Jump between subscription keys. An alias with a large paused backlog
     -- contributes one lookup, regardless of how many events are waiting.
     (SELECT d.subscription_id
      FROM gateway_webhook_deliveries d
      WHERE d.state IN ('pending', 'sending') AND d.subscription_id IS NOT NULL
-       AND NOT EXISTS (SELECT 1 FROM preferred)
-       AND (SELECT count(*) FROM due_head) = $4
+       AND (SELECT saturated FROM fallback_full)
      ORDER BY d.subscription_id LIMIT 1)
     UNION ALL
     SELECT next.subscription_id
@@ -40,6 +50,11 @@ WITH RECURSIVE due_head AS MATERIALIZED (
           AND d.subscription_id > current.subscription_id
         ORDER BY d.subscription_id LIMIT 1
     ) next
+), candidate_subscriptions AS (
+    SELECT DISTINCT subscription_id FROM fallback_due
+    WHERE subscription_id IS NOT NULL AND NOT (SELECT saturated FROM fallback_full)
+    UNION ALL
+    SELECT subscription_id FROM active_subscriptions
 ), lanes AS MATERIALIZED (
     -- A worker with a different registry can close terminal deliveries, but
     -- only a worker with the saved ID and URL can lease an attempt.
@@ -51,8 +66,16 @@ WITH RECURSIVE due_head AS MATERIALIZED (
               AND c.available_after > statement_timestamp()
         )
     ) AS close_only
-    FROM active_subscriptions a JOIN gateway_webhook_subscriptions s ON s.id = a.subscription_id
-    WHERE s.destination_id <> ALL($1::text[]) AND s.destination_url <> ALL($3::text[])
+    FROM candidate_subscriptions a
+    CROSS JOIN LATERAL (
+        -- Use a primary-key lookup so a generic plan cannot rescan the
+        -- subscription list for every lane.
+        SELECT s.id, s.revoked_at, s.destination_id, s.destination_url
+        FROM gateway_webhook_subscriptions s
+        WHERE s.id = a.subscription_id
+          AND s.destination_id <> ALL($1::text[]) AND s.destination_url <> ALL($3::text[])
+        LIMIT 1
+    ) s
 ), ranked_lanes AS MATERIALIZED (
     -- Find each lane's first visible row without taking locks. Visit lanes in
     -- that order so a claim need not lock candidates in unrelated lanes.

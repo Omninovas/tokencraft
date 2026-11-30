@@ -462,6 +462,23 @@ def verify(gateway, directory, settings, session, account, project, case):
             sql.write_text("""
                 INSERT INTO gateway_webhook_cooldowns (receiver_digest, available_after)
                 VALUES (sha256(convert_to(:'receiver', 'UTF8')), now() + interval '1 minute');
+                -- Fill the due probe with older paused deliveries so the worker must search all lanes.
+                WITH fillers AS (
+                    INSERT INTO gateway_requests (
+                        id, account_id, project_id, actor_id, idempotency_digest, intent_digest,
+                        model, offer_id, provider, adapter, quote, mock_latency_ms, estimated_usd_nanos,
+                        created_at, canceled_at, webhook_subscription_id
+                    )
+                    SELECT 'req_' || lpad(n::text, 26, '0'), r.account_id, r.project_id, 'webhook-filler',
+                           encode(sha256(convert_to(n::text, 'UTF8')), 'hex'), r.intent_digest,
+                           r.model, r.offer_id, r.provider, r.adapter, r.quote, r.mock_latency_ms, 0,
+                           now() - interval '2 hours', now() - interval '1 hour', r.webhook_subscription_id
+                    FROM gateway_requests r CROSS JOIN generate_series(1, 64) n WHERE r.id = :'expired'
+                    RETURNING id, canceled_at
+                )
+                INSERT INTO gateway_webhook_deliveries (id, request_id, event_type, occurred_at, payload, available_at)
+                SELECT 'whd_' || right(id, 26), id, 'request.canceled', canceled_at, '{}', canceled_at
+                FROM fillers;
                 UPDATE gateway_webhook_deliveries SET deadline_at = now() - interval '1 second'
                 WHERE request_id = :'expired';
                 UPDATE gateway_webhook_deliveries SET state = 'sending', attempt_count = 6
