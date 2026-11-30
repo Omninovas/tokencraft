@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { ArrowLeft, Braces, Download, ListChecks, Play, Plus, Save, Sparkles, Upload, Workflow as WorkflowIcon } from "lucide-react";
 import { ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 import { errorMessage, type ProjectScope } from "@/lib/gateway";
 import { policyRequestTimeoutMs } from "@/lib/routing-policy";
 import { scopedModelCatalog, type ModelCatalog } from "@/surfaces/comparison/api";
@@ -13,13 +14,15 @@ import { Endpoint } from "./Endpoint";
 import { Dialog, IntentDialog } from "./IntentDialog";
 import { Runs, TestDialog } from "./Runs";
 import type { Capabilities, DraftInvocationInput, Graph, Workflow, WorkflowSummary } from "./types";
+import { useWorkflowTest } from "./useWorkflowTest";
 import "./workflows.css";
 
 const tabs = [["build", "Build", WorkflowIcon], ["runs", "Runs", ListChecks], ["endpoint", "Endpoint", Braces]] as const;
 type View = typeof tabs[number][0];
 
-function Editor({ scope, initial, capabilities, admin, onBack }: {
-  scope: ProjectScope; initial: Workflow; capabilities: Capabilities; admin: boolean; onBack: (updated: Workflow) => void;
+function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
+  scope: ProjectScope; actor: string; initial: Workflow; capabilities: Capabilities; admin: boolean;
+  onBack: (updated: Workflow) => void;
 }) {
   const [workflow, setWorkflow] = useState(initial);
   const [graph, setGraph] = useState(initial.draft);
@@ -32,7 +35,13 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
   const [busy, setBusy] = useState(false);
   const [modal, setModal] = useState<"test" | "reuse" | "publish">();
   const [lastTest, setLastTest] = useState<{ id: string; revision: number; inputs: Record<string, DraftInvocationInput>; clientRef?: string }>();
+  const [runListRevision, setRunListRevision] = useState(0);
   const [outputCatalog, setOutputCatalog] = useState<ModelCatalog | null>();
+  const test = useWorkflowTest(scope, actor, workflow.id, (id, original) => {
+    setLastTest(original ? { id, revision: original.revision, inputs: original.inputs, clientRef: original.client_ref } : undefined);
+    setRunListRevision((previous) => previous + 1);
+    openView("runs", id);
+  });
   const dirty = graph !== workflow.draft;
   const reuseSource = !dirty && lastTest?.id === run && lastTest?.revision === workflow.revision ? lastTest : undefined;
 
@@ -92,7 +101,7 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
         <span className="wf-status">{dirty ? "Unsaved draft" : `Draft ${workflow.revision}`}</span>
         <button className="wf-button" type="button" onClick={exportGraph}><Download size={15} /> Export</button>
         <button className="wf-button" disabled={busy || !dirty} type="button" onClick={() => void perform(save)}><Save size={15} /> Save draft</button>
-        <button className="wf-button" disabled={busy || !graph.nodes.length} type="button" onClick={() => void perform(async () => {
+        <button className="wf-button" disabled={busy || test.pending || !graph.nodes.length} type="button" onClick={() => void perform(async () => {
           await save(); setModal("test");
         })}><Play size={15} /> Test run</button>
         {admin && <button className="wf-button wf-primary" disabled={busy || !graph.nodes.length} type="button"
@@ -106,10 +115,21 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
     </nav>
     {error && <p className="wf-banner wf-error" role="alert">{error}</p>}
     {saved && <p className="wf-banner wf-muted" role="status">{saved}</p>}
+    {test.pending && <div className="wf-banner wf-stack">
+      <p role="status" className="wf-muted">{test.sending ? "Waiting for the test receipt…" : (
+        <>{test.canReplay ? "Recovery retries the original test with the same key." : "Recovery checks the gateway for the original test receipt."}
+          {" "}Check Runs before dismissing.</>
+      )}</p>
+      {test.error && <p role="alert" className="wf-error">{test.error}</p>}
+      <div className="wf-actions">
+        <button className="wf-button" type="button" disabled={test.sending} onClick={test.recover}>Recover test receipt</button>
+        <button className="wf-button" type="button" disabled={test.sending} onClick={test.dismiss}>Dismiss recovery</button>
+      </div>
+    </div>}
     {view === "build" && <Canvas workflowId={workflow.id} graph={graph} capabilities={capabilities} outputCatalog={outputCatalog}
       onChange={(next) => { setGraph(next); setSaved(""); }} />}
-    {view === "runs" && <Runs scope={scope} id={workflow.id} graph={workflow.draft} selected={run} onSelect={(id) => openView("runs", id)}
-      onReuse={reuseSource ? () => setModal("reuse") : undefined} />}
+    {view === "runs" && <Runs key={runListRevision} scope={scope} id={workflow.id} graph={workflow.draft}
+      selected={run} onSelect={(id) => openView("runs", id)} onReuse={reuseSource && !test.pending ? () => setModal("reuse") : undefined} />}
     {view === "endpoint" && <Endpoint scope={scope} workflow={workflow} admin={admin} onUpdate={(next) => {
       setWorkflow(next);
       if (!dirty) setGraph(next.draft);
@@ -117,13 +137,12 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
     {(modal === "test" || modal === "reuse" && reuseSource) && <TestDialog graph={workflow.draft}
       priorInputs={modal === "reuse" ? reuseSource?.inputs : undefined}
       priorClientRef={modal === "reuse" ? reuseSource?.clientRef : undefined}
-      onUpload={(file, type, digest) => workflowApi.upload(scope, workflow.id, file, type, digest)}
-      onClose={() => setModal(undefined)} onRun={async (inputs, key, clientRef) => {
-      const launched = await workflowApi.test(scope, workflow, inputs, key, {
-        reuseRunId: modal === "reuse" ? reuseSource?.id : undefined, clientRef,
+      onUpload={(file, type, digest, signal) => workflowApi.upload(scope, workflow.id, file, type, digest, signal)}
+      onClose={() => setModal(undefined)} onRun={async (inputs, clientRef) => {
+      await test.start({
+        revision: workflow.revision, inputs, reuse_run_id: modal === "reuse" ? reuseSource?.id : undefined, client_ref: clientRef,
       });
-      setLastTest({ id: launched.id, revision: workflow.revision, inputs, clientRef });
-      openView("runs", launched.id); setModal(undefined);
+      setModal((previous) => previous === "test" || previous === "reuse" ? undefined : previous);
     }} />}
     {modal === "publish" && <Dialog title="Publish workflow" onClose={() => setModal(undefined)}>
       <div className="wf-stack">
@@ -138,7 +157,7 @@ function Editor({ scope, initial, capabilities, admin, onBack }: {
   </div>;
 }
 
-function Library({ scope, admin }: { scope: ProjectScope; admin: boolean }) {
+function Library({ scope, actor, admin }: { scope: ProjectScope; actor: string; admin: boolean }) {
   const [capabilities, setCapabilities] = useState<Capabilities>();
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>();
   const [params, setParams] = useSearchParams();
@@ -206,7 +225,7 @@ function Library({ scope, admin }: { scope: ProjectScope; admin: boolean }) {
   }
 
   if (selection?.workflow && capabilities) {
-    return <Editor key={selection.workflow.id} scope={scope} initial={selection.workflow} capabilities={capabilities} admin={admin}
+    return <Editor key={selection.workflow.id} scope={scope} actor={actor} initial={selection.workflow} capabilities={capabilities} admin={admin}
       onBack={(updated) => {
         setWorkflows((list) => list?.map((item) => item.id === updated.id ? updated : item));
         setOpened(undefined);
@@ -270,5 +289,7 @@ function Library({ scope, admin }: { scope: ProjectScope; admin: boolean }) {
 
 export default function WorkflowsPage() {
   const { scope, project } = useProject();
-  return scope ? <Library key={`${scope.account_id}/${scope.project_id}`} scope={scope} admin={project?.role === "admin"} /> : <ProjectStatus />;
+  const { user } = useAuth();
+  return scope && user ? <Library key={`${user.id}/${scope.account_id}/${scope.project_id}`} scope={scope} actor={user.id}
+    admin={project?.role === "admin"} /> : <ProjectStatus />;
 }

@@ -43,13 +43,14 @@ export function TestDialog({ graph, priorInputs, priorClientRef, onClose, onUplo
   priorInputs?: Record<string, DraftInvocationInput>;
   priorClientRef?: string;
   onClose: () => void;
-  onUpload: (file: File, type: string, digest: string) => Promise<UploadReference>;
-  onRun: (inputs: Record<string, DraftInvocationInput>, key: string, clientRef?: string) => Promise<void>;
+  onUpload: (file: File, type: string, digest: string, signal: AbortSignal) => Promise<UploadReference>;
+  onRun: (inputs: Record<string, DraftInvocationInput>, clientRef?: string) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [sources, setSources] = useState<Partial<Record<string, MediaSource>>>({});
-  const intent = useRef<{ serialized: string; key: string } | undefined>(undefined);
+  const preparing = useRef<AbortController | null>(null);
+  useEffect(() => () => preparing.current?.abort(), []);
   const inputs = Object.entries(graph.inputs);
   const optional = inputs.filter(([, input]) => input.default !== null);
   const sourceFor = (name: string) => sources[name] ?? (priorArtifact(priorInputs?.[name]) ? "artifact" : "upload");
@@ -109,6 +110,9 @@ export function TestDialog({ graph, priorInputs, priorClientRef, onClose, onUplo
   return <Dialog title={priorInputs ? "Test with reused steps" : "Test draft"} onClose={onClose}>
     <form className="wf-stack" onSubmit={async (event) => {
       event.preventDefault();
+      if (preparing.current) return;
+      const controller = new AbortController();
+      preparing.current = controller;
       const form = new FormData(event.currentTarget);
       setBusy(true); setError("");
       try {
@@ -156,15 +160,17 @@ export function TestDialog({ graph, priorInputs, priorClientRef, onClose, onUplo
           }
         }
         for (const { name, file, type } of files) {
-          const { upload_id } = await onUpload(file, type, await fileDigest(file));
+          const digest = await fileDigest(file);
+          controller.signal.throwIfAborted();
+          const { upload_id } = await onUpload(file, type, digest, controller.signal);
           values[name] = { upload_id };
         }
-        const serialized = JSON.stringify([values, clientRef]);
-        if (intent.current?.serialized !== serialized) intent.current = { serialized, key: crypto.randomUUID() };
-        await onRun(values, intent.current.key, clientRef);
+        if (!controller.signal.aborted) await onRun(values, clientRef);
       } catch (failure) {
-        setError(failure instanceof Error ? failure.message : errorMessage(failure));
-        setBusy(false);
+        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : errorMessage(failure));
+      } finally {
+        preparing.current = null;
+        if (!controller.signal.aborted) setBusy(false);
       }
     }}>
       <p className="wf-muted">{priorInputs

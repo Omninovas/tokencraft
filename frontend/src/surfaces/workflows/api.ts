@@ -1,4 +1,5 @@
-import { gatewayRequest, withProject, type ProjectScope } from "@/lib/gateway";
+import { ApiError } from "@/lib/api";
+import { gatewayRequest, lookupGatewayReceipt, withProject, type ProjectScope } from "@/lib/gateway";
 import type { AppKey, Capabilities, DraftInvocationInput, Graph, InvocationInput, IssuedKey, Permission, ProposedStep, Receipt, Release, Run, RunSummary, ToolBinding, UploadReference, Workflow, WorkflowRequestParent, WorkflowSummary } from "./types";
 
 const scopeSuffix = (scope: ProjectScope) => `?account_id=${encodeURIComponent(scope.account_id)}`;
@@ -16,6 +17,20 @@ export function workflowOutputPath(scope: ProjectScope, workflow: string, run: s
 
 function write(body: object, method = "POST", extra?: HeadersInit): RequestInit {
   return { method, headers: { "Content-Type": "application/json", ...extra }, body: JSON.stringify(body) };
+}
+
+export type DraftTest = {
+  revision: number;
+  inputs: Record<string, DraftInvocationInput>;
+  reuse_run_id?: string;
+  client_ref?: string;
+};
+
+function draftRunId(receipt: Receipt | null) {
+  if (receipt?.workflow_version !== null || typeof receipt.id !== "string" || !/^wfr_[0-9a-hjkmnp-tv-z]{26}$/.test(receipt.id)) {
+    throw new ApiError(0, "receipt_unavailable", "The gateway did not return a complete test receipt.");
+  }
+  return receipt.id;
 }
 
 export const workflowApi = {
@@ -44,16 +59,22 @@ export const workflowApi = {
     `${consoleRoot(scope, workflow.id)}/activation${scopeSuffix(scope)}`,
     write({ expected_version: workflow.active_version, version, paused }),
   ),
-  upload: (scope: ProjectScope, workflow: string, file: File, type: string, sha256: string) =>
+  upload: (scope: ProjectScope, workflow: string, file: File, type: string, sha256: string, signal: AbortSignal) =>
     gatewayRequest<UploadReference & { expires_at: string }>(
       `${workflowEndpoint(scope, workflow)}/uploads${scopeSuffix(scope)}`,
-      { method: "POST", headers: { "Content-Type": type, "X-TokenCraft-Content-Sha256": sha256 }, body: file },
+      { method: "POST", headers: { "Content-Type": type, "X-TokenCraft-Content-Sha256": sha256 }, body: file, signal },
     ),
-  test: (scope: ProjectScope, workflow: Workflow, inputs: Record<string, DraftInvocationInput>,
-    idempotencyKey: string, options?: { reuseRunId?: string; clientRef?: string }) =>
-    gatewayRequest<Receipt>(`${consoleRoot(scope, workflow.id)}/test-runs${scopeSuffix(scope)}`,
-      write({ revision: workflow.revision, inputs, reuse_run_id: options?.reuseRunId, client_ref: options?.clientRef },
-        "POST", { "Idempotency-Key": idempotencyKey })),
+  async test(scope: ProjectScope, workflow: string, draft: DraftTest, key: string, signal: AbortSignal) {
+    const receipt = await gatewayRequest<Receipt>(`${consoleRoot(scope, workflow)}/test-runs${scopeSuffix(scope)}`, {
+      ...write(draft, "POST", { "Idempotency-Key": key }), signal, redirect: "error",
+    });
+    return draftRunId(receipt);
+  },
+  async testReceipt(scope: ProjectScope, workflow: string, key: string, signal: AbortSignal) {
+    const lookup = await lookupGatewayReceipt(`${consoleRoot(scope, workflow)}/test-runs/receipt${scopeSuffix(scope)}`, key, signal);
+    if (lookup.state !== "found") return lookup;
+    return { state: "found" as const, id: draftRunId(await lookup.response.json()) };
+  },
   requestParent: (scope: ProjectScope, request: string, signal?: AbortSignal) =>
     gatewayRequest<WorkflowRequestParent | null>(
       `${projectRoot(scope)}/workflow-activity/parents/${encodeURIComponent(request)}${scopeSuffix(scope)}`, { signal }),

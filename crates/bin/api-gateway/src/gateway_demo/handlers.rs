@@ -327,13 +327,7 @@ pub async fn recover_receipt(
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let (request, checked_at) = requests::recover_receipt(&state.pool, &access, idempotency_key(&headers)?).await?;
     let Some(mut request) = request else {
-        let mut response = ApiError::NotFound("request receipt is unavailable".into()).into_response();
-        response.headers_mut().insert(
-            RECEIPT_CHECKED_AT_HEADER,
-            HeaderValue::from_str(&checked_at.to_rfc3339())
-                .map_err(|_| ApiError::Internal("invalid receipt lookup time".into()))?,
-        );
-        return Ok(response);
+        return missing_receipt(checked_at);
     };
     if session {
         let scope = access.scope();
@@ -343,6 +337,16 @@ pub async fn recover_receipt(
         );
     }
     Ok(receipt(request, true)?.into_response())
+}
+
+pub(super) fn missing_receipt(checked_at: DateTime<Utc>) -> ApiResult<Response> {
+    let mut response = ApiError::NotFound("request receipt is unavailable".into()).into_response();
+    response.headers_mut().insert(
+        RECEIPT_CHECKED_AT_HEADER,
+        HeaderValue::from_str(&checked_at.to_rfc3339())
+            .map_err(|_| ApiError::Internal("invalid receipt lookup time".into()))?,
+    );
+    Ok(response)
 }
 
 #[utoipa::path(

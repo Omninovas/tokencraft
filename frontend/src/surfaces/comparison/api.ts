@@ -1,4 +1,4 @@
-import { gatewayRequest as request, gatewayResponse, isGatewayEndpointUnavailable, isProviderId, type ProjectScope, type Provider } from "@/lib/gateway";
+import { gatewayRequest as request, gatewayResponse, isGatewayEndpointUnavailable, isProviderId, lookupGatewayReceipt, type ProjectScope, type Provider } from "@/lib/gateway";
 import { ApiError } from "@/lib/api";
 import { parseRetryAfter } from "@/lib/retryAfter";
 import type { DataHandling, DataRequirements, PolicyResolution, PolicySetting } from "@/lib/routing-policy";
@@ -492,16 +492,9 @@ export const comparisonApi = {
     return id;
   },
   async lookupReceipt(scope: ProjectScope, key: string, signal: AbortSignal) {
-    const response = await gatewayResponse(`/v1/requests/receipt?${new URLSearchParams(scope)}`, {
-      headers: { "Idempotency-Key": key }, cache: "no-store", redirect: "error", signal,
-    }, [400, 404]);
-    if (!response.ok) {
-      const checkedAt = response.headers.get("TokenCraft-Receipt-Checked-At");
-      void response.body?.cancel().catch(() => undefined);
-      return response.status === 404 && checkedAt && Number.isFinite(Date.parse(checkedAt))
-        ? { state: "missing" as const } : { state: "unavailable" as const };
-    }
-    const id = await readModelReceipt(response);
+    const lookup = await lookupGatewayReceipt(`/v1/requests/receipt?${new URLSearchParams(scope)}`, key, signal);
+    if (lookup.state !== "found") return lookup;
+    const id = await readModelReceipt(lookup.response);
     if (!id) throw new ApiError(0, "receipt_unavailable", "The gateway did not return a complete receipt.");
     return { state: "found" as const, id };
   },

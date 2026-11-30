@@ -856,6 +856,7 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
     manage = f"{base}/workflows/{workflow}"
     uploads = f"{base}/workflow-endpoints/{workflow}/uploads{query}"
     trials = manage + "/test-runs" + query
+    receipts = manage + "/test-runs/receipt" + query
     document, _ = call(port, manage + query, 200, headers=owner)
     revision, version = document["revision"], document["active_version"]
 
@@ -894,18 +895,21 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
     def logout(session):
         call(peer, "/v1/auth/logout", 200, method="POST", headers=session)
 
+    def wait_for_lock(marker):
+        end = monotonic() + 5
+        while query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                       "AND query LIKE '%' || :'marker' || '%'", marker=marker) != "1":
+            if monotonic() >= end:
+                raise AssertionError(f"Browser workflow request did not wait on {marker}")
+            sleep(0.04)
+
     def blocked(session, method, path, body, lock, marker, *, headers=None, change=None):
         before = state()
         with ThreadPoolExecutor(max_workers=1) as tasks:
             with lock:
                 result = tasks.submit(call, port, path, 403 if change else 401, method=method, body=body,
                                       headers={**session, **(headers or {})}, timeout=12)
-                end = monotonic() + 5
-                while query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                               "AND query LIKE '%' || :'marker' || '%'", marker=marker) != "1":
-                    if monotonic() >= end:
-                        raise AssertionError(f"Browser workflow write did not wait on {marker}")
-                    sleep(0.04)
+                wait_for_lock(marker)
                 if change:
                     change()
                 else:
@@ -931,10 +935,31 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
     media, _ = call(port, uploads, 201, method="POST", body=png, headers={**member, **file_headers})
     trial = {"revision": revision, "inputs": {"image": {"upload_id": media["upload_id"]}}}
     retry = {"Idempotency-Key": token_hex(16)}
-    quota_lock = hold_rows("SELECT credit FROM gateway_submission_limits WHERE account_id = :'id' FOR UPDATE", id=account)
-    blocked(member, "POST", trials, trial, quota_lock, "gateway_consume_submission_credit", headers=retry)
+    quota_query = "SELECT credit FROM gateway_submission_limits WHERE account_id = :'id' FOR UPDATE"
+    quota_marker = "gateway_consume_submission_credit"
+    blocked(member, "POST", trials, trial, hold_rows(quota_query, id=account), quota_marker, headers=retry)
     member = login()
-    admitted, _ = call(port, trials, 202, method="POST", body=trial, headers={**member, **retry})
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        with hold_rows(quota_query, id=account):
+            admitted = tasks.submit(call, port, trials, 202, method="POST", body=trial,
+                                    headers={**member, **retry}, timeout=12)
+            wait_for_lock(quota_marker)
+            recovered = tasks.submit(call, peer, receipts, 200, headers={**member, **retry}, timeout=12)
+            wait_for_lock(locked_workflow)
+        admitted, _ = admitted.result(timeout=10)
+        recovered, response = recovered.result(timeout=10)
+    assert recovered == {**admitted, "replayed": True}
+    assert response["Location"] == admitted["status_url"]
+    assert_private_response(response)
+    snapshot = state()
+    call(peer, receipts, 401, headers=retry)
+    _, missing = call(peer, receipts, 404, headers={**owner, **retry})
+    assert_private_response(missing)
+    assert datetime.fromisoformat(missing["TokenCraft-Receipt-Checked-At"]).utcoffset() is not None
+    assert state() == snapshot
+    blocked(member, "GET", receipts, None, workflow_lock(), locked_workflow, headers=retry)
+    member = login()
+    print("PASS draft receipt lookup waited for admission, kept quota and budget unchanged, and enforced the current actor")
     blocked(member, "POST", trials, trial, workflow_lock(), locked_workflow, headers=retry)
     member = login()
     replay, _ = call(peer, trials, 200, method="POST", body=trial, headers={**member, **retry})

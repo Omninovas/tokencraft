@@ -52,6 +52,17 @@ export async function gatewayRequest<T>(path: string, init?: RequestInit): Promi
   return response.status === 204 ? undefined as T : response.json() as Promise<T>;
 }
 
+export async function lookupGatewayReceipt(path: string, key: string, signal: AbortSignal) {
+  const response = await gatewayResponse(path, {
+    headers: { "Idempotency-Key": key }, cache: "no-store", redirect: "error", signal,
+  }, [400, 404]);
+  if (response.ok) return { state: "found" as const, response };
+  const checkedAt = response.headers.get("TokenCraft-Receipt-Checked-At");
+  void response.body?.cancel().catch(() => undefined);
+  return response.status === 404 && checkedAt && Number.isFinite(Date.parse(checkedAt))
+    ? { state: "missing" as const } : { state: "unavailable" as const };
+}
+
 export function errorMessage(error: unknown) {
   return error instanceof ApiError ? error.message : "Something went wrong. Try again.";
 }

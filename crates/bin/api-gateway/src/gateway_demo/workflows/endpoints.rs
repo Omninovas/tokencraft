@@ -345,20 +345,20 @@ fn run_url(path: &WorkflowPath, run: &WorkflowRunId) -> String {
 }
 
 fn receipt(
-    args: &Admit<'_>,
+    scope: db::Scope<'_>,
     id: WorkflowRunId,
     workflow_version: Option<i32>,
     replayed: bool,
 ) -> ApiResult<Response> {
     let mut status_url = run_url(
         &WorkflowPath {
-            project: args.scope.project.clone(),
-            workflow: args.scope.workflow.clone(),
+            project: scope.project.clone(),
+            workflow: scope.workflow.clone(),
         },
         &id,
     );
-    if matches!(args.origin, Origin::Test { .. }) {
-        status_url.push_str(&format!("?account_id={}", args.scope.account));
+    if workflow_version.is_none() {
+        status_url.push_str(&format!("?account_id={}", scope.account));
     }
     let location = HeaderValue::from_str(&status_url).map_err(|_| runner::unavailable())?;
     let response = Receipt {
@@ -440,7 +440,7 @@ async fn admit(
                 "the idempotency key belongs to a different invocation".into(),
             ));
         }
-        return receipt(&args, replay.id, replay.version, true);
+        return receipt(args.scope, replay.id, replay.version, true);
     }
     if ::db::admission_control::lock_and_read_pause(&mut tx).await? {
         return Err(ApiError::AdmissionsPaused);
@@ -548,7 +548,7 @@ async fn admit(
         return Err(ApiError::SubmissionRateLimit(retry_after));
     }
     tx.commit().await?;
-    receipt(&args, id, version, false)
+    receipt(args.scope, id, version, false)
 }
 
 pub(super) async fn upload(
@@ -680,6 +680,38 @@ pub(super) async fn test(
         input.reuse_run_id,
     )
     .await
+}
+
+pub(super) async fn test_receipt(
+    State(state): State<AppState>,
+    auth: AuthContext,
+    Query(query): Query<ConsoleQuery>,
+    Path(path): Path<WorkflowPath>,
+    headers: HeaderMap,
+    Extension(security): Extension<Arc<Security>>,
+) -> ApiResult<Response> {
+    let project = Project { pool: &state.pool, auth: &auth, query: &query, project: &path.project };
+    project.authorize(false).await?;
+    let key = handlers::idempotency_key(&headers)?;
+    if !requests::valid_idempotency_key(key) {
+        return Err(ApiError::BadRequest("invalid Idempotency-Key".into()));
+    }
+    let digest = security.digest(key.as_bytes());
+    let scope = project.scope(&path.workflow);
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    project.lock_subject(&mut tx).await?;
+    // Admission holds the workflow row until commit. Read the receipt after that lock and recheck the session.
+    db::lock_workflow(&mut *tx, scope).await?.ok_or_else(management::missing)?;
+    project.lock_write(&mut tx, false).await?;
+    let checked_at = Utc::now();
+    let replay = db::find_replay(&mut *tx, db::ReplayLookup {
+        scope, actor: auth.user.id.as_str(), digest: &digest,
+    }).await?;
+    tx.commit().await?;
+    match replay.filter(|run| run.version.is_none()) {
+        Some(run) => receipt(scope, run.id, None, true),
+        None => handlers::missing_receipt(checked_at),
+    }
 }
 
 pub(super) async fn list_runs(

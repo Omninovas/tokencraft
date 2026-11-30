@@ -148,6 +148,10 @@ pub(super) fn router(security: Arc<Security>) -> Router<AppState> {
             post(endpoints::test),
         )
         .route(
+            "/v1/projects/:project/workflows/:workflow/test-runs/receipt",
+            get(endpoints::test_receipt),
+        )
+        .route(
             "/v1/projects/:project/workflows/:workflow/runs",
             get(endpoints::list_runs),
         )
