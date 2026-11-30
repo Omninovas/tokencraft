@@ -47,6 +47,8 @@ If a draft test loses its response, use **Recover test receipt**. While the edit
 
 A signed-in project developer or admin can look up their own draft receipt with `GET /v1/projects/{project_id}/workflows/{workflow_id}/test-runs/receipt?account_id={account_id}` and the original `Idempotency-Key` header. A found receipt points to the original run. A `404` with `TokenCraft-Receipt-Checked-At` reports when the gateway checked after acquiring the workflow admission lock.
 
+For `503 receipt_recovery_busy`, wait the number of seconds in `Retry-After` and retry the same lookup with the original key. The console retries one hinted lookup within its deadline.
+
 Workflow versions pin the graph. The backend checkpoints runs under database leases and replays child admission using a stable step key. Each generation step passes the current project allocation and provider policy checks. Each tool step pins a reviewed project binding and an operation revision. Media results are accessed under the workflow's existing project and app scope.
 
 Admission reserves the sum of the generation step caps in the current UTC month. That reservation counts toward organization and project estimate budgets and toward the published app’s client budget, if configured. A run that exceeds a budget returns `409 monthly_budget_exceeded` before any step is admitted. As each child is admitted, its estimated spend moves from the run reservation into that request’s budget record in the same transaction. A run ending releases its unused reservation. Child requests keep their existing accounting and use the parent’s UTC month even across a month boundary. Runs already admitted before schema 76 continue using individual child admission for budget accounting.

@@ -705,16 +705,20 @@ pub(super) async fn test_receipt(
     }
     let digest = security.digest(key.as_bytes());
     let scope = project.scope(&path.workflow);
-    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    project.lock_subject(&mut tx).await?;
-    // Admission holds the workflow row until commit. Read the receipt after that lock and recheck the session.
-    db::lock_workflow(&mut *tx, scope).await?.ok_or_else(management::missing)?;
-    project.lock_write(&mut tx, false).await?;
-    let checked_at = Utc::now();
-    let replay = db::find_replay(&mut *tx, db::ReplayLookup {
-        scope, actor: auth.user.id.as_str(), digest: &digest,
+    let (replay, checked_at) = super::super::read_capacity::within_receipt_deadline(async {
+        let mut read = super::super::read_capacity::begin_receipt_read(&state.pool).await?;
+        let tx = read.transaction();
+        project.lock_subject(tx).await?;
+        // Admission holds the workflow row until commit. Check the session and then read the receipt.
+        db::lock_workflow(&mut **tx, scope).await?.ok_or_else(management::missing)?;
+        project.lock_write(tx, false).await?;
+        let checked_at = Utc::now();
+        let replay = db::find_replay(&mut **tx, db::ReplayLookup {
+            scope, actor: auth.user.id.as_str(), digest: &digest,
+        }).await?;
+        read.finish().await?;
+        Ok((replay, checked_at))
     }).await?;
-    tx.commit().await?;
     match replay.filter(|run| run.version.is_none()) {
         Some(run) => receipt(scope, run.id, None, true),
         None => handlers::missing_receipt(checked_at),

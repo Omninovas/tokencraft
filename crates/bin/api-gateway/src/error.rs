@@ -58,6 +58,7 @@ pub enum ApiError {
   ModelReviewsBusy,
   ArtifactDownloadCapacity,
   InputAssetCapacity,
+  ReceiptRecoveryBusy,
   PasswordCapacity,
   ImageCapacity,
   NotImplemented(String),
@@ -82,6 +83,7 @@ impl ApiError {
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity
+      | Self::ReceiptRecoveryBusy
       | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
       | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy
       | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -115,6 +117,7 @@ impl ApiError {
       Self::ModelReviewsBusy => "model_reviews_busy",
       Self::ArtifactDownloadCapacity => "artifact_download_capacity",
       Self::InputAssetCapacity => "input_asset_capacity",
+      Self::ReceiptRecoveryBusy => "receipt_recovery_busy",
       Self::PasswordCapacity => "password_capacity",
       Self::ImageCapacity => "image_processing_capacity",
       Self::NotImplemented(_) => "not_implemented",
@@ -143,6 +146,7 @@ impl ApiError {
       Self::ModelReviewsBusy => "Community reviews are busy. Try again in 2 seconds.",
       Self::ArtifactDownloadCapacity => ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE,
       Self::InputAssetCapacity => "Input asset reads are busy. Retry with the same idempotency key.",
+      Self::ReceiptRecoveryBusy => "Receipt recovery is busy. Retry the lookup with the same idempotency key.",
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
       Self::BadRequest(m)
@@ -168,7 +172,7 @@ impl ApiError {
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
       Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity | Self::PasswordCapacity
       | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity
-      | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy => {
+      | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy | Self::ReceiptRecoveryBusy => {
         Some(HeaderValue::from_static("2"))
       }
       _ => None,

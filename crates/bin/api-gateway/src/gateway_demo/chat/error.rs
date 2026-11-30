@@ -184,7 +184,8 @@ impl From<ApiError> for ChatError {
             ),
             ApiError::UsageCapacity | ApiError::UsageReportTimeout
             | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout
-            | ApiError::RoutingEvidenceBusy | ApiError::ModelReviewsBusy | ApiError::InputAssetCapacity => (
+            | ApiError::RoutingEvidenceBusy | ApiError::ModelReviewsBusy | ApiError::InputAssetCapacity
+            | ApiError::ReceiptRecoveryBusy => (
                 error.status(), error.code(), error.message().into(),
             ),
             ApiError::ExportCapacity => (

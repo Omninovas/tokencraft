@@ -317,6 +317,8 @@ pub(super) fn receipt(request: AcceptedRequest, replay: bool) -> ApiResult<(Stat
         (status = 200, description = "The original request receipt.", body = AcceptedRequest),
         (status = 404, description = "No receipt found for this key and scope.", body = crate::error::GatewayError,
             headers(("TokenCraft-Receipt-Checked-At" = String, description = "Gateway lookup time in RFC 3339 after any matching in-flight admission finished."))),
+        (status = 503, description = "Receipt recovery is busy. Retry the same lookup.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying with the same scope and idempotency key."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]

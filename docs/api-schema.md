@@ -115,6 +115,8 @@ In Playground and Compare, use **Recover receipt** if the original submission ma
 
 API clients can make this read with `GET /v1/requests/receipt`, the original `Idempotency-Key` header, and the same scoped identity. When the scoped lookup returns 404 with `TokenCraft-Receipt-Checked-At`, no admission was visible at the reported gateway time after any matching in-flight admission finished.
 
+A busy lookup returns `503 receipt_recovery_busy` with `Retry-After`. Keep the original key and retry the same lookup after the delay. The console retries one hinted lookup within its deadline.
+
 ### Quote with a private input asset
 
 Read `capabilities` in `GET /v1/catalog/models/scoped` to discover the operations behind a model alias. Each capability describes input roles, accepted media types and limits, and the output settings an offer can honor. Quote candidates include the matched capability and `applied_output` when you request an operation.

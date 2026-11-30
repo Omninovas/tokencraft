@@ -93,9 +93,14 @@ export function gatewayRoutingPreview<T>(path: string, init: RequestInit): Promi
 }
 
 export async function lookupGatewayReceipt(path: string, key: string, signal: AbortSignal) {
-  const response = await gatewayResponse(path, {
-    headers: { "Idempotency-Key": key }, cache: "no-store", redirect: "error", signal,
-  }, [400, 404]);
+  const timeout = 8_000;
+  const lookupSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+  const response = await readGatewayWithBackoff(
+    () => gatewayResponse(path, {
+      headers: { "Idempotency-Key": key }, cache: "no-store", redirect: "error", signal: lookupSignal,
+    }, [400, 404]),
+    { backoff: { current: undefined }, expiresAt: performance.now() + timeout, signal: lookupSignal },
+  );
   if (response.ok) return { state: "found" as const, response };
   const checkedAt = response.headers.get("TokenCraft-Receipt-Checked-At");
   void response.body?.cancel().catch(() => undefined);

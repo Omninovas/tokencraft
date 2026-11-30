@@ -1005,6 +1005,52 @@ def verify_browser_workflow_writes(port, peer, owner, account, project, workflow
     assert response["Location"] == admitted["status_url"]
     assert_private_response(response)
     snapshot = state()
+    native_key = token_hex(16)
+    native_receipt = f"/v1/requests/receipt?account_id={account}&project_id={project}"
+    native_headers = {**member, "Idempotency-Key": native_key}
+    trial_headers = {**member, **retry}
+    lookups = ((native_receipt, native_headers), (receipts, trial_headers))
+
+    def receipt_waiters():
+        return int(query_db("""
+            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+              AND (query LIKE '%gateway_request_admission:%'
+                   OR query LIKE '%FROM workflows WHERE account_id = %'
+                   OR query LIKE '%FROM users WHERE id = $1 AND deleted_at IS NULL FOR%UPDATE%')
+        """))
+
+    native_lock = hold_rows(
+        "SELECT pg_advisory_xact_lock(hashtextextended('gateway_request_admission:' || "
+        "jsonb_build_array(:'account'::text, :'project'::text, :'actor'::text, :'digest'::text)::text, 0)) AS locked",
+        account=account, project=project, actor=identity["user"]["id"], digest=sha256(native_key.encode()).hexdigest(),
+    )
+    with ThreadPoolExecutor(max_workers=10) as clients:
+        with native_lock, workflow_lock():
+            pending = [clients.submit(call, port, path, 503, headers=headers, timeout=4) for path, headers in lookups]
+            end = monotonic() + 1.5
+            while receipt_waiters() < 2 and monotonic() < end:
+                sleep(0.03)
+            assert receipt_waiters() == 2
+            pending.extend(clients.submit(call, port, path, 503, headers=headers, timeout=4)
+                           for path, headers in lookups * 4)
+            peak = receipt_waiters()
+            for _ in range(5):
+                sleep(0.03)
+                peak = max(peak, receipt_waiters())
+            assert peak == 2, f"{peak} receipt reads waited on the held locks"
+            call(port, "/v1/projects" + query, 200, headers=owner, timeout=2)
+            for read in pending:
+                busy, headers = read.result(timeout=4)
+                assert busy["error"]["code"] == "receipt_recovery_busy"
+                assert headers["Retry-After"] == "2"
+                assert "TokenCraft-Receipt-Checked-At" not in headers and "Location" not in headers
+                assert_private_response(headers)
+    assert call(port, receipts, 200, headers=trial_headers)[0] == recovered
+    _, missing_native = call(port, native_receipt, 404, headers=native_headers)
+    assert datetime.fromisoformat(missing_native["TokenCraft-Receipt-Checked-At"]).utcoffset() is not None
+    assert state() == snapshot
+    print("PASS native and draft receipt reads shared two slots and preserved authoritative recovery")
+
     call(peer, receipts, 401, headers=retry)
     _, missing = call(peer, receipts, 404, headers={**owner, **retry})
     assert_private_response(missing)
@@ -1874,7 +1920,18 @@ def verify_member_submission_authority(port, peer, mcp_port, query_db, hold_rows
                                     lambda: browser_submit(member, key, 403), lambda: grant("billing_viewer"))
     assert denied["error"]["code"] == "forbidden"
     grant("developer")
-    accepted, _ = browser_submit(member, key, 202)
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        with hold_budget(account):
+            admission = tasks.submit(browser_submit, member, key, 202)
+            wait_for_lock("gateway_monthly_budget:")
+            lookup = tasks.submit(call, peer, "/v1/requests/receipt" + query, 200,
+                                  headers={**member, "Idempotency-Key": key}, timeout=4)
+            wait_for_lock("gateway_request_admission:")
+        accepted, _ = admission.result(timeout=10)
+        receipt, headers = lookup.result(timeout=5)
+    assert receipt == accepted and headers["Location"] == accepted["status_url"]
+    assert_private_response(headers)
+    print("PASS native receipt recovery observed an admission committed by another replica")
     _, denied, _ = deny_during_wait(
         account, hold_replay(account, project, user, key), "gateway_request_admission:",
         lambda: browser_submit(member, key, 401),
@@ -1885,6 +1942,13 @@ def verify_member_submission_authority(port, peer, mcp_port, query_db, hold_rows
     reauthenticated = {"Cookie": login["Set-Cookie"].split(";", 1)[0]}
     replay, _ = browser_submit(reauthenticated, key, 200)
     assert replay == accepted
+    _, denied, headers = deny_during_wait(
+        account, hold_replay(account, project, user, key), "gateway_request_admission:",
+        lambda: call(peer, "/v1/requests/receipt" + query, 401, timeout=4,
+                     headers={**reauthenticated, "Idempotency-Key": key}),
+        lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=reauthenticated),
+    )
+    assert denied["error"]["code"] == "unauthorized" and "Location" not in headers
     call(peer, f"/v1/requests/{accepted['id']}/cancel" + query, 200, method="POST", headers=owner, body={})
 
     with ThreadPoolExecutor(max_workers=2) as tasks:

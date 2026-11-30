@@ -1141,15 +1141,18 @@ pub(super) async fn recover_receipt(
     };
     // A lookup must observe any submission already holding this key's admission
     // lock before reporting it missing. Clients can then recover safely after expiry.
-    let mut transaction = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    gateway_requests::lock_admission_key(&mut transaction, key).await?;
-    access.lock_mutation_subject(&mut transaction).await?;
-    access.lock_receipt_authority(&mut transaction).await?;
-    let checked_at = Utc::now();
-    let admission = gateway_requests::find_admission(&mut *transaction, key).await?;
-    transaction.commit().await?;
-    let receipt = admission.map(|row| accepted(row.id, key.scope.project, row.trace_id));
-    Ok((receipt, checked_at))
+    super::read_capacity::within_receipt_deadline(async {
+        let mut read = super::read_capacity::begin_receipt_read(pool).await?;
+        let transaction = read.transaction();
+        gateway_requests::lock_admission_key(&mut **transaction, key).await?;
+        access.lock_mutation_subject(transaction).await?;
+        access.lock_receipt_authority(transaction).await?;
+        let checked_at = Utc::now();
+        let admission = gateway_requests::find_admission(&mut **transaction, key).await?;
+        read.finish().await?;
+        let receipt = admission.map(|row| accepted(row.id, key.scope.project, row.trace_id));
+        Ok((receipt, checked_at))
+    }).await
 }
 
 async fn replay_before_asset_resolution(
