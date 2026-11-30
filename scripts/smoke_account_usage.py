@@ -26,11 +26,33 @@ def rows_by_id(page):
     return {row["id"]: row for row in page["rows"]}
 
 
-def verify_project_credential_authority(port, peer, owner, account, directory, settings):
+def project_fixture_database(directory, settings):
     db = urlsplit(settings["DATABASE_URL"])
     env = dict(settings, PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
                PGPASSWORD=db.password, PGDATABASE=db.path.removeprefix("/"))
     psql = (postgres_bin() / "psql", "-XqwAt", "-v", "ON_ERROR_STOP=1")
+
+    def sql(statement, **bindings):
+        args = [part for name, value in bindings.items() for part in ("-v", f"{name}={value}")]
+        return command(*psql, *args, "-f", "-", cwd=directory, env=env, stdin=statement + ";\n")
+
+    def lock(statement, *, commit=False, **bindings):
+        args = [part for name, value in bindings.items() for part in ("-v", f"{name}={value}")]
+        return hold_database_locks((*psql, *args), directory, env, statement, commit=commit)
+
+    def waiting(marker):
+        deadline = monotonic() + 5
+        while sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                  "AND query LIKE '%' || :'marker' || '%')", marker=marker) != "t":
+            if monotonic() >= deadline:
+                raise AssertionError(f"Project operation did not wait on {marker}")
+            sleep(0.04)
+
+    return sql, lock, waiting
+
+
+def verify_project_credential_authority(port, peer, owner, account, directory, settings):
+    sql, lock, waiting = project_fixture_database(directory, settings)
     scope = "?" + urlencode({"account_id": account})
     project, _ = call(port, "/v1/projects" + scope, 201, method="POST", headers=owner,
                       body={"name": "Project credential authority fixture"})
@@ -46,14 +68,6 @@ def verify_project_credential_authority(port, peer, owner, account, directory, s
     principal = principals + f"/{reserve['principal_id']}"
     key = base + f"/keys/{reserve['id']}" + scope
 
-    def sql(statement, **bindings):
-        args = [part for name, value in bindings.items() for part in ("-v", f"{name}={value}")]
-        return command(*psql, *args, "-f", "-", cwd=directory, env=env, stdin=statement + ";\n")
-
-    def lock(statement, **bindings):
-        args = [part for name, value in bindings.items() for part in ("-v", f"{name}={value}")]
-        return hold_database_locks((*psql, *args), directory, env, statement)
-
     def project_lock():
         return lock("SELECT id FROM gateway_projects WHERE id = :'id' FOR UPDATE\n\\gset", id=project["id"])
 
@@ -68,12 +82,7 @@ def verify_project_credential_authority(port, peer, owner, account, directory, s
         with ThreadPoolExecutor(max_workers=1) as tasks:
             with held:
                 response = tasks.submit(call, port, path, status, method=method, body=body, headers=auth, timeout=15)
-                deadline = monotonic() + 5
-                while sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                          "AND query LIKE '%' || :'marker' || '%')", marker=marker) != "t":
-                    if monotonic() >= deadline:
-                        raise AssertionError(f"Credential handler did not wait on {marker}")
-                    sleep(0.04)
+                waiting(marker)
                 change()
             denied, headers = response.result(timeout=8)
         assert_private_response(headers)
@@ -138,6 +147,133 @@ def verify_project_credential_authority(port, peer, owner, account, directory, s
     call(peer, principal + scope, 204, method="DELETE", headers=owner)
     assert state()[0]["attached_principal_id"] is None
     print("PASS project attachment required a currently live key after waiting and recovered after rotation")
+
+
+def verify_project_grant_authority(port, peer, directory, settings):
+    sql, lock, waiting = project_fixture_database(directory, settings)
+    owner, account, project = provision(port)
+    scope = "?" + urlencode({"account_id": account})
+    projects = "/v1/projects" + scope
+    grants = f"/v1/projects/{project}/grants"
+
+    def join(role):
+        login = {"email": f"project-grant-{token_hex(8)}@example.test", "password": token_hex(24)}
+        invite, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                         body={"email": login["email"], "role": role})
+        user, headers = call(port, "/v1/auth/signup", 201, method="POST", body={**login, "invitation": invite["code"]})
+        return user["user"]["id"], {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}, login
+
+    actor, _, login = join("admin")
+    member, member_auth, _ = join("member")
+    target = grants + f"/{member}" + scope
+    body = {"role": "client_viewer", "client_ref": "studio-grant"}
+
+    def admin_login():
+        _, headers = call(peer, "/v1/auth/login", 200, method="POST", body=login)
+        return {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+
+    def membership(user):
+        return sql("SELECT id FROM account_members WHERE account_id = :'account' AND user_id = :'user'",
+                   account=account, user=user)
+
+    member_id = membership(member)
+    call(port, target, 204, method="PUT", headers=owner, body=body)
+    visible, _ = call(port, projects, 200, headers=member_auth)
+    default, named = visible
+    assert default["is_default"] and default["role"] == "developer"
+    assert (named["id"], named["role"], named["client_ref"]) == (project, "client_viewer", "studio-grant")
+
+    def state():
+        scoped_grants, _ = call(port, grants + scope, 200, headers=owner)
+        counts = sql("""
+            SELECT (SELECT count(*) FROM gateway_projects WHERE account_id = :'account'),
+                   (SELECT count(*) FROM account_audit_logs WHERE account_id = :'account'
+                      AND event IN ('gateway_project_created', 'gateway_project_grant_changed'))
+        """, account=account)
+        return scoped_grants, counts
+
+    def blocked(held, marker, request, change):
+        before = state()
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with held:
+                pending = tasks.submit(request)
+                waiting(marker)
+                change()
+            response, headers = pending.result(timeout=8)
+        assert_private_response(headers)
+        assert state() == before
+        return response
+
+    project_table = "LOCK TABLE gateway_projects IN SHARE MODE;"
+    grant_row = ("SELECT membership_id FROM gateway_project_grants WHERE account_id = :'account' "
+                 "AND project_id = :'project' AND membership_id = :'member' FOR UPDATE\n\\gset")
+    for method, path, value, held, marker in (
+        ("POST", projects, {"name": "Waiting project"}, lock(project_table), "INSERT INTO gateway_projects"),
+        ("GET", projects, None, lock(project_table), "INSERT INTO gateway_projects"),
+        ("PUT", target, {"role": "developer"}, lock(grant_row, account=account, project=project, member=member_id),
+         "INSERT INTO gateway_project_grants"),
+        ("DELETE", target, None, lock(grant_row, account=account, project=project, member=member_id),
+         "DELETE FROM gateway_project_grants WHERE account_id"),
+        ("GET", grants + scope, None, lock("LOCK TABLE gateway_project_grants IN ACCESS EXCLUSIVE MODE;"),
+         'SELECT p.id AS "id: GatewayProjectId"'),
+    ):
+        acting = admin_login()
+        denied = blocked(
+            held, marker,
+            lambda: call(port, path, 401, method=method, headers=acting, body=value, timeout=12),
+            lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=acting),
+        )
+        assert denied["error"]["code"] == "unauthorized"
+
+    acting = admin_login()
+
+    def set_actor_role(role):
+        sql("UPDATE account_members SET role = :'role' WHERE account_id = :'account' AND user_id = :'user'",
+            role=role, account=account, user=actor)
+
+    listed = blocked(lock(project_table), "INSERT INTO gateway_projects",
+                     lambda: call(port, projects, 200, headers=acting, timeout=12),
+                     lambda: set_actor_role("member"))
+    assert listed == [{**default, "role": "developer"}]
+    set_actor_role("admin")
+    print("PASS project creation, grant writes, and access lists rechecked the current session and role")
+
+    replacing, _, _ = join("member")
+    old_membership = membership(replacing)
+    replacement = "mem_0" + token_hex(13)[:25]
+    replace = r"""
+        SELECT id FROM accounts WHERE id = :'account' FOR UPDATE
+        \gset
+        DELETE FROM account_members WHERE id = :'old';
+        INSERT INTO account_members (id, account_id, user_id, role)
+        VALUES (:'replacement', :'account', :'user', 'member');
+    """
+    replace_path = grants + f"/{replacing}" + scope
+    denied = blocked(
+        lock(replace, commit=True, account=account, old=old_membership, replacement=replacement, user=replacing),
+        "AND status = 'active' AND deleted_at IS NULL FOR SHARE",
+        lambda: call(port, replace_path, 404, method="PUT", body=body, headers=owner, timeout=12),
+        lambda: None,
+    )
+    assert denied["error"]["code"] == "not_found" and membership(replacing) == replacement
+    call(port, replace_path, 204, method="PUT", body=body, headers=owner)
+
+    another, _ = call(port, projects, 201, method="POST", headers=owner, body={"name": "Concurrent grant fixture"})
+    another_grant = f"/v1/projects/{another['id']}/grants/{member}{scope}"
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        with lock("LOCK TABLE account_audit_logs IN SHARE MODE;"):
+            grant = tasks.submit(call, port, another_grant, 204, method="PUT", headers=acting, body=body, timeout=12)
+            waiting("INSERT INTO account_audit_logs")
+            remove = tasks.submit(call, peer, f"/v1/accounts/{account}/members/{member}", 200,
+                                  method="DELETE", headers=owner, timeout=12)
+            waiting("DELETE FROM account_members")
+        grant.result(timeout=8)
+        remove.result(timeout=8)
+    assert sql("SELECT count(*) FROM gateway_project_grants WHERE account_id = :'account' AND membership_id = :'id'",
+               account=account, id=member_id) == "0"
+    assert call(port, grants + scope, 200, headers=owner)[0] == [{"user_id": replacing, **body}]
+    call(port, projects, 404, headers=member_auth)
+    print("PASS grants stayed bound to the original membership and removal cleared concurrent grants")
 
 
 def verify(gateway, admin, directory, settings, owner, account, project):
@@ -305,6 +441,7 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         peer_settings = dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}")
         with service("project-credential-peer", [gateway], directory, peer_settings, lambda: ready(peer)):
             verify_project_credential_authority(port, peer, owner, account, directory, settings)
+            verify_project_grant_authority(port, peer, directory, settings)
 
 
 def main():

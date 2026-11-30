@@ -13,3 +13,17 @@ pub async fn delete_grant<'e, E: PgExecutor<'e>>(
     ).execute(exec).await?.rows_affected();
     Ok(rows == 1)
 }
+
+pub async fn delete_member_grants<'e>(
+    exec: impl PgExecutor<'e>,
+    account: &AccountId,
+    membership: &AccountMemberId,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "DELETE FROM gateway_project_grants WHERE account_id = $1 AND membership_id = $2",
+        account.as_str(), membership.as_str(),
+    )
+    .execute(exec)
+    .await?;
+    Ok(())
+}

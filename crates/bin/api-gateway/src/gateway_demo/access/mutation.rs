@@ -167,6 +167,13 @@ pub(in crate::gateway_demo) async fn lock_browser_account_admin(
     account: &AccountId,
 ) -> ApiResult<()> {
     lock_account_role(tx, &auth.user.id, account, MemberRole::ADMINS).await?;
+    lock_browser_session(tx, auth).await
+}
+
+pub(in crate::gateway_demo) async fn lock_browser_session(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+) -> ApiResult<()> {
     lock_session(tx, &auth.user.id, &auth.session_id).await
 }
 
@@ -190,7 +197,7 @@ pub(in crate::gateway_demo) async fn lock_browser_project(
     scope: RequestScope<'_>,
 ) -> ApiResult<gateway_projects::MemberAccess> {
     let project = lock_member_project(tx, scope, &auth.user.id).await?;
-    lock_session(tx, &auth.user.id, &auth.session_id).await?;
+    lock_browser_session(tx, auth).await?;
     Ok(project)
 }
 

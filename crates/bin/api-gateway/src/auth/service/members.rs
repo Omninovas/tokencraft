@@ -27,7 +27,7 @@ pub async fn remove_member(
   ip: Option<&str>,
 ) -> ApiResult<()> {
   let actor = &auth.user;
-  let mut tx = pool.begin().await?;
+  let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
   auth.lock_live_identity(&mut tx).await?;
   let actor_role = lock_account_role(&mut tx, &actor.id, account_id, MemberRole::ADMINS).await?.role;
   if actor.id == *target_user_id {
@@ -44,10 +44,12 @@ pub async fn remove_member(
     return Err(ApiError::Forbidden("only the owner can remove an admin".into()));
   }
 
-  // Keep the write conditional in case another transaction changes the target while it waits.
-  if members::delete_membership_with_role(&mut *tx, account_id, target_user_id, target.role).await? == 0 {
+  // Keep the write conditional in case the membership is changed or replaced while it waits.
+  if members::delete_membership_if_current(&mut *tx, &target).await? == 0 {
     return Err(ApiError::NotFound("that membership has changed or been removed".into()));
   }
+  // This statement also sees grants committed while the membership deletion waited.
+  db_queries::gateway_projects::delete_member_grants(&mut *tx, account_id, &target.id).await?;
   let data = crate::audit_data::AuditData { account_id: Some(account_id.clone()), role: Some(target.role), ..Default::default() }.value();
   user_audit_logs::create_user_audit_log(
     &mut *tx,

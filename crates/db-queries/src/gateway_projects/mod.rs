@@ -22,7 +22,7 @@ mod revoke_principal;
 pub use attached_principal::{attach_principal, attached_principal, detach_principal, lock_project_key};
 pub use create_principal::{create_principal, NewPrincipal};
 pub use create_project::create_project;
-pub use delete_grant::delete_grant;
+pub use delete_grant::{delete_grant, delete_member_grants};
 pub use ensure_default::ensure_default;
 pub use find_credential::find_credential;
 pub use insert_key::{insert_key, NewProjectKey};

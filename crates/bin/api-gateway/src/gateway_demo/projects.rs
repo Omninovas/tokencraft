@@ -6,17 +6,19 @@ use axum::{
 use db_queries::{
     account_audit_logs,
     gateway_projects::{self, ProjectAccess, ProjectFilter, ProjectGrant},
+    members, AccountMember,
 };
 use enums::{AuditEvent, MemberRole};
 use ids::{AccountId, GatewayProjectId, UserId};
 use serde::{Deserialize, Serialize};
+use sqlx::{Postgres, Transaction};
 
 use super::{
-    access::{parse_id, session_projects},
+    access::{self, parse_id},
     requests::validate_client_ref,
 };
 use crate::{
-    authz::require_account_role,
+    authz::{lock_account_role, require_account_role},
     error::{ApiError, ApiResult},
     middleware::AuthContext,
     state::AppState,
@@ -65,7 +67,18 @@ pub async fn list(
     Query(query): Query<OrganizationQuery>,
 ) -> ApiResult<Json<Vec<ProjectView>>> {
     let account = query.account()?;
-    let projects = session_projects(&state.pool, &auth, &account, None, false).await?;
+    require_account_role(&state.pool, &auth.user.id, &account, MemberRole::ALL).await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_subject(&mut tx, &auth, &account).await?;
+    gateway_projects::ensure_default(&mut *tx, &account).await?;
+    let membership = lock_account_role(&mut tx, &auth.user.id, &account, MemberRole::ALL).await?;
+    let projects = gateway_projects::list_projects(&mut *tx, &account, ProjectFilter {
+        membership: Some(&membership.id),
+        admin: MemberRole::ADMINS.contains(&membership.role),
+        ..Default::default()
+    }).await?;
+    access::lock_browser_session(&mut tx, &auth).await?;
+    tx.commit().await?;
     Ok(Json(projects.into_iter().map(ProjectView::from).collect()))
 }
 
@@ -85,7 +98,8 @@ pub async fn create(
     require_account_role(&state.pool, &auth.user.id, &account, MemberRole::ADMINS).await?;
     let name = validate_name(&input.name)?;
     let id = GatewayProjectId::generate();
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_subject(&mut tx, &auth, &account).await?;
     gateway_projects::create_project(&mut *tx, &account, &id, name).await?;
     audit(
         &mut tx,
@@ -96,6 +110,7 @@ pub async fn create(
         id.as_str(),
     )
     .await?;
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -149,6 +164,7 @@ pub async fn grants(
 ) -> ApiResult<Json<Vec<GrantView>>> {
     let (account, project) = managed_project(&state, &auth, &query, &raw).await?;
     let rows = gateway_projects::list_grants(&state.pool, &account, &project.id).await?;
+    access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(
         rows.into_iter()
             .map(|row| GrantView {
@@ -174,7 +190,7 @@ pub async fn set_grant(
         ));
     }
     let user = parse_id(&user, "user_id")?;
-    let membership = db_queries::members::find_membership(&state.pool, &account, &user)
+    let membership = members::find_membership(&state.pool, &account, &user)
         .await?
         .ok_or_else(|| ApiError::NotFound("member not found".into()))?;
     validate_client_ref(input.client_ref.as_deref())?;
@@ -184,7 +200,9 @@ pub async fn set_grant(
         ));
     }
 
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_subject(&mut tx, &auth, &account).await?;
+    lock_grantee(&mut tx, &membership).await?;
     gateway_projects::put_grant(
         &mut *tx,
         ProjectGrant {
@@ -205,6 +223,7 @@ pub async fn set_grant(
         project.id.as_str(),
     )
     .await?;
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -217,10 +236,12 @@ pub async fn revoke_grant(
 ) -> ApiResult<StatusCode> {
     let (account, project) = managed_project(&state, &auth, &query, &raw).await?;
     let user = parse_id(&user, "user_id")?;
-    let membership = db_queries::members::find_membership(&state.pool, &account, &user)
+    let membership = members::find_membership(&state.pool, &account, &user)
         .await?
         .ok_or_else(|| ApiError::NotFound("member not found".into()))?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access::lock_browser_subject(&mut tx, &auth, &account).await?;
+    lock_grantee(&mut tx, &membership).await?;
     if gateway_projects::delete_grant(&mut *tx, &account, &project.id, &membership.id).await? {
         audit(
             &mut tx,
@@ -232,8 +253,18 @@ pub async fn revoke_grant(
         )
         .await?;
     }
+    access::lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Serialize grant changes with removal of this membership and its grants.
+async fn lock_grantee(tx: &mut Transaction<'_, Postgres>, expected: &AccountMember) -> ApiResult<()> {
+    members::lock_active_membership(tx, &expected.account_id, &expected.user_id)
+        .await?
+        .filter(|current| current.id == expected.id)
+        .ok_or_else(|| ApiError::NotFound("member not found".into()))?;
+    Ok(())
 }
 
 pub async fn managed_project(

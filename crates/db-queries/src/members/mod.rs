@@ -13,7 +13,7 @@ mod list_memberships_with_accounts;
 mod lock_active_membership;
 
 pub use create_membership::create_membership;
-pub use delete_membership::{delete_membership, delete_membership_with_role};
+pub use delete_membership::{delete_membership, delete_membership_if_current};
 pub use find_membership::{find_active_membership, find_membership};
 pub use list_members_of_account::{list_members_of_account, AccountMemberDetail};
 pub use list_memberships_for_user::list_memberships_for_user;
