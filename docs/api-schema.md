@@ -73,6 +73,8 @@ Use `group_by=api_key` on `GET /v1/usage` for usage under each service principal
 
 Request history includes `api_key_ref` and `credential_id` when known. A rotated project key shares its service principal with its predecessor. Replaying a request keeps the credential from the original admission. Historical project-key requests remain attributed to the principal and omit the exact credential when the gateway did not record it.
 
+MCP clients can group `get_usage` by `api_key`, then pass the group key as `api_key_ref` to `list_requests`. Add `client_ref` or `credential_id` to narrow the results. `list_requests` and `get_request` include the attribution fields when available. Discover the supported filters in `tools/list`. The OAuth grant selects the account and project, and subsequent pages use the same filters with `next_after` passed as `after`.
+
 ### Provider data handling
 
 Send `data_requirements.allowed_regions` or `data_requirements.max_retention_seconds` to constrain upstream handling. The gateway intersects allowed regions and applies the shortest retention limit across the request, project, and organization. With a requirement in place, an offer must declare compatible handling for its full upstream path, including any downstream aggregator. The quote returns the effective limits under `routing.data_requirements` for inspection. Submit the normalized `input` as returned so the signed quote and stable idempotency key can be reused.

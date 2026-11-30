@@ -1215,19 +1215,51 @@ def mcp_account_fixture(port, session, account, project):
     return verify
 
 
-def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, project, request_id):
+def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, project, request_id, attribution):
     _, issue_code, exchange, form = mcp_oauth_fixture(port, session, account, project, usage=True)
     original = exchange(issue_code(), 200)
 
-    def tool(tokens, name, expected):
-        arguments = {"limit": 92} if name == "get_usage" else {"request_id": request_id}
-        if name == "list_requests":
-            arguments = {}
+    def rpc(tokens, method, expected, **fields):
         return call(port, "/mcp", expected, method="POST", timeout=8,
                     headers={"Authorization": "Bearer " + tokens["access_token"]},
-                    body={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                        "name": name, "arguments": arguments,
-                    }})
+                    body={"jsonrpc": "2.0", "id": 1, "method": method, **fields})
+
+    def tool(tokens, name, expected, arguments=None):
+        if arguments is None:
+            arguments = {"get_usage": {"limit": 92}, "list_requests": {}}.get(name, {"request_id": request_id})
+        return rpc(tokens, "tools/call", expected, params={"name": name, "arguments": arguments})
+
+    listed, headers = rpc(original, "tools/list", 200)
+    assert_private_response(headers)
+    tools = {item["name"]: item["inputSchema"] for item in listed["result"]["tools"]}
+    openapi, _ = call(port, "/openapi.json", 200)
+    for name, route in (("list_requests", "/v1/requests"), ("get_usage", "/v1/usage")):
+        schema = tools[name]
+        assert schema["required"] == [] and schema["additionalProperties"] is False
+        parameters = {item["name"]: item["schema"] for item in openapi["paths"][route]["get"]["parameters"]}
+        assert schema["properties"].keys() == parameters.keys() - {"account_id", "project_id"}
+        for field, advertised in schema["properties"].items():
+            expected = parameters[field]
+            if "$ref" in expected:
+                expected = openapi["components"]["schemas"][expected["$ref"].rsplit("/", 1)[1]]
+            assert "$ref" not in advertised and all(advertised[k] == v for k, v in expected.items())
+        denied, headers = tool(original, name, 200, {"account_id": account, "project_id": project})
+        assert denied["result"]["isError"] and "structuredContent" not in denied["result"]
+        assert_private_response(headers)
+
+    filtered, headers = tool(original, "list_requests", 200, {
+        **attribution, "model": "fixture-partner", "status": "succeeded",
+    })
+    assert_private_response(headers)
+    row, = filtered["result"]["structuredContent"]["requests"]
+    assert row["request_id"] == request_id and all(row[key] == value for key, value in attribution.items())
+    grouped, headers = tool(original, "get_usage", 200, {
+        **attribution, "model": "fixture-partner", "group_by": "api_key", "limit": 1,
+    })
+    assert_private_response(headers)
+    group, = grouped["result"]["structuredContent"]["groups"]
+    assert group["key"] == attribution["api_key_ref"] and group["requests"] == 1
+    print("PASS MCP history and Usage advertise HTTP filters and group and drill down by admitting credential")
 
     stored, headers = tool(original, "get_result", 200)
     assert_private_response(headers)
@@ -1238,7 +1270,8 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     assert request_id in {row["request_id"] for row in history["result"]["structuredContent"]["requests"]}
     status, headers = tool(original, "get_request", 200)
     assert_private_response(headers)
-    assert status["result"]["structuredContent"]["request_id"] == request_id
+    status = status["result"]["structuredContent"]
+    assert status["request_id"] == request_id and all(status[key] == value for key, value in attribution.items())
     trace, headers = tool(original, "get_request_trace", 200)
     assert_private_response(headers)
     assert trace["result"]["structuredContent"]["evidence"]["request_id"] == request_id
@@ -2845,9 +2878,10 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
             AND connector_submit_started_at IS NULL FROM gateway_requests WHERE id = :'request';
     """, encoding="utf-8")
     chat_ids = {}
+    client_ref = "operations-smoke"
     for model, expected in (("fixture-chat", "standby"), ("fixture-partner", "partner")):
         result, headers = call(api_port, "/v1/chat/completions", 200, method="POST",
-                               headers={**bearer, **CALLER_CONTEXT}, body={
+                               headers={**bearer, **CALLER_CONTEXT, "X-TokenCraft-Client-Ref": client_ref}, body={
             "model": model, "messages": [{"role": "user", "content": "Synthetic operations fixture"}],
             "max_tokens": 8,
         })
@@ -3046,7 +3080,9 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
                                body={"name": "Cell drain fixture", "destination_id": "fixture"})
         verify_operations_pause(port, api_port, auth, bearer, subscription["id"], operator)
     print("PASS private Operations console, scoped PostgreSQL history, model availability, and compute fallback across providers")
-    verify_mcp_read_delivery(directory, psql, pg_env, api_port, session, account, project, chat_ids["partner"])
+    verify_mcp_read_delivery(directory, psql, pg_env, api_port, session, account, project, chat_ids["partner"], {
+        "client_ref": client_ref, "api_key_ref": principal["principal_id"], "credential_id": principal["id"],
+    })
 
 
 def verify_operations_pause(port, api_port, monitor_auth, request_auth, subscription, operator):

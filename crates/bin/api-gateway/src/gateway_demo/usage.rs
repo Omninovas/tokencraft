@@ -24,7 +24,7 @@ const UNATTRIBUTED_CURSOR: &str = "!";
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
-enum GroupBy {
+pub(super) enum GroupBy {
     #[default]
     Provider,
     Model,
@@ -241,6 +241,9 @@ pub(super) async fn report_for(
     access: &Access,
     query: UsageQuery,
 ) -> ApiResult<UsageReport> {
+    if query.account_id.is_some() || query.project_id.is_some() {
+        return Err(ApiError::BadRequest("usage scope comes from authorization".into()));
+    }
     let scope = access.for_client(query.client_ref.as_deref())?;
     let app_ref = query.app_ref.as_deref();
     validate_app_ref(app_ref)?;

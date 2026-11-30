@@ -10,9 +10,13 @@ use axum::{
 use db_queries::gateway_mcp::Grant;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
+use utoipa::{IntoParams, PartialSchema};
 
 use super::{oauth, tools::Gateway, SharedSettings};
-use super::super::{access::Permission, catalog_refresh::CatalogStore, providers::ProviderRuntime, quote_seals::QuoteSeals, usage::ReportCapacity};
+use super::super::{
+    access::Permission, catalog::Provider, catalog_refresh::CatalogStore, handlers::HistoryQuery,
+    providers::ProviderRuntime, quote_seals::QuoteSeals, usage::{GroupBy, ReportCapacity, UsageQuery},
+};
 use crate::{error::{ApiError, ApiResult}, state::AppState};
 
 const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -203,8 +207,8 @@ impl Tool {
                 }), &["intent", "quote_handle", "idempotency_key"]), &["request_id", "dashboard_url", "duplicate"][..],
             ),
             Self::ListRequests => (
-                "List requests", "Read recent authorized requests. Use the returned next_after cursor for another page.",
-                object(json!({"after": {"type": "string"}, "app_ref": {"type": "string", "minLength": 1, "maxLength": 64}}), &[]), &["requests", "next_after"][..],
+                "List requests", "Read recent authorized requests. Reuse the same filters with next_after to continue.",
+                query_schema::<HistoryQuery>(), &["requests", "next_after"][..],
             ),
             Self::GetRequest => (
                 "Read request status", "Get the state, costs and when to poll again. Awaiting reconciliation means provider acceptance is uncertain.",
@@ -224,14 +228,7 @@ impl Tool {
             ),
             Self::Usage => (
                 "Read project usage", "Read authorized usage for a UTC date window with estimates, provider-reported usage and settlements.",
-                object(json!({
-                    "from": {"type":"string", "format":"date", "description":"Inclusive UTC date"},
-                    "to": {"type":"string", "format":"date", "description":"Exclusive UTC date"},
-                    "group_by": {"enum":["provider","model","client","app","day"]},
-                    "app_ref": {"type":"string", "minLength":1, "maxLength":64},
-                    "model": {"type":"string"}, "after": {"type":"string"},
-                    "limit": {"type":"integer", "minimum":1, "maximum":92, "default":50}
-                }), &[]), &["project_id", "totals", "groups", "currency"][..],
+                query_schema::<UsageQuery>(), &["project_id", "totals", "groups", "currency"][..],
             ),
         };
         let scope = self.permission().as_str();
@@ -378,6 +375,28 @@ fn generation_schema() -> Value {
         "preferred_providers":{"type":"array","uniqueItems":true,"items":{"type":"string","pattern":"^[a-z][a-z0-9_-]{0,63}$"},"description":"Provider priority. Use an empty array to rank by estimated cost."},
         "media":{"oneOf":[image,video,audio,mesh]}
     }), &["model", "prompt", "max_total_usd_nanos", "media"])
+}
+
+fn query_schema<T: IntoParams>() -> Value {
+    // OAuth binds the account and project. Share the remaining parameters with HTTP.
+    let properties = T::into_params(|| None).into_iter().filter_map(|parameter| {
+        let schema = match parameter.name.as_str() {
+            "account_id" | "project_id" => return None,
+            "provider" => Provider::schema(),
+            "group_by" => GroupBy::schema(),
+            _ => parameter.schema.expect("query parameter schema"),
+        };
+        let mut schema = serde_json::to_value(schema).expect("query schema serializes");
+        if let Some(description) = parameter.description {
+            schema["description"] = Value::String(description);
+        }
+        if matches!(parameter.name.as_str(), "app_ref" | "client_ref") {
+            schema["minLength"] = json!(1);
+            schema["maxLength"] = json!(64);
+        }
+        Some((parameter.name, schema))
+    }).collect();
+    object(Value::Object(properties), &[])
 }
 
 fn object(properties: Value, required: &[&str]) -> Value {

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
-use db_queries::gateway_mcp::Grant;
+use db_queries::{gateway_mcp::Grant, gateway_requests::RequestDiagnostic};
 use ids::GatewayRequestId;
 use ring::hmac;
 use serde::{Deserialize, Serialize};
@@ -142,6 +142,12 @@ pub(super) struct Status {
     status: RequestStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     app_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    credential_id: Option<String>,
     poll_after_seconds: Option<u16>,
     dashboard_url: String,
     estimated_usd_nanos: Option<String>,
@@ -165,14 +171,6 @@ pub(super) struct Trace {
     evidence: debug_trace::Evidence,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct History {
-    #[serde(default)]
-    after: Option<String>,
-    app_ref: Option<String>,
-}
-
 pub(super) struct ScopedRead<T> {
     output: T,
     initial: Access,
@@ -192,6 +190,8 @@ impl<T> ScopedRead<T> {
 pub(super) struct RequestPage {
     requests: Vec<Status>,
     next_after: Option<GatewayRequestId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<RequestDiagnostic>,
 }
 
 pub(super) struct Gateway {
@@ -319,26 +319,28 @@ impl Gateway {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let request = requests::get(&self.state.pool, access.scope(), &input.request_id).await?;
         let client_ref = request.client_ref.clone();
-        let output = self.status_view(&access, request)?;
+        let output = self.status_view(&access, request, true)?;
         Ok(ScopedRead { output, initial: access, client_ref })
     }
 
-    pub(super) async fn load_history(&self, grant: &Grant, input: History) -> ApiResult<ScopedRead<RequestPage>> {
+    pub(super) async fn load_history(
+        &self, grant: &Grant, query: handlers::HistoryQuery,
+    ) -> ApiResult<ScopedRead<RequestPage>> {
         let access = self.access(grant, Permission::ReadRequests).await?;
-        let mut query = handlers::HistoryQuery::default();
-        query.after = input.after;
-        query.app_ref = input.app_ref;
-        let page = handlers::history(&self.state.pool, access.scope(), &query).await?;
-        let requests = page.requests.into_iter().map(|request| self.status_view(&access, request)).collect::<ApiResult<_>>()?;
-        let output = RequestPage { requests, next_after: page.next_after };
-        let client_ref = access.scope().client_ref.map(str::to_owned);
+        let scope = query.client_scope(&access)?;
+        let page = handlers::history(&self.state.pool, scope, &query).await?;
+        let requests = page.requests.into_iter()
+            .map(|request| self.status_view(&access, request, true))
+            .collect::<ApiResult<_>>()?;
+        let output = RequestPage { requests, next_after: page.next_after, diagnostic: page.diagnostic };
+        let client_ref = scope.client_ref.map(str::to_owned);
         Ok(ScopedRead { output, initial: access, client_ref })
     }
 
     pub async fn cancel(&self, grant: &Grant, input: RequestInput) -> ApiResult<Status> {
         let access = self.access(grant, Permission::CancelRequests).await?;
         let request = requests::cancel(&self.state.pool, &access, &input.request_id).await?;
-        self.status_view(&access, request)
+        self.status_view(&access, request, false)
     }
 
     pub(super) async fn load_result(
@@ -385,7 +387,7 @@ impl Gateway {
         access::delegated(&self.state.pool, grant, permission).await
     }
 
-    fn status_view(&self, access: &Access, request: RequestView) -> ApiResult<Status> {
+    fn status_view(&self, access: &Access, request: RequestView, include_attribution: bool) -> ApiResult<Status> {
         let poll_after = match request.status {
             RequestStatus::Queued | RequestStatus::Running => Some(2),
             RequestStatus::AwaitingReconciliation => Some(10),
@@ -397,6 +399,9 @@ impl Gateway {
             model: request.quote.selected_model().to_owned(),
             status: request.status,
             app_ref: request.app_ref,
+            client_ref: request.client_ref.filter(|_| include_attribution),
+            api_key_ref: request.api_key_ref.filter(|_| include_attribution),
+            credential_id: request.credential_id.filter(|_| include_attribution),
             poll_after_seconds: poll_after,
             estimated_usd_nanos: request.quote.selected_candidate()
                 .and_then(|candidate| candidate.estimated_usd_nanos)

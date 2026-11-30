@@ -1299,9 +1299,9 @@ pub struct RequestView {
     project_id: GatewayProjectId,
     pub(super) client_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    api_key_ref: Option<String>,
+    pub(super) api_key_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    credential_id: Option<String>,
+    pub(super) credential_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) app_ref: Option<String>,
     #[schema(value_type = super::catalog::Provider)]

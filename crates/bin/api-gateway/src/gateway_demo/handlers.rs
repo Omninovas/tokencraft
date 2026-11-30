@@ -9,7 +9,7 @@ use db_queries::gateway_requests::{list_requests, RequestDiagnostic, RequestFilt
 use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
 
-use super::access::{self, GatewayCaller, Permission, ScopeQuery};
+use super::access::{self, Access, GatewayCaller, Permission, ScopeQuery};
 use super::catalog::{alternate_model_id, public_model_id, valid_identifier, Catalog, ModelCatalog, ModelQuote, Provider};
 use super::catalog_refresh::CatalogStore;
 use super::providers::ProviderRuntime;
@@ -512,9 +512,9 @@ pub struct HistoryQuery {
     #[serde(default)]
     client_unattributed: bool,
     /// Use the previous page’s next_after value.
-    pub(super) after: Option<String>,
+    after: Option<String>,
     /// Exact application reference.
-    pub(super) app_ref: Option<String>,
+    app_ref: Option<String>,
     /// Stable project service principal or account API key.
     api_key_ref: Option<String>,
     /// Exact credential that originally admitted the request.
@@ -547,6 +547,15 @@ pub struct HistoryQuery {
     to: Option<NaiveDate>,
 }
 
+impl HistoryQuery {
+    pub(super) fn client_scope<'a>(&'a self, access: &'a Access) -> ApiResult<RequestScope<'a>> {
+        if self.account_id.is_some() || self.project_id.is_some() {
+            return Err(ApiError::BadRequest("request history scope comes from authorization".into()));
+        }
+        access.for_client(self.client_ref.as_deref())
+    }
+}
+
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct RequestPage {
     pub(super) requests: Vec<RequestView>,
@@ -555,7 +564,7 @@ pub struct RequestPage {
     /// The applied diagnostic filter, if requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(schema_with = request_diagnostic_schema)]
-    diagnostic: Option<RequestDiagnostic>,
+    pub(super) diagnostic: Option<RequestDiagnostic>,
 }
 
 #[derive(Serialize)]
@@ -606,7 +615,7 @@ pub async fn list(
         project_id: query.project_id.take(),
     };
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
-    let scope = access.for_client(query.client_ref.as_deref())?;
+    let scope = query.client_scope(&access)?;
     let page = history(&state.pool, scope, &query).await?;
     access::ReadRecheck { state: &state, headers }.confirm(scope, Permission::ReadRequests).await?;
     Ok(Json(page))
