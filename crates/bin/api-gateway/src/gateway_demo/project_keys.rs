@@ -11,7 +11,7 @@ use rand::{rngs::OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    access::{parse_id, Permission},
+    access::{lock_browser_account_admin, lock_browser_subject, parse_id, Permission},
     projects::{audit, managed_project, validate_name, OrganizationQuery},
     requests::validate_client_ref,
 };
@@ -59,6 +59,12 @@ pub async fn list(
     let attached_principal_id = gateway_projects::attached_principal(&mut *tx, &account, &project.id).await?;
     let principals = gateway_projects::list_principals(&mut *tx, &account, &project.id).await?;
     let keys = gateway_projects::list_keys(&mut *tx, &account, &project.id).await?;
+    tx.commit().await?;
+
+    // Recheck against current rows after releasing the read snapshot.
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_subject(&mut tx, &auth, &account).await?;
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(Json(Credentials {
         attached_principal_id,
@@ -136,7 +142,8 @@ pub async fn create_principal(
         ));
     }
     let principal = GatewayPrincipalId::generate();
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_subject(&mut tx, &auth, &account).await?;
     let attached = gateway_projects::lock_project_key(&mut *tx, &account, &project.id).await?;
     if input.bootstrap_default && (!project.is_default || name != "Default" || attached.is_some()) {
         return Err(ApiError::Conflict("Refresh project settings before creating the Default key.".into()));
@@ -173,6 +180,7 @@ pub async fn create_principal(
     if input.bootstrap_default || input.attach.unwrap_or(attached.is_none()) {
         attach(&mut tx, &account, &project.id, &issued.principal_id, &auth).await?;
     }
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(issued)))
 }
@@ -192,9 +200,11 @@ pub async fn select_attached(
 ) -> ApiResult<StatusCode> {
     let (account, project) = managed_project(&state, &auth, &query, &raw).await?;
     let principal = parse_id(&input.principal_id, "principal_id")?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_subject(&mut tx, &auth, &account).await?;
     gateway_projects::lock_project_key(&mut *tx, &account, &project.id).await?;
     attach(&mut tx, &account, &project.id, &principal, &auth).await?;
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -224,7 +234,8 @@ pub async fn rotate_key(
 ) -> ApiResult<(StatusCode, Json<IssuedKey>)> {
     let (account, project) = managed_project(&state, &auth, &query, &raw).await?;
     let principal = parse_id(&principal, "principal_id")?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_subject(&mut tx, &auth, &account).await?;
     let issued = issue_key(
         &mut tx,
         &account,
@@ -242,6 +253,7 @@ pub async fn rotate_key(
         issued.id.as_str(),
     )
     .await?;
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(issued)))
 }
@@ -254,7 +266,8 @@ pub async fn revoke_key(
 ) -> ApiResult<StatusCode> {
     let (account, project) = managed_project(&state, &auth, &query, &raw).await?;
     let key: GatewayProjectKeyId = parse_id(&key, "key_id")?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_subject(&mut tx, &auth, &account).await?;
     gateway_projects::lock_project_key(&mut *tx, &account, &project.id).await?;
     if !gateway_projects::revoke_key(&mut *tx, &account, &project.id, &key).await? {
         return Err(ApiError::NotFound("project credential not found".into()));
@@ -268,6 +281,7 @@ pub async fn revoke_key(
         key.as_str(),
     )
     .await?;
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -280,7 +294,8 @@ pub async fn revoke_principal(
 ) -> ApiResult<StatusCode> {
     let (account, project) = managed_project(&state, &auth, &query, &raw).await?;
     let principal: GatewayPrincipalId = parse_id(&principal, "principal_id")?;
-    let mut tx = state.pool.begin().await?;
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_browser_subject(&mut tx, &auth, &account).await?;
     gateway_projects::lock_project_key(&mut *tx, &account, &project.id).await?;
     if !gateway_projects::revoke_principal(&mut *tx, &account, &project.id, &principal).await? {
         return Err(ApiError::NotFound("service principal not found".into()));
@@ -295,6 +310,7 @@ pub async fn revoke_principal(
         principal.as_str(),
     )
     .await?;
+    lock_browser_account_admin(&mut tx, &auth, &account).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

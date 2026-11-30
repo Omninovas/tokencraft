@@ -45,7 +45,7 @@ pub async fn attach_principal(
                ON (key.account_id, key.project_id, key.principal_id) =
                   (principal.account_id, principal.project_id, principal.id)
              WHERE (principal.account_id, principal.project_id, principal.id) = ($1, $2, $3)
-               AND principal.revoked_at IS NULL AND key.revoked_at IS NULL AND key.expires_at > now()
+               AND principal.revoked_at IS NULL AND key.revoked_at IS NULL AND key.expires_at > statement_timestamp()
            )",
     )
     .bind(account.as_str())

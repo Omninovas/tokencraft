@@ -23,7 +23,7 @@ use crate::{
 
 mod mutation;
 use mutation::Authority;
-pub(super) use mutation::{lock_browser_project, lock_browser_subject};
+pub(super) use mutation::{lock_browser_account_admin, lock_browser_project, lock_browser_subject};
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Permission {

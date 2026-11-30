@@ -1,15 +1,17 @@
 """Verify API key attribution and both reporting scopes with disposable PostgreSQL."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep
 from urllib.parse import urlencode, urlsplit
 
-from postgres_tools import postgres_bin
+from postgres_tools import hold_database_locks, postgres_bin
 
 from smoke_workflow_contract import (
-    assert_private_response, backpressure_api, call, command, provision, rehearse,
+    assert_private_response, backpressure_api, call, command, loopback_port, provision, ready, rehearse, service,
 )
 
 
@@ -22,6 +24,120 @@ def bearer(issued):
 
 def rows_by_id(page):
     return {row["id"]: row for row in page["rows"]}
+
+
+def verify_project_credential_authority(port, peer, owner, account, directory, settings):
+    db = urlsplit(settings["DATABASE_URL"])
+    env = dict(settings, PGHOST=db.hostname, PGPORT=str(db.port), PGUSER=db.username,
+               PGPASSWORD=db.password, PGDATABASE=db.path.removeprefix("/"))
+    psql = (postgres_bin() / "psql", "-XqwAt", "-v", "ON_ERROR_STOP=1")
+    scope = "?" + urlencode({"account_id": account})
+    project, _ = call(port, "/v1/projects" + scope, 201, method="POST", headers=owner,
+                      body={"name": "Project credential authority fixture"})
+    base = f"/v1/projects/{project['id']}"
+    principals = base + "/service-principals"
+    metadata = base + "/credentials" + scope
+    attach = base + "/credentials/attached" + scope
+    issue = {"name": "Attached fixture", "scopes": ["requests:read"], "attach": True}
+    attached, _ = call(port, principals + scope, 201, method="POST", headers=owner, body=issue)
+    reserve, _ = call(port, principals + scope, 201, method="POST", headers=owner,
+                      body={**issue, "name": "Unattached fixture", "attach": False})
+    attachment = {"principal_id": reserve["principal_id"]}
+    principal = principals + f"/{reserve['principal_id']}"
+    key = base + f"/keys/{reserve['id']}" + scope
+
+    def sql(statement, **bindings):
+        args = [part for name, value in bindings.items() for part in ("-v", f"{name}={value}")]
+        return command(*psql, *args, "-f", "-", cwd=directory, env=env, stdin=statement + ";\n")
+
+    def lock(statement, **bindings):
+        args = [part for name, value in bindings.items() for part in ("-v", f"{name}={value}")]
+        return hold_database_locks((*psql, *args), directory, env, statement)
+
+    def project_lock():
+        return lock("SELECT id FROM gateway_projects WHERE id = :'id' FOR UPDATE\n\\gset", id=project["id"])
+
+    def state():
+        rows, _ = call(port, metadata, 200, headers=owner)
+        audits = sql("SELECT count(*) FROM account_audit_logs WHERE account_id = :'id' "
+                     "AND target_type IN ('gateway_project_key', 'gateway_service_principal')", id=account)
+        return rows, audits
+
+    def blocked(auth, method, path, body, status, code, held, marker, change):
+        before = state()
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with held:
+                response = tasks.submit(call, port, path, status, method=method, body=body, headers=auth, timeout=15)
+                deadline = monotonic() + 5
+                while sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                          "AND query LIKE '%' || :'marker' || '%')", marker=marker) != "t":
+                    if monotonic() >= deadline:
+                        raise AssertionError(f"Credential handler did not wait on {marker}")
+                    sleep(0.04)
+                change()
+            denied, headers = response.result(timeout=8)
+        assert_private_response(headers)
+        assert denied["error"]["code"] == code and "token" not in denied and "keys" not in denied
+        assert state() == before
+
+    login = {"email": f"project-keys-{token_hex(8)}@example.test", "password": token_hex(24)}
+    invited, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                      body={"email": login["email"], "role": "admin"})
+    signed_up, _ = call(port, "/v1/auth/signup", 201, method="POST",
+                        body={**login, "invitation": invited["code"]})
+    admin_id = signed_up["user"]["id"]
+
+    def login_admin():
+        _, headers = call(peer, "/v1/auth/login", 200, method="POST", body=login)
+        return {"Cookie": headers["Set-Cookie"].split(";", 1)[0]}
+
+    project_marker = "SELECT attached_principal_id FROM gateway_projects WHERE"
+    principal_query = "SELECT id FROM gateway_service_principals WHERE id = :'id' FOR UPDATE\n\\gset"
+    key_query = "SELECT id FROM gateway_project_keys WHERE id = :'id' FOR UPDATE\n\\gset"
+    for method, path, body, held, marker in (
+        ("POST", principals + scope, issue, project_lock(), project_marker),
+        ("PUT", attach, attachment, project_lock(), project_marker),
+        ("POST", principal + "/keys" + scope, {}, lock(principal_query, id=reserve["principal_id"]),
+         "INSERT INTO gateway_project_keys"),
+        ("DELETE", key, None, lock(key_query, id=reserve["id"]), "UPDATE gateway_project_keys SET revoked_at"),
+    ):
+        acting = login_admin()
+        blocked(acting, method, path, body, 401, "unauthorized", held, marker,
+                lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=acting))
+
+    def set_role(role):
+        sql("UPDATE account_members SET role = :'role' WHERE account_id = :'account' AND user_id = :'user'",
+            role=role, account=account, user=admin_id)
+
+    acting = login_admin()
+    blocked(acting, "DELETE", principal + scope, None, 403, "forbidden",
+            lock(principal_query, id=reserve["principal_id"]), "UPDATE gateway_service_principals SET revoked_at",
+            lambda: set_role("member"))
+    set_role("admin")
+    blocked(acting, "GET", metadata, None, 404, "not_found",
+            lock("LOCK TABLE gateway_project_keys IN ACCESS EXCLUSIVE MODE;"),
+            "FROM gateway_project_keys WHERE account_id",
+            lambda: call(peer, f"/v1/accounts/{account}/members/{admin_id}", 200, method="DELETE", headers=owner))
+    print("PASS project credential writes and metadata respected current administrator access under contention")
+
+    def wait_for_expiry():
+        assert sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity "
+                   "WHERE wait_event_type = 'Lock' AND query LIKE '%' || :'marker' || '%' "
+                   "AND xact_start < (SELECT expires_at FROM gateway_project_keys WHERE id = :'key'))",
+                   marker=project_marker, key=reserve["id"]) == "t"
+        sql("SELECT pg_sleep(greatest(0, extract(epoch FROM expires_at - clock_timestamp()) + 0.05)) "
+            "FROM gateway_project_keys WHERE id = :'key'", key=reserve["id"])
+
+    sql("UPDATE gateway_project_keys SET expires_at = clock_timestamp() + interval '4 seconds' "
+        "WHERE id = :'key'", key=reserve["id"])
+    blocked(owner, "PUT", attach, attachment, 404, "not_found", project_lock(), project_marker, wait_for_expiry)
+    assert state()[0]["attached_principal_id"] == attached["principal_id"]
+    call(peer, principal + "/keys" + scope, 201, method="POST", headers=owner, body={})
+    call(port, attach, 204, method="PUT", headers=owner, body=attachment)
+    assert state()[0]["attached_principal_id"] == reserve["principal_id"]
+    call(peer, principal + scope, 204, method="DELETE", headers=owner)
+    assert state()[0]["attached_principal_id"] is None
+    print("PASS project attachment required a currently live key after waiting and recovered after rotation")
 
 
 def verify(gateway, admin, directory, settings, owner, account, project):
@@ -185,6 +301,10 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         command(admin, "staff", "revoke", user_id, cwd=directory, env=settings)
         get(admin_path, owner, 403)
         print("PASS account/client isolation, project and account keys, rotation, replay, historical attribution, cost corrections and staff access")
+        peer = loopback_port()
+        peer_settings = dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}")
+        with service("project-credential-peer", [gateway], directory, peer_settings, lambda: ready(peer)):
+            verify_project_credential_authority(port, peer, owner, account, directory, settings)
 
 
 def main():

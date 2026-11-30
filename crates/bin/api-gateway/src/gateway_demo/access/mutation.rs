@@ -5,7 +5,7 @@ use ids::{AccountId, ApiKeyId, GatewayMcpGrantId, GatewayPrincipalId, GatewayPro
 use sqlx::{Postgres, Transaction};
 
 use super::{role_allows, Access, Permission};
-use crate::{error::{ApiError, ApiResult}, middleware::AuthContext};
+use crate::{authz::lock_account_role, error::{ApiError, ApiResult}, middleware::AuthContext};
 
 pub(super) enum Authority {
     AccountKey(ApiKeyId),
@@ -147,6 +147,16 @@ pub(in crate::gateway_demo) async fn lock_browser_subject(
 ) -> ApiResult<()> {
     lock_user_version(tx, &auth.user.id, auth.user.session_version).await?;
     lock_account(tx, account).await
+}
+
+/// Recheck an organization administrator after the subject locks and application work.
+pub(in crate::gateway_demo) async fn lock_browser_account_admin(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+    account: &AccountId,
+) -> ApiResult<()> {
+    lock_account_role(tx, &auth.user.id, account, MemberRole::ADMINS).await?;
+    lock_session(tx, &auth.user.id, &auth.session_id).await
 }
 
 /// Resolve the browser's current project role and session before committing a write.
