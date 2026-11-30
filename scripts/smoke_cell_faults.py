@@ -84,21 +84,25 @@ class BucketHandler(BaseHTTPRequestHandler):
             self.reply(403)
             return
         data = self.rfile.read(length)
-        if not path.endswith("/readiness.tcm") and self.server.hold.is_set():
-            with self.server.lock:
-                self.server.blocked.add(path)
-            try:
-                if not self.server.release.wait(18):
-                    self.close_connection = True
-                    return
-            finally:
-                with self.server.lock:
-                    self.server.blocked.discard(path)
+        if not self.before_create(path):
+            self.close_connection = True
+            return
         with self.server.lock:
             exists = path in self.server.objects
             if not exists:
                 self.server.objects[path] = data
         self.reply(412 if exists else 200)
+
+    def before_create(self, path):
+        if not path.endswith("/readiness.tcm") and self.server.hold.is_set():
+            with self.server.lock:
+                self.server.blocked.add(path)
+            try:
+                return self.server.release.wait(18)
+            finally:
+                with self.server.lock:
+                    self.server.blocked.discard(path)
+        return True
 
     def do_GET(self):
         path = self.signed_path()

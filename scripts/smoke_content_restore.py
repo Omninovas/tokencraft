@@ -4,8 +4,10 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from contextlib import contextmanager, ExitStack
+from functools import partial
 from dataclasses import dataclass, field
 from hashlib import sha256
+import hmac
 import json
 from pathlib import Path
 from secrets import token_hex
@@ -30,6 +32,53 @@ class DeletePause:
 
 
 class RestoreBucketHandler(BucketHandler):
+    def before_create(self, path):
+        if path != self.server.hold_put or self.server.hold_put_ack:
+            return super().before_create(path)
+        self.server.put_entered.set()
+        return self.server.release_put.wait(30)
+
+    def reply(self, status, data=b""):
+        if self.command == "PUT" and self.headers.get("If-None-Match") == "*":
+            if urlsplit(self.path).path == self.server.hold_put:
+                if self.server.hold_put_ack:
+                    self.server.put_entered.set()
+                    self.server.release_put.wait(30)
+                self.server.put_status = status
+                self.server.put_finished.set()
+        super().reply(status, data)
+
+    def do_PUT(self):
+        if self.headers.get("If-None-Match") == "*":
+            super().do_PUT()
+            return
+        path = urlsplit(self.path).path
+        authorization = self.headers.get("Authorization", "")
+        algorithm, _, fields = authorization.partition(" ")
+        if (algorithm != "AWS4-HMAC-SHA256" or not path.startswith("/fixture-bucket/tokencraft-content/")
+                or self.headers.get("Content-Length") != "0"
+                or self.headers.get("X-Amz-Content-Sha256") != sha256(b"").hexdigest()):
+            self.reply(403)
+            return
+        signed = dict(field.strip().split("=", 1) for field in fields.split(","))
+        date = self.headers["X-Amz-Date"]
+        scope = date[:8] + "/us-east-1/s3/aws4_request"
+        names = signed["SignedHeaders"]
+        headers = "".join(f"{name}:{self.headers[name].strip()}\n" for name in names.split(";"))
+        canonical = "\n".join(("PUT", path, "", headers, names, sha256(b"").hexdigest()))
+        message = "\n".join((algorithm, date, scope, sha256(canonical.encode()).hexdigest()))
+        key = ("AWS4" + self.server.secret).encode()
+        for part in scope.split("/"):
+            key = hmac.digest(key, part.encode(), "sha256")
+        expected = hmac.new(key, message.encode(), "sha256").hexdigest()
+        if signed["Credential"] != f"fixture-access/{scope}" or not hmac.compare_digest(expected, signed["Signature"]):
+            self.reply(403)
+            return
+        with self.server.lock:
+            self.server.objects[path] = b""
+            self.server.cold.discard(path)
+        self.reply(200)
+
     def do_GET(self):
         path = self.signed_path()
         if not path:
@@ -247,7 +296,7 @@ def verify_workflow_downloads(port, session, account, project, bucket, query, st
     return live_read, new_key
 
 
-def verify(gateway, directory, settings, session, account, project):
+def verify(gateway, directory, settings, session, account, project, baseline=None):
     media.DURATION = 1
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     with ExitStack() as stack:
@@ -255,6 +304,9 @@ def verify(gateway, directory, settings, session, account, project):
         bucket.RequestHandlerClass = RestoreBucketHandler
         bucket.cold, bucket.posts, bucket.heads = set(), Counter(), Counter()
         bucket.hold_get = None
+        bucket.hold_put, bucket.hold_put_ack = None, False
+        bucket.put_entered, bucket.release_put, bucket.put_finished = Event(), Event(), Event()
+        bucket.put_status = None
         bucket.entered, bucket.release_get, bucket.checked = Event(), Event(), Event()
         bucket.hold_post = None
         bucket.post_entered, bucket.release_post, bucket.post_finished = Event(), Event(), Event()
@@ -350,6 +402,85 @@ def verify(gateway, directory, settings, session, account, project):
                 assert all(path in bucket.objects for path in (manifest, artifact))
                 bucket.cold.update((manifest, artifact))
             return rid, base, (manifest, artifact)
+
+        def check_late_upload(action, old_port=None, hold_ack=False):
+            rid, history = submit_audio()
+            prefix = f"/fixture-bucket/tokencraft-content/v1/{rid}"
+            object_path = prefix + ("-0.tcm" if action == "remove" else ".tch")
+            control = submit_audio()[0] if old_port is not None else None
+            bucket.hold_put, bucket.hold_put_ack = object_path, hold_ack
+            for event in (bucket.put_entered, bucket.release_put, bucket.put_finished):
+                event.clear()
+            make_due(rid)
+            try:
+                assert bucket.put_entered.wait(8), "the bucket did not receive an archive upload"
+                assert query(rid, """
+                    SELECT archive_uploads FROM gateway_content_history WHERE request_id = :'request';
+                """) == ("2" if action == "remove" else "1")
+                if control:
+                    # The bucket can finish the queued write even when its sender dies.
+                    archive_worker.kill()
+                    assert archive_worker.wait(timeout=5) < 0
+                    old_worker_port = loopback_port()
+                    stack.enter_context(service("archive-old-worker", [baseline], directory,
+                        dict(worker, API_GATEWAY_PORT=str(old_worker_port)), lambda: ready(old_worker_port)))
+                if action == "remove":
+                    removal = f"/v1/projects/{project}/requests/{rid}/content" + admin_scope
+                    call(old_port or port, removal, 200, method="DELETE", headers=session, timeout=2.5)
+                else:
+                    query(rid, """
+                        UPDATE gateway_content_history
+                        SET expires_at = clock_timestamp() - interval '1 second'
+                        WHERE request_id = :'request';
+                    """)
+                phase = "removed" if action == "remove" else "expired"
+                body, headers = call(port, history, 200, headers=auth, timeout=2.5)
+                assert body["phase"] == phase and {"input", "result"}.isdisjoint(body)
+                assert_private_response(headers)
+                assert_private_response(call(port, history + "/artifacts/0", 404, headers=auth)[1])
+                if control:
+                    # Prove the old worker still purges ordinary rows on the migrated DB.
+                    control_removal = f"/v1/projects/{project}/requests/{control}/content" + admin_scope
+                    call(old_port, control_removal, 200, method="DELETE", headers=session)
+                    eventually(lambda: query(control, """
+                        SELECT purged_at IS NOT NULL FROM gateway_content_history WHERE request_id = :'request';
+                    """) == "t", "the previous worker to purge an ordinary removal", timeout=6)
+                    assert query(rid, """
+                        SELECT retry_at = 'infinity'::timestamptz AND purged_at IS NULL
+                        FROM gateway_content_history WHERE request_id = :'request';
+                    """) == "t"
+                    stack.enter_context(service("archive-new-worker", [gateway], directory,
+                        worker, lambda: ready(worker_port)))
+                eventually(lambda: query(rid, """
+                    SELECT purged_at IS NOT NULL AND digest IS NULL AND input IS NULL
+                    FROM gateway_content_history WHERE request_id = :'request';
+                """) == "t", "the physical purge to finish before the upload returns", timeout=8)
+                with bucket.lock:
+                    assert bucket.objects[object_path] == b""
+                assert not bucket.put_finished.is_set()
+            finally:
+                bucket.release_put.set()
+            status = 200 if hold_ack else 412
+            assert bucket.put_finished.wait(4) and bucket.put_status == status
+            bucket.hold_put, bucket.hold_put_ack = None, False
+            with bucket.lock:
+                assert bucket.objects[object_path] == b""
+                assert all(path == object_path or not path.startswith(prefix) for path in bucket.objects)
+            assert call(port, history, 200, headers=auth)[0]["phase"] == phase
+
+        if baseline:
+            old_port = loopback_port()
+            stack.enter_context(service("archive-old-api", [baseline], directory,
+                dict(settings, API_GATEWAY_PORT=str(old_port), APP_BASE_URL=f"http://localhost:{old_port}"),
+                lambda: ready(old_port)))
+            check_late_upload("remove", old_port)
+            print("PASS previous API hid content, previous worker respected the fence, and its replacement blocked the late upload")
+            return
+
+        check_late_upload("remove")
+        check_late_upload("expire")
+        check_late_upload("remove", hold_ack=True)
+        print("PASS removal and expiry hid content, blocked late writes, and erased bytes from a write with a delayed acknowledgement")
 
         removed, history, removed_paths = archived_request()
         peer = loopback_port()
@@ -901,9 +1032,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("gateway", type=Path)
     parser.add_argument("admin", type=Path)
+    parser.add_argument("--baseline-gateway", type=Path, help="Exercise the archive upload race through the prior API.")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="tokencraft-content-restore-") as folder:
-        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(folder), verification=verify)
+        baseline = args.baseline_gateway.resolve(strict=True) if args.baseline_gateway else None
+        rehearse(args.gateway.resolve(strict=True), args.admin.resolve(strict=True), Path(folder),
+                 verification=partial(verify, baseline=baseline))
 
 
 if __name__ == "__main__":

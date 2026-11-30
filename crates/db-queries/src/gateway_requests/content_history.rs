@@ -153,6 +153,37 @@ pub async fn lock_archive_claim(
     ).fetch_one(&mut **tx).await
 }
 
+/// Record the dispatched object while holding the request lock. A previous
+/// ambiguous PUT keeps its bit set even if a later retry gets a definite reply.
+pub async fn reserve_archive_upload(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    object: i16,
+) -> sqlx::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE gateway_content_history SET archive_uploads = archive_uploads | $2
+         WHERE request_id = $1 AND archive_uploads & $2 = 0",
+    )
+    .bind(id)
+    .bind(object)
+    .execute(&mut **tx)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn acknowledge_archive_upload(pool: &PgPool, job: &DueArchive, object: i16) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE gateway_content_history SET archive_uploads = archive_uploads & ~$2::smallint
+         WHERE request_id = $1 AND purge_requested_at IS NULL AND retry_at = $3",
+    )
+    .bind(&job.request_id)
+    .bind(object)
+    .bind(job.claim_until)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn archived(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
@@ -250,5 +281,48 @@ pub async fn finish_purge(pool: &PgPool, target: &str, job: &DuePurge, deleted: 
            AND purged_at IS NULL AND input IS NULL AND purge_requested_at IS NOT NULL",
         job.request_id, target, job.claim_until, deleted,
     ).execute(pool).await?;
+    Ok(())
+}
+
+#[derive(sqlx::FromRow)]
+pub struct FencedPurge {
+    pub request_id: String,
+    pub media: bool,
+    pub archive_uploads: i16,
+    pub claim_until: DateTime<Utc>,
+}
+
+pub async fn claim_fenced_purge(pool: &PgPool, target: &str) -> sqlx::Result<Option<FencedPurge>> {
+    sqlx::query_as(
+        "WITH ready AS (
+           SELECT c.request_id, r.adapter = 'connector_queue' AS media
+           FROM gateway_content_history c JOIN gateway_requests r ON r.id = c.request_id
+           WHERE c.target = $1 AND c.purged_at IS NULL AND c.fenced_purge_at <= statement_timestamp()
+           ORDER BY c.fenced_purge_at, c.request_id LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+         )
+         UPDATE gateway_content_history c SET fenced_purge_at = statement_timestamp() + interval '2 minutes'
+         FROM ready WHERE c.request_id = ready.request_id
+         RETURNING c.request_id, ready.media, c.archive_uploads, c.fenced_purge_at AS claim_until",
+    )
+    .bind(target)
+    .fetch_optional(pool)
+    .await
+}
+
+pub async fn finish_fenced_purge(pool: &PgPool, job: &FencedPurge, deleted: bool) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE gateway_content_history SET
+           digest = CASE WHEN $3 THEN NULL ELSE digest END,
+           purged_at = CASE WHEN $3 THEN statement_timestamp() ELSE NULL END,
+           purge_requested_at = CASE WHEN $3 THEN NULL ELSE purge_requested_at END,
+           retry_at = CASE WHEN $3 THEN NULL ELSE retry_at END,
+           fenced_purge_at = CASE WHEN $3 THEN NULL ELSE statement_timestamp() + interval '1 minute' END
+         WHERE request_id = $1 AND fenced_purge_at = $2",
+    )
+    .bind(&job.request_id)
+    .bind(job.claim_until)
+    .bind(deleted)
+    .execute(pool)
+    .await?;
     Ok(())
 }

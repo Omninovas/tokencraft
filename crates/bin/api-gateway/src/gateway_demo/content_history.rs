@@ -38,6 +38,7 @@ const MAGIC: &[u8; 4] = b"TCH1";
 pub(super) const MAX_INPUT: usize = 48 * 1024;
 const MAX_OUTPUT: usize = MAX_ENCRYPTED_RESULT_BYTES;
 const MAX_BUNDLE: usize = 8 + MAX_INPUT + MAX_OUTPUT;
+const MANIFEST_UPLOAD: i16 = 1;
 const ARTIFACT_SLOTS: std::ops::Range<i16> = 0..8;
 const READ_SLOTS: usize = 4;
 const DOWNLOAD_SLOTS: usize = 2;
@@ -52,6 +53,7 @@ struct ArchiveTarget {
 enum ArchiveOperation {
     Seal,
     Purge,
+    FencedPurge,
 }
 
 impl ArchiveTarget {
@@ -122,7 +124,8 @@ impl Store {
         }
         // A slow delete leaves sealing and other configured targets available.
         for target in std::iter::once(&self.primary).chain(&self.previous) {
-            for operation in [ArchiveOperation::Seal, ArchiveOperation::Purge] {
+            let fenced = matches!(target.storage.as_ref(), Target::Bucket(_)).then_some(ArchiveOperation::FencedPurge);
+            for operation in [ArchiveOperation::Seal, ArchiveOperation::Purge].into_iter().chain(fenced) {
                 let (target, pool, runtime, readiness) = (
                     Arc::clone(&target.storage), pool.clone(), Arc::clone(&runtime), Arc::clone(&readiness),
                 );
@@ -133,6 +136,7 @@ impl Store {
                         let result = match operation {
                             ArchiveOperation::Seal => seal_job::work(&pool, &runtime, &target).await,
                             ArchiveOperation::Purge => Self::purge_next(&pool, &target).await,
+                            ArchiveOperation::FencedPurge => Self::purge_fenced_next(&pool, &target).await,
                         };
                         if let Err(error) = result {
                             tracing::warn!(
@@ -149,19 +153,15 @@ impl Store {
 
     async fn purge_next(pool: &db::PgPool, target: &Target) -> sqlx::Result<()> {
         let Some(job) = records::claim_purge(pool, target.id()).await? else { return Ok(()) };
-        let deleted = if let Ok(id) = request_id(&job.request_id) {
-            let mut names = vec![format!("{id}.tch")];
-            if job.media {
-                names.extend(ARTIFACT_SLOTS.map(|slot| artifact_name(&id, slot)));
-            }
-            target.purge(names).await.is_ok()
-        } else {
-            false
-        };
+        let deleted = purge_objects(target, &job.request_id, job.media, 0).await;
         records::finish_purge(pool, target.id(), &job, deleted).await?;
-        if !deleted {
-            tracing::warn!("content archive removal deferred");
-        }
+        Ok(())
+    }
+
+    async fn purge_fenced_next(pool: &db::PgPool, target: &Target) -> sqlx::Result<()> {
+        let Some(job) = records::claim_fenced_purge(pool, target.id()).await? else { return Ok(()) };
+        let deleted = purge_objects(target, &job.request_id, job.media, job.archive_uploads).await;
+        records::finish_fenced_purge(pool, &job, deleted).await?;
         Ok(())
     }
 
@@ -205,6 +205,23 @@ fn request_id(raw: &str) -> io::Result<GatewayRequestId> {
             "invalid content archive request ID",
         )
     })
+}
+
+async fn purge_objects(target: &Target, raw_id: &str, media: bool, uploads: i16) -> bool {
+    let Ok(id) = request_id(raw_id) else { return false };
+    let manifest = (format!("{id}.tch"), uploads & MANIFEST_UPLOAD != 0);
+    let artifacts = ARTIFACT_SLOTS.filter(|_| media).map(|slot| {
+        (artifact_name(&id, slot), uploads & artifact_upload(slot) != 0)
+    });
+    let deleted = target.purge(std::iter::once(manifest).chain(artifacts).collect()).await.is_ok();
+    if !deleted {
+        tracing::warn!("content archive removal deferred");
+    }
+    deleted
+}
+
+fn artifact_upload(slot: i16) -> i16 {
+    2 << slot
 }
 
 fn artifact_name(id: &GatewayRequestId, slot: i16) -> String {

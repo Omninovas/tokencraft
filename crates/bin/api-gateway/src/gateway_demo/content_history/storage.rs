@@ -112,12 +112,12 @@ impl Target {
         }
     }
 
-    pub(super) async fn purge(&self, names: Vec<String>) -> Result<(), &'static str> {
+    pub(super) async fn purge(&self, names: Vec<(String, bool)>) -> Result<(), &'static str> {
         match self {
             Self::Directory { root, .. } => {
                 let root = root.clone();
                 tokio::task::spawn_blocking(move || {
-                    for name in names {
+                    for (name, _) in names {
                         unlink(&root.join(&name))?;
                         unlink(&root.join(format!("{name}{}", local_files::PENDING_SUFFIX)))?;
                     }
@@ -128,8 +128,12 @@ impl Target {
                 .map_err(|_| IO_ERROR)
             }
             Self::Bucket(bucket) => {
-                for name in names {
-                    bucket.delete(&name).await?;
+                for (name, fence_upload) in names {
+                    if fence_upload {
+                        bucket.fence_upload(&name).await?;
+                    } else {
+                        bucket.delete(&name).await?;
+                    }
                 }
                 Ok(())
             }

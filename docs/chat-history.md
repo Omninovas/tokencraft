@@ -22,13 +22,15 @@ Set the following options on the API and workers. New requests use the bucket wh
 
 Each API replica allows four concurrent archive reads and two buffered archived media downloads for callers. When both storage targets are configured, either target can use up to three read slots, and each has one download slot. Excess requests return HTTP `503` and can be retried.
 
-Keep the same endpoint, bucket, region, and prefix across replicas and restarts until all requests pinned to the target have expired and cleanup has finished. TokenCraft conditionally writes encrypted objects and reads them back before removing the warm copy. Deletion is retried until storage acknowledges every object deletion. A versioned delete marker does not count as deletion. [S3 object deletion](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html)
+Keep the same endpoint, bucket, region, and prefix across replicas and restarts until all requests pinned to the target have expired and cleanup has finished. TokenCraft conditionally writes encrypted objects and reads them back before removing the warm copy. Physical cleanup is retried until storage acknowledges every mutation. A versioned response does not establish erasure. [S3 object deletion](https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html)
 
 Each worker commits a two-minute purge claim before contacting storage. Repeating the removal request or sealing a different request on that target can proceed while deletion is pending. After an interrupted claim expires, another worker can resume deletion of the same object names.
 
 When a worker dispatches a cold restore, it commits the attempt with a 30-second purge delay before sending the storage request. Removal immediately hides the content and retires its restore jobs. The purge worker deletes the stored objects after that delay. A late storage acknowledgement cannot revive the retired jobs.
 
-Sealing claims expire after five minutes. The worker reads warm media and verifies confirmed archive writes outside the request transaction. It checks its claim under the request lock before each storage write and before marking the archive complete. An unconfirmed storage write is checked while that lock is still held.
+Sealing claims expire after five minutes. The worker loads and verifies archive objects outside the request transaction. It checks its claim before recording each bucket upload and again before marking the archive complete. Removal and expiry can commit while the bucket processes a write.
+
+Cleanup overwrites any key with an unconfirmed upload with a zero-byte object. A conditional upload that finishes later cannot replace that object. Keep zero-byte objects in the content prefix and allow the worker to overwrite keys there. Bucket lifecycle rules must preserve these objects. In deployments with multiple worker versions, a worker with schema 148 or later completes this cleanup. [S3 conditional write behavior](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
 
 If request removal or restore scheduling returns `503 content_mutation_busy`, wait for `Retry-After` and retry the same operation for the same request.
 

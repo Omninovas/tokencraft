@@ -1,7 +1,9 @@
 use db_queries::gateway_requests::{artifacts as artifact_rows, content_history as records};
 use sqlx::{Postgres, Transaction};
 
-use super::{artifact_name, pack, request_id, Target, MAX_BUNDLE};
+use super::{
+    artifact_name, artifact_upload, pack, request_id, Target, MANIFEST_UPLOAD, MAX_BUNDLE,
+};
 use crate::gateway_demo::{artifacts, catalog::digest, providers::ProviderRuntime};
 
 const SEAL_LOCK_TIMEOUT_MS: i32 = 1_000;
@@ -75,7 +77,7 @@ async fn seal(
             }
             let limit = row.byte_length as usize + 28;
             let Some(checksum) =
-                publish(pool, target, job, artifact_name(&id, slot), payload, limit).await?
+                publish(pool, target, job, artifact_upload(slot), artifact_name(&id, slot), payload, limit).await?
             else {
                 return Ok(None);
             };
@@ -86,7 +88,7 @@ async fn seal(
         return Ok(None);
     };
     Ok(
-        publish(pool, target, job, format!("{id}.tch"), data, MAX_BUNDLE)
+        publish(pool, target, job, MANIFEST_UPLOAD, format!("{id}.tch"), data, MAX_BUNDLE)
             .await?
             .map(|manifest| (manifest, checksums)),
     )
@@ -96,6 +98,7 @@ async fn publish(
     pool: &db::PgPool,
     target: &Target,
     job: &records::DueArchive,
+    object: i16,
     name: String,
     payload: Vec<u8>,
     limit: usize,
@@ -106,22 +109,29 @@ async fn publish(
         tx.rollback().await?;
         return Ok(None);
     }
-    let Ok(confirmed) = target.publish(name.clone(), payload).await else {
-        tx.rollback().await?;
-        return Ok(None);
-    };
-    let verify = async {
-        let bytes = target.read(&name, limit, None).await.ok()?;
-        (digest(&bytes) == expected).then_some(expected)
-    };
-    if confirmed {
-        tx.commit().await?;
-        return Ok(verify.await);
+    match target {
+        Target::Bucket(_) => {
+            // Removal may proceed as soon as the durable reservation commits.
+            // If removal wins, its purge replaces this key with an empty object.
+            let first_dispatch = records::reserve_archive_upload(&mut tx, &job.request_id, object).await?;
+            tx.commit().await?;
+            let confirmed = target.publish(name.clone(), payload).await.unwrap_or(false);
+            if first_dispatch && confirmed {
+                records::acknowledge_archive_upload(pool, job, object).await?;
+            }
+        }
+        Target::Directory { .. } => {
+            // The local write and its fsync complete before the request lock is released.
+            if target.publish(name.clone(), payload).await.is_err() {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            tx.commit().await?;
+        }
     }
-
-    // Reconcile an unconfirmed mutation before releasing the request lock.
-    let verified = verify.await;
-    tx.commit().await?;
+    let verified = target.read(&name, limit, None).await.ok()
+        .filter(|bytes| digest(bytes) == expected)
+        .map(|_| expected);
     Ok(verified)
 }
 

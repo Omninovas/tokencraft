@@ -63,11 +63,21 @@ impl BucketClient {
   }
 
   pub async fn sign_head(&self, object_key: &str) -> Result<SignedObjectRequest, BucketClientError> {
+    self.sign_object(object_key, Command::HeadObject).await
+  }
+
+  pub async fn sign_empty_put(&self, object_key: &str) -> Result<SignedObjectRequest, BucketClientError> {
+    self.sign_object(object_key, Command::PutObject {
+      content: &[], content_type: "application/octet-stream", multipart: None,
+    }).await
+  }
+
+  async fn sign_object(&self, object_key: &str, command: Command<'_>) -> Result<SignedObjectRequest, BucketClientError> {
     let key = ObjectKey::new(object_key);
     let request = ReqwestRequest {
       bucket: &self.bucket,
       path: key.as_str(),
-      command: Command::HeadObject,
+      command,
       datetime: s3::utils::now_utc(),
       sync: false,
     };

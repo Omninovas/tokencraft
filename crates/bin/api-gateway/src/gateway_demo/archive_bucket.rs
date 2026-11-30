@@ -259,6 +259,18 @@ impl ArchiveBucket {
         Ok(request)
     }
 
+    /// Permanently occupy a removed key with an empty object. A conditional
+    /// create either finishes before this overwrite or fails against the marker.
+    pub(super) async fn fence_upload(&self, name: &str) -> Result<(), &'static str> {
+        let signed = self.signer.sign_empty_put(&self.key(name)).await.map_err(|_| IO_ERROR)?;
+        let response = self.signed_request(Method::PUT, signed)?.body(Vec::new()).send().await.map_err(|_| IO_ERROR)?;
+        if erased_payload(&response) {
+            Ok(())
+        } else {
+            Err(IO_ERROR)
+        }
+    }
+
     pub(super) async fn delete(&self, name: &str) -> Result<(), &'static str> {
         let url = self.signed_url(
             self.signer
@@ -266,21 +278,20 @@ impl ArchiveBucket {
                 .await,
         )?;
         let result = self.http.delete(url).send().await.map_err(|_| IO_ERROR)?;
-        // A delete marker hides the object but leaves its previous versions in storage.
-        if !result.status().is_success()
-            || result
-                .headers()
-                .get("x-amz-delete-marker")
-                .is_some_and(|value| value == "true")
-            || result
-                .headers()
-                .get("x-amz-version-id")
-                .is_some_and(|value| value != "null")
-        {
-            return Err(IO_ERROR);
+        if erased_payload(&result) {
+            Ok(())
+        } else {
+            Err(IO_ERROR)
         }
-        Ok(())
     }
+}
+
+fn erased_payload(response: &Response) -> bool {
+    // A versioned response can hide or replace the current object while
+    // leaving its previous contents in storage.
+    response.status().is_success()
+        && !response.headers().get("x-amz-delete-marker").is_some_and(|value| value == "true")
+        && !response.headers().get("x-amz-version-id").is_some_and(|value| value != "null")
 }
 
 fn restoration_exists(headers: &HeaderMap) -> Result<bool, &'static str> {

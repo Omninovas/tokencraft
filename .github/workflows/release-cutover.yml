@@ -111,4 +111,8 @@ jobs:
               --candidate-admin "$candidate/admin-cli" \
               --candidate-gateway "$candidate/api-gateway" \
               --candidate-connector "$candidate/tokencraft" "${flags[@]}"
+            if [[ "$track" == rolling && "$ROLLING_SCHEMA" == 147 && "$ROLLING_OVERLAP" == true ]]; then
+              python3 -uB scripts/smoke_content_restore.py \
+                "$candidate/api-gateway" "$candidate/admin-cli" --baseline-gateway "$baseline/api-gateway"
+            fi
           done
