@@ -1237,14 +1237,16 @@ pub async fn get<'e, E: sqlx::PgExecutor<'e>>(
 
 pub async fn cancel(
     pool: &db::PgPool,
-    scope: RequestScope<'_>,
+    access: &Access,
     id: &GatewayRequestId,
 ) -> ApiResult<RequestView> {
-    let mut tx = pool.begin().await?;
+    let scope = access.scope();
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     gateway_requests::cancel_request(&mut tx, scope, id).await?;
-    tx.commit().await?;
-    let request = get(pool, scope, id).await?;
+    let request = get(&mut *tx, scope, id).await?;
+    access.lock_cancellation_authority(&mut tx).await?;
     if request.status == RequestStatus::Canceled {
+        tx.commit().await?;
         Ok(request)
     } else {
         Err(ApiError::Conflict(

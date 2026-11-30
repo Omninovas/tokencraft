@@ -35,10 +35,18 @@ impl AuthContext {
     &self,
     tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
   ) -> Result<users::LockedUserIdentity, ApiError> {
+    Self::lock_session_identity(tx, &self.user.id, &self.session_id, self.user.session_version).await
+  }
+
+  pub(crate) async fn lock_session_identity(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user: &UserId,
+    session: &SessionId,
+    version: i32,
+  ) -> Result<users::LockedUserIdentity, ApiError> {
     let invalid = || ApiError::Unauthorized("invalid session".into());
-    let identity = users::lock_user_identity(tx, &self.user.id).await?.ok_or_else(invalid)?;
-    if identity.session_version != self.user.session_version
-      || !sessions::lock_live_session(tx, &self.user.id, &self.session_id).await?
+    let identity = users::lock_user_identity(tx, user).await?.ok_or_else(invalid)?;
+    if identity.session_version != version || !sessions::lock_live_session(tx, user, session).await?
     {
       return Err(invalid());
     }

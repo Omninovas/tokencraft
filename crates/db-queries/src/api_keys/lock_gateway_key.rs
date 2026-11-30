@@ -4,8 +4,8 @@ use sqlx::{Postgres, Transaction};
 
 use crate::gateway_requests::RequestScope;
 
-/// Hold the current account key through admission. The caller holds the active account.
-pub async fn lock_for_submission(
+/// Hold the current account key through a write or receipt replay. The caller holds the active account.
+pub async fn lock_gateway_key(
   tx: &mut Transaction<'_, Postgres>,
   scope: RequestScope<'_>,
   key: &ApiKeyId,
