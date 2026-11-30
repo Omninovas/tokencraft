@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     auth::service::sha256_hex,
-    authz::{lock_account_role, require_account_role_on},
+    authz::lock_account_role,
     error::{ApiError, ApiResult},
     middleware::{api_caller::{presented_key, PresentedKey}, AuthContext, Caller},
     state::AppState,
@@ -464,18 +464,9 @@ async fn member_projects_on(
     project: Option<&GatewayProjectId>,
     default_only: bool,
 ) -> ApiResult<Vec<ProjectAccess>> {
-    let membership = require_account_role_on(&mut *connection, user, account, MemberRole::ALL).await?;
-    Ok(gateway_projects::list_projects(
-        connection,
-        account,
-        ProjectFilter {
-            project,
-            membership: Some(&membership.id),
-            admin: MemberRole::ADMINS.contains(&membership.role),
-            default_only,
-        },
-    )
-    .await?)
+    gateway_projects::list_member_projects(connection, account, user, project, default_only)
+        .await?
+        .ok_or_else(|| ApiError::NotFound("account not found".into()))
 }
 
 pub fn parse_id<T: FromStr>(value: &str, name: &'static str) -> ApiResult<T> {

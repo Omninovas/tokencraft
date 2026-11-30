@@ -1900,10 +1900,33 @@ def verify_scope_capacity(port, owner, account_headers, project_headers, account
     email = f"scope-fixture-{token_hex(8)}@example.test"
     guest, _, _ = provision(port, email=email, password=token_hex(24))
     invitation, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST",
-                         headers=owner, body={"email": email, "role": "member"})
+                         headers=owner, body={"email": email, "role": "admin"})
     call(port, f"/v1/invitations/{invitation['invitation_id']}/accept", 200, method="POST",
          headers=guest, body={"invitation": invitation["code"]})
     identity, _ = call(port, "/v1/auth/me", 200, headers=guest)
+    guest_user = identity["user"]["id"]
+
+    quote, _ = call(port, "/v1/quotes/scoped", 200, method="POST", headers=project_headers, body={
+        "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+    })
+    receipt, _ = call(port, "/v1/requests", 202, method="POST",
+                      headers={**project_headers, "Idempotency-Key": token_hex(16)},
+                      body={"input": quote["input"], "quote_id": quote["id"], "app_ref": "scope-fixture"})
+    location = receipt["status_url"] + "/location"
+    found, _ = call(port, location, 200, headers=guest)
+    assert found["project_id"] == project
+    with ThreadPoolExecutor(max_workers=1) as requests:
+        with hold("""
+            LOCK TABLE gateway_projects IN ACCESS EXCLUSIVE MODE;
+            UPDATE account_members SET role = 'member' WHERE account_id = :'account' AND user_id = :'user';
+        """, commit=True, account=account, user=guest_user):
+            pending = requests.submit(call, port, location, 404, headers=guest)
+            wait_for(lambda: waiting("FROM gateway_projects p LEFT JOIN") == 1, "the location's scope should wait")
+        denied, headers = pending.result(timeout=5)
+    assert denied["error"]["code"] == "not_found"
+    assert_private_response(headers)
+    assert call(port, location, 200, headers=owner)[0] == found
+    print("PASS a waiting project lookup no longer used the role removed before release")
 
     def guest_accounts():
         body, _ = call(port, "/v1/accounts", 200, headers=guest)
@@ -1914,7 +1937,7 @@ def verify_scope_capacity(port, owner, account_headers, project_headers, account
         with hold("""
             LOCK TABLE account_members IN ACCESS EXCLUSIVE MODE;
             DELETE FROM account_members WHERE account_id = :'account' AND user_id = :'user';
-        """, commit=True, account=account, user=identity["user"]["id"]):
+        """, commit=True, account=account, user=guest_user):
             pending = requests.submit(guest_accounts)
             wait_for(lambda: waiting("FROM account_members m") == 1, "the organization listing should wait")
         assert account not in pending.result(timeout=5)
