@@ -72,7 +72,7 @@ jobs:
               cargo test --locked -p api_gateway --lib --test auth_flow --test api_key_flow \
                 --test avatar_and_email_flow --test business_name_flow --test invitation_flow \
                 --test org_and_audit_flow --test password_reset_flow -- --test-threads=2
-              cargo test --locked -p api_gateway --lib abandoned_report_keeps_its_slot_until_the_database_finishes -- --ignored
+              cargo test --locked -p api_gateway --lib gateway_demo::read_capacity::tests:: -- --ignored
               cargo check --locked -p sweeper
               exit 0
             fi
