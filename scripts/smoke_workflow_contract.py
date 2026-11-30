@@ -48,8 +48,8 @@ def loopback_port():
         return listener.getsockname()[1]
 
 
-def command(*args, cwd, env):
-    result = subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+def command(*args, cwd, env, stdin=None):
+    result = subprocess.run(args, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, timeout=30)
     if result.returncode:
         raise RuntimeError(f"{Path(args[0]).name} failed: {result.stderr.strip()}")
     return result.stdout.strip()
@@ -2410,12 +2410,11 @@ def verify_operations_pause(port, api_port, monitor_auth, request_auth, subscrip
 def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
     env = {"PATH": os.environ["PATH"], "LANG": "C", "RUST_LOG": "warn"}
     pg = postgres_bin()
-    data, password_file = directory / "pg", directory / "password"
+    data = directory / "pg"
     password, runtime_password = token_hex(24), token_hex(24)
-    password_file.write_text(password + "\n")
     command(pg / "initdb", "-D", data, "--no-locale", "--encoding=UTF8", "--wal-segsize=1",
-            "--auth=scram-sha-256", "--username=tokencraft", "--pwfile", password_file, cwd=directory, env=env)
-    password_file.unlink()
+            "--auth=scram-sha-256", "--username=tokencraft", "--pwfile=/dev/stdin",
+            cwd=directory, env=env, stdin=password + "\n")
     db_port = loopback_port()
     pg_env = dict(env, PGHOST=HOST, PGPORT=str(db_port), PGUSER="tokencraft", PGPASSWORD=password)
 

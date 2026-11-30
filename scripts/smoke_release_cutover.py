@@ -159,12 +159,10 @@ def rehearse(args, folder, stack):
 
     ca, key, certificate = create_tls_files(folder, run)
     password, runtime_password = token_hex(24), token_hex(24)
-    password_file = folder / "password"
-    password_file.write_text(password + "\n")
     cluster, pg_port = folder / "db", smoke.loopback_port()
-    run(pg / "initdb", "-D", cluster, "--wal-segsize=1", "--auth=scram-sha-256", "--no-locale",
-        "--username=tokencraft", "--pwfile", password_file)
-    password_file.unlink()
+    smoke.command(pg / "initdb", "-D", cluster, "--wal-segsize=1", "--auth=scram-sha-256", "--no-locale",
+                  "--username=tokencraft", "--pwfile=/dev/stdin",
+                  cwd=folder, env=env, stdin=password + "\n")
     pg_env = dict(env, PGHOST="localhost", PGPORT=str(pg_port), PGUSER="tokencraft", PGPASSWORD=password,
                   PGSSLMODE="verify-full", PGSSLROOTCERT=str(ca))
 

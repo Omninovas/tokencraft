@@ -508,11 +508,8 @@ async fn submit_inner(
     if let QuoteSelection::ImageEdit { source, .. } = &request.selection {
         // An exact replay matches the validated source digest in the committed intent.
         // Decode a new source outside the transaction so admission locks stay short.
-        if let Some(existing) = gateway_requests::find_admission(pool, key).await? {
-            let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-            lock_active_account(&mut tx, key.scope.account).await?;
-            access.lock_submission_key(&mut tx).await?;
-            return Ok((replay_receipt(existing, key, &intent)?, true));
+        if let Some(accepted) = replay_before_asset_resolution(pool, access, key, &intent).await? {
+            return Ok((accepted, true));
         }
         source.validate_png().await?;
     }
@@ -520,7 +517,7 @@ async fn submit_inner(
     let mut chat_asset_archive = Ok(None);
     let mut inferred_payload = Ok(None);
     if !workflow_assets.is_empty() && request.messages.is_some() {
-        if let Some(accepted) = replay(pool, key, &intent).await? {
+        if let Some(accepted) = replay_before_asset_resolution(pool, access, key, &intent).await? {
             return Ok((accepted, true));
         }
         chat_asset_archive = async {
@@ -557,7 +554,7 @@ async fn submit_inner(
         })
     {
         // An accepted replay does not depend on an input that may now be expired.
-        if let Some(accepted) = replay(pool, key, &intent).await? {
+        if let Some(accepted) = replay_before_asset_resolution(pool, access, key, &intent).await? {
             return Ok((accepted, true));
         }
         let scope = RequestScope { client_ref: client, ..key.scope };
@@ -1156,12 +1153,28 @@ pub(super) async fn recover_receipt(
     // lock before reporting it missing. Clients can then recover safely after expiry.
     let mut transaction = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     gateway_requests::lock_admission_key(&mut transaction, key).await?;
+    lock_active_account(&mut transaction, key.scope.account).await?;
     access.lock_submission_key(&mut transaction).await?;
     let checked_at = Utc::now();
     let admission = gateway_requests::find_admission(&mut *transaction, key).await?;
     transaction.commit().await?;
     let receipt = admission.map(|row| accepted(row.id, key.scope.project, row.trace_id));
     Ok((receipt, checked_at))
+}
+
+async fn replay_before_asset_resolution(
+    pool: &db::PgPool,
+    access: &Access,
+    key: AdmissionKey<'_>,
+    intent: &str,
+) -> ApiResult<Option<AcceptedRequest>> {
+    let Some(existing) = gateway_requests::find_admission(pool, key).await? else {
+        return Ok(None);
+    };
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_active_account(&mut tx, key.scope.account).await?;
+    access.lock_submission_key(&mut tx).await?;
+    replay_receipt(existing, key, intent).map(Some)
 }
 
 async fn replay(

@@ -29,12 +29,11 @@ class KeyedProvider(ComputeFixture):
 def verify(gateway, admin, folder, console):
     path = {"PATH": os.environ["PATH"], "LANG": "C"}
     pg = postgres_bin()
-    data, passfile = folder / "pg", folder / "db-password"
+    data = folder / "pg"
     owner_password, runtime_password = token_hex(24), token_hex(24)
-    passfile.write_text(owner_password + "\n")
     command(pg / "initdb", "-D", data, "--no-locale", "--encoding=UTF8", "--wal-segsize=1",
-            "--auth=scram-sha-256", "--username=tokencraft", "--pwfile", passfile, cwd=folder, env=path)
-    passfile.unlink()
+            "--auth=scram-sha-256", "--username=tokencraft", "--pwfile=/dev/stdin",
+            cwd=folder, env=path, stdin=owner_password + "\n")
     ca, server_key, certificate = create_tls_files(folder, lambda *args: command(*args, cwd=folder, env=path))
     db_port, gateway_port = loopback_port(), loopback_port()
     ssl_query = urlencode({"sslmode": "verify-full", "sslrootcert": ca})

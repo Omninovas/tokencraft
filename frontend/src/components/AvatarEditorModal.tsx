@@ -21,14 +21,17 @@ export function AvatarEditorModal({
   onClose: () => void;
   onSaved: () => Promise<void> | void;
 }) {
-  // Create the blob URL inside the effect (NOT useMemo): under StrictMode's double-invoked
-  // effects, a memoized URL gets revoked by the first cleanup and the remount would reuse the
-  // dead URL — the image would never load and the editor would appear broken.
-  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const preview = useRef<HTMLImageElement>(null);
   useEffect(() => {
+    const image = preview.current;
+    if (!image) return;
+    // Give each effect its own blob URL so Strict Mode can safely release and recreate it.
     const url = URL.createObjectURL(file);
-    setObjectUrl(url);
-    return () => URL.revokeObjectURL(url);
+    if (url.startsWith("blob:")) image.src = url;
+    return () => {
+      image.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
   }, [file]);
 
   // Source-image dimensions (known once the <img> loads).
@@ -121,9 +124,8 @@ export function AvatarEditorModal({
           onPointerUp={onPointerUp}
           onPointerCancel={onPointerUp}
         >
-          {objectUrl && (
           <img
-            src={objectUrl}
+            ref={preview}
             alt=""
             draggable={false}
             onLoad={(e) => onImageLoad(e.currentTarget.naturalWidth, e.currentTarget.naturalHeight)}
@@ -139,7 +141,6 @@ export function AvatarEditorModal({
                 : { opacity: 0 }
             }
           />
-          )}
           {/* Circular guide — how the avatar will actually render. */}
           <div className="pointer-events-none absolute inset-0 rounded-full border-2 border-white/60 shadow-[0_0_0_9999px_rgba(0,0,0,0.25)]" />
         </div>
