@@ -421,6 +421,8 @@ export interface RequestTrace extends RequestEvents {
   correlation?: TraceCorrelation;
   project_id: string;
   client_ref: string | null;
+  api_key_ref?: string;
+  credential_id?: string;
   app_ref?: string;
   provider?: Provider;
   cost_state?: CostState;
@@ -563,6 +565,12 @@ export type CostState = "estimated" | "mock_reported" | "provider_reported" | "s
 export type RequestDiagnostic = "warnings" | "failed_or_warning";
 
 export interface ListOptions extends ScopedListOptions {
+  /** Stable service principal or account API key. */
+  apiKeyRef?: string;
+  /** Exact credential that originally admitted the request. */
+  credentialId?: string;
+  /** Only requests without API key attribution. */
+  apiKeyUnattributed?: boolean;
   /** Exact gateway or caller trace ID. */
   traceId?: string;
   appRef?: string;

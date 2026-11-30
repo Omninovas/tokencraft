@@ -967,6 +967,34 @@ pub struct RequestFilters<'a> {
     pub after: Option<&'a str>,
 }
 
+#[derive(Default, Serialize)]
+pub struct AttributedRequestFilters<'a> {
+    #[serde(flatten)]
+    pub filters: RequestFilters<'a>,
+    /// Stable service principal or account API key.
+    pub api_key_ref: Option<&'a str>,
+    /// Exact credential that originally admitted the request.
+    pub credential_id: Option<&'a str>,
+    /// Only requests without API key attribution.
+    pub api_key_unattributed: Option<bool>,
+    pub diagnostic: Option<RequestDiagnostic>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AttributedRequest {
+    #[serde(flatten)]
+    pub request: RequestTrace,
+    pub api_key_ref: Option<String>,
+    pub credential_id: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct AttributedRequestPage {
+    pub requests: Vec<AttributedRequest>,
+    pub next_after: Option<String>,
+    pub diagnostic: Option<RequestDiagnostic>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct RequestPage {
     pub requests: Vec<RequestTrace>,

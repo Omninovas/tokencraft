@@ -251,10 +251,12 @@ export class TokenCraft {
       client_ref: options.clientRef, after: options.after, app_ref: options.appRef, trace_id: options.traceId,
       model: options.model, provider: options.provider, status: options.status, cost_state: options.costState,
       from: options.from, to: options.to, diagnostic: options.diagnostic,
+      api_key_ref: options.apiKeyRef, credential_id: options.credentialId,
+      api_key_unattributed: options.apiKeyUnattributed ? "true" : undefined,
       app_unattributed: options.appUnattributed ? "true" : undefined,
       client_unattributed: options.clientUnattributed ? "true" : undefined,
       exact_model: options.exactModel ? "true" : undefined,
-    }), { auth: true, signal: options.signal });
+    }), { auth: true, cache: "no-store", signal: options.signal });
     if (options.diagnostic && page.diagnostic !== options.diagnostic) {
       throw new Error("The gateway did not confirm the requested diagnostic filter.");
     }

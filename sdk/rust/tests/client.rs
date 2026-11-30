@@ -1026,6 +1026,55 @@ async fn history_sends_trace_and_group_filters_with_client_scope() {
 }
 
 #[tokio::test]
+async fn request_history_carries_stable_and_exact_key_attribution() {
+    use tokencraft_sdk::{AttributedRequestFilters, RequestDiagnostic, RequestFilters};
+
+    let row = json!({
+        "id": REQUEST, "project_id": PROJECT, "client_ref": "studio-a", "status": "queued",
+        "api_key_ref": "svc_fixture", "credential_id": "gpk_fixture",
+        "quote": quote_fixture(), "events": [],
+    });
+    let body = json!({"requests": [row], "next_after": REQUEST, "diagnostic": "warnings"});
+    let (origin, captured) = reply("200 OK", "", &body.to_string()).await;
+    let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
+    let page = client.list_attributed(AttributedRequestFilters {
+        filters: RequestFilters {
+            client_ref: Some("studio-a"),
+            after: Some(REQUEST),
+            app_ref: Some("craft:film"),
+            ..Default::default()
+        },
+        api_key_ref: Some("svc_fixture"),
+        credential_id: Some("gpk_fixture"),
+        diagnostic: Some(RequestDiagnostic::Warnings),
+        ..Default::default()
+    }).await.unwrap();
+    let first = &page.requests[0];
+    assert_eq!(first.request.id, REQUEST);
+    assert_eq!(first.api_key_ref.as_deref(), Some("svc_fixture"));
+    assert_eq!(first.credential_id.as_deref(), Some("gpk_fixture"));
+    assert_eq!(page.next_after.as_deref(), Some(REQUEST));
+    let (head, _) = captured.await.unwrap();
+    assert!(head.contains("cache-control: no-store\r\n"));
+    let target = head.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+    let url = reqwest::Url::parse(&format!("{origin}{target}")).unwrap();
+    let query: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(query, [
+        ("client_ref", "studio-a"), ("app_ref", "craft:film"), ("after", REQUEST),
+        ("api_key_ref", "svc_fixture"), ("credential_id", "gpk_fixture"), ("diagnostic", "warnings"),
+    ].into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())).collect());
+
+    let (older, captured) = reply("200 OK", "", &json!({
+        "id": REQUEST, "project_id": PROJECT, "status": "queued", "quote": quote_fixture(), "events": [],
+    }).to_string()).await;
+    let client = TokenCraftClient::new(&older, Some("fixture")).unwrap();
+    let detail = client.get_attributed(REQUEST).await.unwrap();
+    assert_eq!(detail.request.id, REQUEST);
+    assert!(detail.api_key_ref.is_none() && detail.credential_id.is_none());
+    assert!(captured.await.unwrap().0.starts_with(&format!("get /v1/requests/{REQUEST} ")));
+}
+
+#[tokio::test]
 async fn diagnostic_history_uses_scoped_filters_and_requires_the_gateway_echo() {
     use tokencraft_sdk::{RequestDiagnostic, RequestFilters};
 

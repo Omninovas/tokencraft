@@ -67,6 +67,25 @@ retry HTTP 429 or 503 responses with a valid `Retry-After` header. Each retry
 uses the same filters and cursor, and all attempts share the original timeout.
 A `usage_report_timeout` response calls for a shorter date window.
 
+## Trace requests behind a Usage report
+
+Use a key with `requests:read` and pass a Usage group's stable key reference
+as `apiKeyRef` to `list`. Use `credentialId` for a single credential or
+`apiKeyUnattributed: true` for requests without key attribution. Reuse the
+same filters when passing `next_after`.
+
+```ts
+const page = await client.list({ clientRef: "example-client", apiKeyRef: stableKeyRef });
+const row = page.requests[0];
+if (row) {
+  const detail = await client.get(row.id);
+  const trace = await client.trace(detail.id);
+}
+```
+
+A historical request can have a stable key reference with no recorded
+credential ID. [Key attribution](../../docs/api-schema.md#report-by-api-key-and-client)
+
 ## Discover asset workload presets
 
 Use `model.operation_workloads` to populate image edit and image-to-video

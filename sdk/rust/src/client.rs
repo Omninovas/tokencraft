@@ -10,7 +10,8 @@ use crate::content::verify_download;
 use crate::trace::{submit_traceparent, OtlpTrace, RequestTraceSnapshot, TraceBaseline};
 use crate::{
     valid_id, ArtifactRef, AudioProviderResult, Catalog, ChatMessage, ChatOptions, DiagnosticRequestPage, Error, ImageProviderResult,
-    FilteredUsageReport, InferenceOptions, InferenceProviderResult, InferenceRequest, ListOptions, MeshProviderResult, Message, ModelCatalog, PolicySetting, Provider, ProviderPath,
+    AttributedRequest, AttributedRequestFilters, AttributedRequestPage, FilteredUsageReport,
+    InferenceOptions, InferenceProviderResult, InferenceRequest, ListOptions, MeshProviderResult, Message, ModelCatalog, PolicySetting, Provider, ProviderPath,
     OfferThresholds, OperationInput, ProviderResult, Quote, QuoteInput, QuoteOptions, Receipt, RequestDiagnostic, RequestEvents, RequestFilters,
     RequestPage, RequestStatus, RequestTrace, RoutePreview, RoutePreviewOptions, SubmitOptions,
     UsageFilters, UsageOptions, UsageReport, VerifiedArtifact, VideoProviderResult, WaitOptions,
@@ -588,6 +589,15 @@ impl TokenCraftClient {
         Ok(trace)
     }
 
+    /// Read request status and any recorded API key attribution.
+    pub async fn get_attributed(&self, id: &str) -> Result<AttributedRequest, Error> {
+        let request = self.request_for(Method::GET, id, "")?
+            .header(CACHE_CONTROL, "no-store");
+        let trace: AttributedRequest = self.send(request, Some(id)).await?;
+        check_request_id(&trace.request.id, id)?;
+        Ok(trace)
+    }
+
     pub async fn events(&self, id: &str) -> Result<RequestEvents, Error> {
         let request = self.request_for(Method::GET, id, "/events")?;
         let events: RequestEvents = self.send(request, Some(id)).await?;
@@ -691,10 +701,31 @@ impl TokenCraftClient {
     }
 
     pub async fn list_filtered(&self, filters: RequestFilters<'_>) -> Result<RequestPage, Error> {
-        let request = self
-            .request(Method::GET, "v1/requests", true)?
-            .query(&filters);
-        self.send(request, None).await
+        self.send(self.history_request(&filters)?, None).await
+    }
+
+    /// List a page with stable API key and exact credential filters.
+    pub async fn list_attributed(
+        &self,
+        filters: AttributedRequestFilters<'_>,
+    ) -> Result<AttributedRequestPage, Error> {
+        let request = self.history_request(&filters)?;
+        let page: AttributedRequestPage = self.send(request, None).await?;
+        if filters.diagnostic.is_some_and(|diagnostic| page.diagnostic != Some(diagnostic)) {
+            return Err(Error::Gateway {
+                status: StatusCode::OK,
+                code: "invalid_response".into(),
+                message: "the gateway did not confirm the requested diagnostic filter".into(),
+                request_id: None,
+            });
+        }
+        Ok(page)
+    }
+
+    fn history_request(&self, filters: &impl Serialize) -> Result<RequestBuilder, Error> {
+        Ok(self.request(Method::GET, "v1/requests", true)?
+            .header(CACHE_CONTROL, "no-store")
+            .query(filters))
     }
 
     pub async fn list_diagnostic(
@@ -702,10 +733,7 @@ impl TokenCraftClient {
         filters: RequestFilters<'_>,
         diagnostic: RequestDiagnostic,
     ) -> Result<DiagnosticRequestPage, Error> {
-        let request = self
-            .request(Method::GET, "v1/requests", true)?
-            .query(&filters)
-            .query(&[("diagnostic", diagnostic)]);
+        let request = self.history_request(&filters)?.query(&[("diagnostic", diagnostic)]);
         self.send(request, None).await
     }
 

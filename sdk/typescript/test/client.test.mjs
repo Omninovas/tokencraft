@@ -333,6 +333,27 @@ test("reuses the supplied intent on explicit replay and preserves scoped filter 
   });
 });
 
+test("request history sends key filters and returns credential attribution", async () => {
+  const queries = [];
+  const client = new TokenCraft({ ...options, fetch: async (url, init) => {
+    assert.equal(url.pathname, "/edge/v1/requests");
+    assert.equal(init.cache, "no-store");
+    queries.push(Object.fromEntries(url.searchParams));
+    return Response.json({
+      requests: [{ id: requestId, api_key_ref: "svc_fixture", credential_id: "gpk_fixture" }],
+      next_after: requestId,
+    });
+  } });
+  const page = await client.list({ clientRef: "studio-a", apiKeyRef: "svc_fixture", credentialId: "gpk_fixture" });
+  assert.equal(page.requests[0].api_key_ref, "svc_fixture");
+  assert.equal(page.requests[0].credential_id, "gpk_fixture");
+  await client.list({ clientRef: "studio-a", apiKeyUnattributed: true, after: page.next_after });
+  assert.deepEqual(queries, [
+    { client_ref: "studio-a", api_key_ref: "svc_fixture", credential_id: "gpk_fixture" },
+    { client_ref: "studio-a", api_key_unattributed: "true", after: requestId },
+  ]);
+});
+
 test("diagnostic history requires confirmation that the scoped filter was applied", async () => {
   let confirm = true;
   const client = new TokenCraft({

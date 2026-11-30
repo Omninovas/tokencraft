@@ -87,6 +87,33 @@ retry HTTP 429 or 503 responses with a valid `Retry-After` header. Each retry
 uses the same filters and cursor, and all attempts share the original timeout.
 A `usage_report_timeout` response calls for a shorter date window.
 
+### Trace requests behind a Usage report
+
+Use a key with `requests:read` to call `list_attributed`. Pass the Usage
+group's stable key reference as `api_key_ref`. Use `credential_id` for a
+single credential or `api_key_unattributed: Some(true)` for requests without
+key attribution. Reuse the same filters when passing `next_after`.
+
+```rust
+use tokencraft_sdk::{AttributedRequestFilters, RequestFilters};
+
+let page = client.list_attributed(AttributedRequestFilters {
+    filters: RequestFilters {
+        client_ref: Some("example-client"),
+        ..Default::default()
+    },
+    api_key_ref: Some(stable_key_ref),
+    ..Default::default()
+}).await?;
+if let Some(row) = page.requests.first() {
+    let detail = client.get_attributed(&row.request.id).await?;
+    let trace = client.trace(&detail.request.id).await?;
+}
+```
+
+A historical request can have a stable key reference with no recorded
+credential ID. [Key attribution](../../docs/api-schema.md#report-by-api-key-and-client)
+
 ### Chain generation with existing assets
 
 Read `CatalogModel::operation_workloads` from `client.models().await?` for presets
