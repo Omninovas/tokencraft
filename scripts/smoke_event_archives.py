@@ -465,6 +465,89 @@ def verify_snapshot_receipts(port, scope, reader, other_reader, cursor, advance_
     print("PASS concurrent export creation recovered one receipt, isolated callers and rejected changed or expired keys")
 
 
+def wait_for_locked_query(query, marker):
+    eventually(lambda: query("""
+        SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+          AND query LIKE '%' || :'marker' || '%');
+        """, marker=marker) == "t", f"the query to wait on a lock ({marker})", timeout=5)
+
+
+def verify_snapshot_authority(port, peer, owner, account, query, hold):
+    row, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST", headers=owner,
+                  body={"name": "Snapshot authority fixture"})
+    project = row["id"]
+    project_path = f"/v1/projects/{project}"
+    account_query = "?" + urlencode({"account_id": account})
+    principal_path = project_path + "/service-principals"
+    client = "snapshot-client"
+    intent = {"account_id": account, "project_id": project, "require_creation_receipt": True}
+    credential, _ = call(port, principal_path + account_query, 201, method="POST", headers=owner,
+                         body={"name": "Bound export reader", "client_ref": client,
+                               "scopes": ["exports:read"], "attach": False})
+    rotate_path = f"{principal_path}/{credential['principal_id']}/keys{account_query}"
+    receipt = token_hex(16)
+
+    def bearer(key):
+        return {"Authorization": f"Bearer {key['token']}", "Idempotency-Key": receipt}
+
+    def revoke(key):
+        call(peer, f"{project_path}/keys/{key['id']}{account_query}", 204, method="DELETE", headers=owner)
+
+    def rotate():
+        return call(port, rotate_path, 201, method="POST", body={}, headers=owner)[0]
+
+    def create(headers, status):
+        return call(port, "/v1/exports", status, method="POST", body=intent, headers=headers, timeout=12)
+
+    def snapshot_count():
+        return query("SELECT count(*) FROM gateway_export_snapshots WHERE project_id = :'project';", project=project)
+
+    def denied_while_waiting(headers, lock_mode, marker, change, status, code):
+        before = snapshot_count()
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with hold(f"LOCK TABLE gateway_export_snapshots IN {lock_mode} MODE;"):
+                response = tasks.submit(create, headers, status)
+                wait_for_locked_query(query, marker)
+                change()
+            body, response_headers = response.result(timeout=8)
+        assert body["error"]["code"] == code and "id" not in body
+        assert_private_response(response_headers)
+        assert snapshot_count() == before
+
+    insert = "INSERT INTO gateway_export_snapshots"
+    lookup = "creation_key_digest = $4"
+    denied_while_waiting(bearer(credential), "SHARE", insert, lambda: revoke(credential), 401, "unauthorized")
+    assert snapshot_count() == "0"
+    replacement = rotate()
+    snapshot, _ = create(bearer(replacement), 201)
+    assert snapshot["client_ref"] == client
+    denied_while_waiting(bearer(replacement), "ACCESS EXCLUSIVE", lookup,
+                         lambda: revoke(replacement), 401, "unauthorized")
+    assert create(bearer(rotate()), 200)[0] == snapshot
+    assert snapshot_count() == "1"
+
+    login = {"email": f"snapshot-fixture-{token_hex(8)}@example.test", "password": token_hex(24)}
+    admin, _, _ = provision(port, **login)
+    invited, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                      body={"email": login["email"], "role": "admin"})
+    call(port, f"/v1/invitations/{invited['invitation_id']}/accept", 200, method="POST", headers=admin,
+         body={"invitation": invited["code"]})
+    identity, _ = call(port, "/v1/auth/me", 200, headers=admin)
+    denied_while_waiting({**admin, "Idempotency-Key": receipt}, "SHARE", insert,
+                         lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=admin),
+                         401, "unauthorized")
+    _, signed_in = call(peer, "/v1/auth/login", 200, method="POST", body=login)
+    admin = {"Cookie": signed_in["Set-Cookie"].split(";", 1)[0], "Idempotency-Key": receipt}
+    browser_snapshot, _ = create(admin, 201)
+    assert browser_snapshot["id"] != snapshot["id"]
+    denied_while_waiting(admin, "ACCESS EXCLUSIVE", lookup,
+                         lambda: call(peer, f"/v1/accounts/{account}/members/{identity['user']['id']}",
+                                      200, method="DELETE", headers=owner),
+                         404, "not_found")
+    assert snapshot_count() == "2"
+    print("PASS snapshot creation and replay used current project key and browser authority under contention")
+
+
 def verify_archive_worker_isolation(port, scope, session, reader, client, boundary, stored, bucket, advance_clock):
     snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=session,
                        body={**scope, "after": boundary})
@@ -559,10 +642,7 @@ def verify_archive_write_authority(port, peer, owner, account, project, archive,
         with ThreadPoolExecutor(max_workers=1) as tasks:
             with lock:
                 response = tasks.submit(call, port, path, status, method="POST", headers=headers, body=body, timeout=12)
-                eventually(lambda: query("""
-                    SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock'
-                      AND query LIKE '%' || :'marker' || '%');
-                    """, marker=marker) == "t", "the archive mutation to reach its row lock", timeout=5)
+                wait_for_locked_query(query, marker)
                 if change is not None:
                     change()
             denied, response_headers = response.result(timeout=8)
@@ -655,6 +735,7 @@ def verify(gateway, directory, settings, session, account, project):
         stack.enter_context(service("archive-peer", [gateway], directory,
             dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}"), lambda: ready(peer)))
         verify_export_publication(port, session, account, directory, psql, pg_env, advance_fixture_clock)
+        verify_snapshot_authority(port, peer, session, account, advance_fixture_clock, hold)
         worker = dict(settings, TOKENCRAFT_PROCESS_ROLE="worker", API_GATEWAY_PORT=str(worker_port))
         workers = stack.enter_context(ExitStack())
         workers.enter_context(service("archive-worker", [gateway], directory, worker, lambda: ready(worker_port)))

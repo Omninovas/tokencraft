@@ -163,25 +163,41 @@ pub(super) async fn create(
     };
     let receipt = key_digest.as_ref().map(|digest| digest.as_ref());
     let _permit = capacity.acquire()?;
-    if let Some(snapshot) = replay(&state.pool, scope, &access.actor_id, after, receipt).await? {
-        return Ok((StatusCode::OK, Json(snapshot.into())));
+    // Existing receipts skip event publication. Read the receipt again under
+    // current authority before returning its cursor or expiry.
+    let known_receipt = match receipt {
+        Some(key) => gateway_exports::receipt(&state.pool, scope, &access.actor_id, key).await?.is_some(),
+        None => false,
+    };
+    if !known_receipt {
+        // Release the publication project's lock before any snapshot waits.
+        gateway_exports::publish(&state.pool, Some(scope.project)).await?;
     }
-    gateway_exports::publish(&state.pool, Some(scope.project)).await?;
-    let id = GatewayExportId::generate();
-    if let Some(snapshot) =
-        gateway_exports::create(&state.pool, scope, &id, &access.actor_id, after, receipt).await?
-    {
-        return Ok((StatusCode::CREATED, Json(snapshot.into())));
-    }
-    // A concurrent first attempt can win the unique receipt after the initial lookup.
-    let snapshot = replay(&state.pool, scope, &access.actor_id, after, receipt)
-        .await?
-        .ok_or_else(missing_cursor)?;
-    Ok((StatusCode::OK, Json(snapshot.into())))
+    let mut tx = state.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    access.lock_mutation_subject(&mut tx).await?;
+    let created = if known_receipt {
+        None
+    } else {
+        let id = GatewayExportId::generate();
+        gateway_exports::create(&mut *tx, scope, &id, &access.actor_id, after, receipt).await?
+    };
+    access.lock_archive_authority(&mut tx).await?;
+    let (status, snapshot) = match created {
+        Some(snapshot) => (StatusCode::CREATED, snapshot),
+        None => {
+            // A concurrent first attempt can win the unique receipt after the initial lookup.
+            let snapshot = replay(&mut *tx, scope, &access.actor_id, after, receipt)
+                .await?
+                .ok_or_else(missing_cursor)?;
+            (StatusCode::OK, snapshot)
+        }
+    };
+    tx.commit().await?;
+    Ok((status, Json(snapshot.into())))
 }
 
-async fn replay(
-    pool: &db::PgPool,
+async fn replay<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
     scope: RequestScope<'_>,
     actor_id: &str,
     after: Option<&str>,
@@ -190,7 +206,7 @@ async fn replay(
     let Some(receipt) = receipt else {
         return Ok(None);
     };
-    let Some(record) = gateway_exports::receipt(pool, scope, actor_id, receipt).await? else {
+    let Some(record) = gateway_exports::receipt(exec, scope, actor_id, receipt).await? else {
         return Ok(None);
     };
     let snapshot = record.snapshot;

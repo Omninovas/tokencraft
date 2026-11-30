@@ -34,8 +34,8 @@ pub struct SnapshotReceipt {
     pub expired: bool,
 }
 
-pub async fn receipt(
-    pool: &PgPool,
+pub async fn receipt<'e>(
+    exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     actor_id: &str,
     key_digest: &[u8],
@@ -50,12 +50,12 @@ pub async fn receipt(
     .bind(scope.project.as_str())
     .bind(actor_id)
     .bind(key_digest)
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await
 }
 
-pub async fn create(
-    pool: &PgPool,
+pub async fn create<'e>(
+    exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     id: &GatewayExportId,
     actor_id: &str,
@@ -82,7 +82,7 @@ pub async fn create(
          RETURNING id, project_id, client_ref, after_event_id, pending_at_creation, created_at, expires_at, after_seq, through_seq",
         id.as_str(), scope.account.as_str(), scope.project.as_str(), actor_id, scope.client_ref, after, key_digest,
     )
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await
 }
 
