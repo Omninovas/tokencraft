@@ -111,12 +111,31 @@ verify_outputs() {
 verify_outputs source
 
 scope="account_id=$account&project_id=$project"
+
+wait_for_publication() {
+    local attempt events
+    for ((attempt=1; attempt<=100; attempt++)); do
+        events=$(http --fail --cookie "$cookie" "$api/v1/exports/events?$scope&client_ref=dev_smoke") || return 1
+        if printf '%s\n' "$events" | jq -se --arg request "$request_id" \
+            'any(.[]; .request_id == $request and .type == "request.succeeded")' >/dev/null; then
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "The completed sample did not appear in the client export feed" >&2
+    return 1
+}
+
+wait_for_publication
 export_input=$(jq -nc --arg account "$account" --arg project "$project" \
     '{account_id:$account,project_id:$project,client_ref:"dev_smoke"}')
 export_id=$(http --fail --cookie "$cookie" -H 'Content-Type: application/json' \
     -d "$export_input" "$api/v1/exports" | jq -er '.id | select(test("^exp_[A-Za-z0-9]+$"))')
 http --fail --cookie "$cookie" "$api/v1/exports/$export_id/data?$scope" -o "$proof_dir/export.ndjson"
-jq -se 'length > 0 and all(.client_ref == "dev_smoke")' "$proof_dir/export.ndjson" >/dev/null
+jq -se --arg request "$request_id" '
+    all(.[]; .client_ref == "dev_smoke")
+    and any(.[]; .request_id == $request and .type == "request.succeeded")
+' "$proof_dir/export.ndjson" >/dev/null
 
 archive_input=$(jq -nc --arg account "$account" --arg project "$project" --arg export "$export_id" \
     '{account_id:$account,project_id:$project,export_id:$export}')
