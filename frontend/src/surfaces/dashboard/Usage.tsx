@@ -5,6 +5,7 @@ import { Button, Card } from "@/components/ui";
 import { withProject, type ProjectScope } from "@/lib/gateway";
 import { ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
 import { comparisonApi, providerChoices, type Catalog, type UsageGroupBy, type UsageReport } from "@/surfaces/comparison/api";
+import { shiftDate } from "@/surfaces/requests/historyDiagnostics";
 import { SupplierSettlements } from "./SupplierSettlements";
 import { usageRequestsLink } from "./usageRequestsLink";
 import { UsageBreakdown } from "./usage/UsageBreakdown";
@@ -58,9 +59,11 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
   }), [from, to, provider, client_ref, app_ref, api_key_ref, credential_id]);
   const groupFilters = useMemo(() => ({ ...query, group_by: groupBy }), [query, groupBy]);
   const modelFirstPage = groupBy === "model" && !query.model && !after;
-  const dayFirstPage = groupBy === "day" && !after;
+  // The regular breakdown keeps its page size while a long chart can read its entire window.
+  const timelineLimit = to > shiftDate(from, 50) ? 92 : undefined;
+  const dayFirstPage = groupBy === "day" && !after && timelineLimit === undefined;
 
-  const timelineRequest = useUsageReport(scope, dayFilters, null, revision, { allDays: true });
+  const timelineRequest = useUsageReport(scope, dayFilters, null, revision, { allDays: true, limit: timelineLimit });
   const modelRequest = useUsageReport(scope, modelFilters, null, revision);
   const groupRequest = useUsageReport(scope, groupFilters, after, revision, { enabled: !modelFirstPage && !dayFirstPage });
   const breakdownRequest = modelFirstPage ? modelRequest : dayFirstPage ? timelineRequest : groupRequest;

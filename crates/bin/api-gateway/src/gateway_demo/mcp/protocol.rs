@@ -228,7 +228,8 @@ impl Tool {
                     "to": {"type":"string", "format":"date", "description":"Exclusive UTC date"},
                     "group_by": {"enum":["provider","model","client","app","day"]},
                     "app_ref": {"type":"string", "minLength":1, "maxLength":64},
-                    "model": {"type":"string"}, "after": {"type":"string"}
+                    "model": {"type":"string"}, "after": {"type":"string"},
+                    "limit": {"type":"integer", "minimum":1, "maximum":92, "default":50}
                 }), &[]), &["project_id", "totals", "groups", "currency"][..],
             ),
         };

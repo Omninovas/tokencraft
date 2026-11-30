@@ -8302,6 +8302,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Maximum groups in a page. Defaults to 50 and allows up to 92.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "default": 50,
+              "maximum": 92,
+              "minimum": 1
+            }
           }
         ],
         "responses": {

@@ -348,9 +348,9 @@ def verify_usage_pages(port, directory, settings):
         FROM generate_series(0, 52) n WHERE n <> 2
     """, account=account, project=project)
 
-    def page(**cursor):
-        query = urlencode({"account_id": account, "project_id": project, "group_by": "client", **cursor})
-        result, headers = call(port, "/v1/usage?" + query, 200, headers=owner)
+    def page(expected=200, **filters):
+        query = urlencode({"account_id": account, "project_id": project, "group_by": "client", **filters})
+        result, headers = call(port, "/v1/usage?" + query, expected, headers=owner)
         assert_private_response(headers)
         return result
 
@@ -373,6 +373,37 @@ def verify_usage_pages(port, directory, settings):
     past_end = page(after="client-52")
     assert past_end["totals"] == first["totals"] and past_end["groups"] == [] and past_end["next_after"] is None
     print("PASS Usage pages preserve grand totals and exact native charges for visible groups")
+
+    single = page(limit=1)
+    assert single["groups"] == first["groups"][:1] and single["next_after"] is not None
+    attributed = page(limit=1, after=single["next_after"])
+    assert attributed["groups"] == first["groups"][1:2] and attributed["next_after"] == "client-01"
+    assert attributed["totals"] == single["totals"] == first["totals"]
+    for invalid in (0, 93):
+        assert page(400, limit=invalid)["error"]["message"] == "limit must be 1 to 92"
+
+    sql("""
+        INSERT INTO gateway_requests (
+            id, account_id, project_id, actor_id, idempotency_digest, intent_digest, client_ref, model,
+            offer_id, provider, quote, adapter, estimated_usd_nanos, created_at, dispatched_at, succeeded_at
+        )
+        SELECT 'usage_day_fixture_' || n, :'account', :'project', 'usage_day_fixture',
+               lpad(to_hex(n), 64, '0'), repeat('0', 64), 'day-client',
+               'runtime_image', 'fixture', 'self_hosted', '{}', 'connector_queue', 100, day, day, day
+        FROM generate_series(0, 92) n
+        CROSS JOIN LATERAL (SELECT '2020-01-01T00:00:00Z'::timestamptz + least(n, 91) * interval '24 hours' AS day) t
+    """, account=account, project=project)
+    window = {"from": "2020-01-01", "to": "2020-04-02", "group_by": "day", "client_ref": "day-client"}
+    full = page(limit=92, **window)
+    first_day_page = page(**window)
+    remaining_days = page(after=first_day_page["next_after"], **window)
+    assert len(first_day_page["groups"]) == 50 and len(remaining_days["groups"]) == 42
+    assert len(full["groups"]) == 92 and full["next_after"] is None
+    assert full["groups"] == first_day_page["groups"] + remaining_days["groups"]
+    assert full["totals"]["requests"] == sum(row["requests"] for row in full["groups"]) == 93
+    assert full["totals"]["estimated_usd_nanos"] == "9300"
+    assert all(row["requests"] == 1 for row in full["groups"][:-1]) and full["groups"][-1]["requests"] == 2
+    print("PASS Usage limit bounds, unattributed continuation and complete 92-day totals")
 
 
 def verify(gateway, admin, directory, settings, owner, account, project):

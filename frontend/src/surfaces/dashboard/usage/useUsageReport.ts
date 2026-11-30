@@ -10,29 +10,36 @@ export type UsageResult = { report: UsageReport; groups?: UsageReport["groups"];
 
 export function useUsageReport(
   scope: ProjectScope, filters: UsageFilters, after: string | null, revision: number,
-  { enabled = true, allDays = false } = {},
+  { enabled = true, allDays = false, limit }: { enabled?: boolean; allDays?: boolean; limit?: number } = {},
 ) {
   const [attempt, setAttempt] = useState(0);
   // Use a fresh identity even when navigation returns to the same filters.
-  const request = useMemo(() => ({ scope, filters, after, revision, attempt, enabled, allDays }),
-    [scope, filters, after, revision, attempt, enabled, allDays]);
+  const request = useMemo(() => ({ scope, filters, after, revision, attempt, enabled, allDays, limit }),
+    [scope, filters, after, revision, attempt, enabled, allDays, limit]);
   const [result, setResult] = useState<{ request: typeof request; data: UsageResult }>();
 
   useEffect(() => {
     if (!request.enabled) return;
-    const { scope, filters, after, allDays } = request;
+    const { scope, filters, after, allDays, limit } = request;
     const controller = new AbortController();
     const deadline = AbortSignal.timeout(USAGE_READ_TIMEOUT_MS);
     const signal = AbortSignal.any([controller.signal, deadline]);
     let firstPage: UsageReport | undefined;
 
     async function load() {
-      const report = await comparisonApi.usage(scope, filters, after, signal);
+      const report = await comparisonApi.usage(scope, filters, after, signal, limit).catch((failure) => {
+        // Older gateways reject the unknown limit parameter with a plain 400.
+        if (limit !== undefined && failure instanceof ApiError && failure.status === 400 && failure.code === "request_failed") {
+          signal.throwIfAborted();
+          return comparisonApi.usage(scope, filters, after, signal);
+        }
+        throw failure;
+      });
       signal.throwIfAborted();
       const groups = [...report.groups];
       if (allDays && report.next_after) {
-        // A 92-day window can span two gateway pages. Keep the report used for
-        // export intact and collect the full series independently of the table.
+        // The original gateway paginates a long series. Keep the first report
+        // intact for the breakdown and follow the cursor for that gateway.
         firstPage = report;
         setResult({ request, data: { report } });
         const visited = new Set<string>();

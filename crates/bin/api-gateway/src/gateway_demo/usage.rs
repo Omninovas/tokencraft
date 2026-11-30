@@ -14,7 +14,10 @@ use super::requests::validate_app_ref;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
-const PAGE_SIZE: usize = 50;
+const DEFAULT_PAGE_SIZE: u16 = 50;
+const MAX_REPORT_DAYS: u16 = 92;
+// A one-group page can end at the null group, before any named key.
+const UNATTRIBUTED_CURSOR: &str = "!";
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -65,6 +68,9 @@ pub struct UsageQuery {
     group_by: GroupBy,
     /// Use the previous page’s next_after value with the same filters.
     after: Option<String>,
+    /// Maximum groups in a page. Defaults to 50 and allows up to 92.
+    #[param(minimum = 1, maximum = 92, default = 50)]
+    limit: Option<u16>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -83,7 +89,7 @@ impl ReportWindow {
         let from = from
             .or_else(|| to.checked_sub_days(Days::new(7)))
             .ok_or_else(invalid)?;
-        if !(1..=92).contains(&(to - from).num_days()) {
+        if !(1..=i64::from(MAX_REPORT_DAYS)).contains(&(to - from).num_days()) {
             return Err(invalid());
         }
         Ok(Self { from, to })
@@ -236,15 +242,17 @@ pub(super) async fn report_for(
     if model.is_some_and(|model| !valid_identifier(model)) {
         return Err(ApiError::BadRequest("invalid model filter".into()));
     }
-    if query
-        .after
-        .as_deref()
-        .is_some_and(|after| !valid_identifier(after))
-    {
+    let after = query.after.as_deref();
+    let after_unattributed = after == Some(UNATTRIBUTED_CURSOR);
+    if !after_unattributed && after.is_some_and(|after| !valid_identifier(after)) {
         return Err(ApiError::BadRequest("invalid group cursor".into()));
     }
 
     let window = ReportWindow::resolve(query.from, query.to)?;
+    let page_size = query.limit.unwrap_or(DEFAULT_PAGE_SIZE);
+    if !(1..=MAX_REPORT_DAYS).contains(&page_size) {
+        return Err(ApiError::BadRequest("limit must be 1 to 92".into()));
+    }
     let as_of = Utc::now();
     let mut rows = report_usage(
         pool,
@@ -259,9 +267,10 @@ pub(super) async fn report_for(
             api_key_ref: query.api_key_ref.as_deref(),
             credential_id: query.credential_id.as_deref(),
             group_by: query.group_by.as_str(),
-            after: query.after.as_deref(),
+            after,
+            after_unattributed,
         },
-        (PAGE_SIZE + 2) as i64,
+        i64::from(page_size) + 2,
     )
     .await?
     .into_iter();
@@ -271,7 +280,7 @@ pub(super) async fn report_for(
         .ok_or_else(|| ApiError::Internal("usage report missing totals".into()))?;
     let groups: Vec<_> = rows
         .by_ref()
-        .take(PAGE_SIZE)
+        .take(usize::from(page_size))
         .map(|mut row| UsageGroup {
             key: row.group_key.take(),
             key_label: row.key_label.take(),
@@ -279,7 +288,9 @@ pub(super) async fn report_for(
         })
         .collect();
     let next_after = if rows.next().is_some() {
-        groups.last().and_then(|group| group.key.clone())
+        groups.last().map(|group| {
+            group.key.clone().unwrap_or_else(|| UNATTRIBUTED_CURSOR.to_owned())
+        })
     } else {
         None
     };

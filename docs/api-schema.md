@@ -61,6 +61,12 @@ Each authorized send produces its own `request.dispatched` export event. The eve
 
 A definitive connector rejection or a chat rate limit before output can enqueue an approved replacement binding. The replacement retains the request ID and leaves a separate attempt in its trace. Connector capacity delays keep their existing retry and receipt rules. After uncertain acceptance or any streamed output, the existing request is preserved for reconciliation. Models and previously used bindings are never substituted automatically. Roll the API and provider workers together before using this option.
 
+### Page a Usage report
+
+`GET /v1/usage` returns up to 50 groups by default. Set `limit` to an integer from 1 to 92 to change the page size. Pass `next_after` unchanged as `after` with the same filters and scope. Totals cover the full filtered window on every page.
+
+Use `group_by=day&limit=92` to read every populated UTC day and the full-window totals together. Usage windows cover up to 92 days. The MCP `get_usage` tool accepts the same limit.
+
 ### Report by API key and client
 
 Use `group_by=api_key` on `GET /v1/usage` for usage under each service principal or account API key. Both `GET /v1/usage` and `GET /v1/requests` accept `api_key_ref` for that stable identity and `credential_id` for the exact credential that admitted the request. Combine either with `client_ref`. The authenticated account and project still determine which rows a caller can read. For request history, use `api_key_unattributed=true` to find requests without direct API key attribution.

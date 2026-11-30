@@ -544,10 +544,11 @@ export const comparisonApi = {
     if (after) params.set("after", after);
     return request<TracePage>(`/v1/model-requests?${params}`, { signal });
   },
-  usage: (scope: ProjectScope, filters: UsageFilters, after: string | null, signal: AbortSignal) => {
+  usage: (scope: ProjectScope, filters: UsageFilters, after: string | null, signal: AbortSignal, limit?: number) => {
     const params = new URLSearchParams(scope);
     for (const [name, value] of Object.entries(filters)) if (value) params.set(name, value);
     if (after) params.set("after", after);
+    if (limit !== undefined) params.set("limit", String(limit));
     return request<UsageReport>(`/v1/usage?${params}`, { signal });
   },
 };

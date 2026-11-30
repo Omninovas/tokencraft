@@ -1223,7 +1223,7 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
         return call(port, "/mcp", expected, method="POST", timeout=8,
                     headers={"Authorization": "Bearer " + tokens["access_token"]},
                     body={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                        "name": name, "arguments": {} if name == "get_usage" else {"request_id": request_id},
+                        "name": name, "arguments": {"limit": 92} if name == "get_usage" else {"request_id": request_id},
                     }})
 
     stored, headers = tool(original, "get_result", 200)

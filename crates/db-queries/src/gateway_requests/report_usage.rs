@@ -14,6 +14,7 @@ pub struct UsageFilter<'a> {
     pub credential_id: Option<&'a str>,
     pub group_by: &'a str,
     pub after: Option<&'a str>,
+    pub after_unattributed: bool,
 }
 
 pub struct UsageRow {
@@ -126,7 +127,8 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
             FROM activity GROUP BY GROUPING SETS ((), (group_key))
           ), page AS (
             SELECT * FROM totals
-            WHERE is_total OR $9::text IS NULL OR group_key COLLATE "C" > $9
+            WHERE is_total OR CASE WHEN $15 THEN group_key IS NOT NULL
+                                   ELSE $9::text IS NULL OR group_key COLLATE "C" > $9 END
             ORDER BY is_total DESC, group_key COLLATE "C" NULLS FIRST LIMIT $10
           ), charges_by_unit AS (
             -- Keep every charge in the grand total and build breakdowns for this page.
@@ -179,6 +181,7 @@ pub async fn report_usage<'e, E: PgExecutor<'e>>(
                 filter.alternate_model,
                 filter.api_key_ref,
                 filter.credential_id,
+                filter.after_unattributed,
             )
             .fetch_all(exec)
             .await
