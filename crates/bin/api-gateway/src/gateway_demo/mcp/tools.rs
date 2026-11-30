@@ -237,7 +237,9 @@ impl Gateway {
             .ok_or_else(|| ApiError::NotFound("model has no connected media offer".into()))
     }
 
-    pub async fn quote(&self, settings: &Settings, grant: &Grant, mut input: Generation) -> ApiResult<Estimate> {
+    pub async fn load_quote(
+        &self, settings: &Settings, grant: &Grant, mut input: Generation,
+    ) -> ApiResult<ScopedRead<Estimate>> {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let request = input.normalize()?;
         let catalog = self.catalog.current();
@@ -264,7 +266,7 @@ impl Gateway {
             Workload::Image { aspect_ratio, .. } | Workload::Video { aspect_ratio, .. } => Some(aspect_ratio),
             _ => None,
         };
-        Ok(Estimate {
+        let output = Estimate {
             model: quote.selected_model().to_owned(),
             catalog_revision: quote.catalog_revision.clone(),
             quote_handle: sign_quote(settings, &access, &input, &quote.id)?,
@@ -274,7 +276,9 @@ impl Gateway {
             max_total_usd_nanos: input.max_total_usd_nanos.to_string(),
             requested_aspect_ratio: aspect_ratio.cloned(),
             applied_aspect_ratio: selected.applied_aspect_ratio.as_ref().or(aspect_ratio).cloned(),
-        })
+        };
+        let client_ref = access.scope().client_ref.map(str::to_owned);
+        Ok(ScopedRead { output, initial: access, client_ref })
     }
 
     pub async fn submit(&self, settings: &Settings, grant: &Grant, mut input: Submission) -> ApiResult<Receipt> {

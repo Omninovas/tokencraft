@@ -136,12 +136,15 @@ def ranking_api(gateway, directory, settings, *, steady_model="example_image", p
 def verify(gateway, directory, settings, session, account, project):
     private_scope = {"account": account, "projects": [project]}
     with ranking_api(gateway, directory, settings, private_scope=private_scope) as (port, connector):
-        def key(client, *, read=True):
+        def create_key(client, *, read=True):
             path = f"/v1/projects/{project}/service-principals?account_id={account}"
             scopes = ["requests:submit", "requests:read"] if read else ["requests:submit"]
             row, _ = call(port, path, 201, method="POST", headers=session,
                           body={"name": client, "client_ref": client, "scopes": scopes})
-            return {"Authorization": "Bearer " + row["token"]}
+            return row
+
+        def key(client, *, read=True):
+            return {"Authorization": "Bearer " + create_key(client, read=read)["token"]}
 
         def quote(headers, status=200, **hints):
             return call(port, "/v1/quotes/scoped", status, method="POST", headers=headers, body={
@@ -233,6 +236,8 @@ def verify(gateway, directory, settings, session, account, project):
         # An updated public review does not invalidate the original signed dispatch terms.
         donor = submit(auth, initial)["id"]
         seed_history(directory, settings, donor)
+        dry_run = {"task": "text_to_image", "model": "example_image", "prompt": "Synthetic preview",
+                   "count": 1, "aspect_ratio": "1:1", "dry_run": True}
         floor = {"min_success_rate_bps": 9_000}
         required = {**initial["input"], "offer_thresholds": floor}
         with ThreadPoolExecutor(max_workers=10) as quote_clients:
@@ -256,8 +261,6 @@ def verify(gateway, directory, settings, session, account, project):
                 call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
                 print(f"An independent project read took {(monotonic() - started) * 1000:.1f} ms with routing blocked", flush=True)
                 assert waiters == 2
-                dry_run = {"task": "text_to_image", "model": "example_image", "prompt": "Synthetic preview",
-                           "count": 1, "aspect_ratio": "1:1", "dry_run": True}
                 for path, payload in (("/v1/catalog/quotes/scoped", initial["input"]),
                                       ("/v1/image", dry_run), (f"/v1/requests/{donor}/route-preview", {})):
                     busy, headers = call(port, path, 503, method="POST", headers=auth, body=payload, timeout=2)
@@ -292,6 +295,42 @@ def verify(gateway, directory, settings, session, account, project):
                 reply, _ = result.result()
                 assert reply["selected_offer_id"] == "steady" and reply["input"]["offer_thresholds"] == floor
         print("PASS required evidence pressure left other reads available and quotes reapplied the original threshold")
+
+        def routing_read_waits():
+            return command(*psql, "-c", """
+                SELECT EXISTS (
+                    SELECT 1 FROM pg_locks WHERE relation = 'gateway_routing_policies'::regclass
+                      AND mode = 'AccessShareLock' AND NOT granted
+                );
+            """, cwd=directory, env=pg_env) == "t"
+
+        def check_revoked_preview(path, payload, caller, revoke):
+            call(port, path, 200, method="POST", headers=caller, body=payload)
+            with ThreadPoolExecutor(max_workers=1) as clients:
+                with hold_database_locks(psql, directory, pg_env,
+                                         "LOCK TABLE gateway_routing_policies IN ACCESS EXCLUSIVE MODE;"):
+                    pending = clients.submit(call, port, path, 401, method="POST", headers=caller, body=payload, timeout=4)
+                    eventually(routing_read_waits, "the preview to reach the held policy table", timeout=2)
+                    revoke()
+                reply, headers = pending.result(timeout=4)
+            assert reply["error"]["code"] == "unauthorized"
+            assert not {"id", "recorded", "current", "candidates"} & reply.keys()
+            assert_private_response(headers)
+
+        for path, payload in (
+            ("/v1/quotes/scoped", required),
+            ("/v1/catalog/quotes/scoped", initial["input"]),
+            ("/v1/image", dry_run),
+            (f"/v1/requests/{donor}/route-preview", {}),
+        ):
+            credential = create_key("client-a")
+            caller = {"Authorization": "Bearer " + credential["token"]}
+            key_path = f"/v1/projects/{project}/keys/{credential['id']}?account_id={account}"
+            check_revoked_preview(path, payload, caller,
+                                  lambda: call(port, key_path, 204, method="DELETE", headers=session))
+            call(port, path, 200, method="POST", headers=auth, body=payload)
+        print("PASS scoped quotes, media dry runs and saved previews checked current project key access")
+
         accepted = submit(auth, reliable_only)
         saved, _ = call(port, accepted["status_url"], 200, headers=auth)
         assert saved["quote"]["selected_offer_id"] == "steady"
@@ -349,6 +388,10 @@ def verify(gateway, directory, settings, session, account, project):
         submit(auth, declining, 409)
         assert connector.jobs == {}
         print("PASS scoped offer thresholds filter and seal eligible choices against changing evidence")
+        scope = f"?account_id={account}&project_id={project}"
+        check_revoked_preview(f"/v1/requests/{donor}/route-preview{scope}", {}, session,
+                              lambda: call(port, "/v1/auth/logout", 200, method="POST", headers=session))
+        print("PASS saved route previews checked current browser session access")
     print("PASS pricing, reliability and settled-cost routing through newer requests with different workload, operation or output")
 
 

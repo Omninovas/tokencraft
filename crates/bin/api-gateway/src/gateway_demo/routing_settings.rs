@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Query, State},
+    http::HeaderMap,
     Extension, Json,
 };
 use db_queries::{
@@ -17,7 +18,7 @@ use ids::{AccountId, GatewayProjectId};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    access::{self, Access, GatewayCaller, Permission, ScopeQuery},
+    access::{self, Access, GatewayCaller, Permission, ReadRecheck, ScopeQuery},
     availability::{AvailabilityInput, RouteAvailability},
     catalog::{public_model_id, ModelQuote},
     catalog_refresh::CatalogStore,
@@ -82,6 +83,7 @@ pub async fn scoped_quote(
     Extension(reads): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(query): Query<QuoteScopeQuery>,
+    headers: HeaderMap,
     Json(mut input): Json<QuoteInput>,
 ) -> ApiResult<Json<Quote>> {
     let access = query.resolve(&state, caller).await?;
@@ -109,6 +111,7 @@ pub async fn scoped_quote(
     super::cost_reconciliation::rate_verification::annotate(
         &state.pool, scope.account.as_str(), &catalog, providers.as_deref(), &mut quote,
     ).await;
+    ReadRecheck { state: &state, headers }.confirm_quote(scope, access.can_read_requests).await?;
     Ok(Json(quote))
 }
 
@@ -176,6 +179,7 @@ pub(super) async fn scoped_model_quote(
     Extension(reads): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(query): Query<QuoteScopeQuery>,
+    headers: HeaderMap,
     Json(mut input): Json<QuoteInput>,
 ) -> ApiResult<Json<ModelQuote>> {
     if input.is_auto() {
@@ -213,6 +217,7 @@ pub(super) async fn scoped_model_quote(
     super::cost_reconciliation::rate_verification::annotate(
         &state.pool, scope.account.as_str(), &catalog, providers.as_deref(), &mut quote,
     ).await;
+    ReadRecheck { state: &state, headers }.confirm_quote(scope, access.can_read_requests).await?;
     Ok(Json(catalog.model_quote(quote)))
 }
 

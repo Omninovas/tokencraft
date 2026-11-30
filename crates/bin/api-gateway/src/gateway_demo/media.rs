@@ -336,6 +336,8 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
             }
         }).await?;
         quote.include_model_rating(pool, &catalog).await;
+        access::ReadRecheck { state: &gateway.app, headers: parts.headers }
+            .confirm_quote(scope, access.can_read_requests).await?;
         gateway.quote_seals.seal(&mut quote, scope)?;
         super::route_performance::apply_visibility(&access, &mut quote);
         return Ok(Json(catalog.model_quote(quote)).into_response());

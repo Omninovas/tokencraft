@@ -1804,7 +1804,7 @@ def verify_cancellation_authority(port, peer, query_db, hold_rows):
     print("PASS pending inference cancellations followed current API keys, browser session and project role, and MCP access tokens")
 
 
-def verify_member_submission_authority(port, peer, mcp_port, query_db, hold_rows, hold_budget):
+def verify_member_submission_authority(port, peer, mcp_port, query_db, hold_rows, hold_budget, hold_policy_reads):
     def wait_for_lock(marker):
         deadline = monotonic() + 5
         while monotonic() < deadline:
@@ -1913,16 +1913,27 @@ def verify_member_submission_authority(port, peer, mcp_port, query_db, hold_rows
 
     intent = {"model": "runtime_image", "prompt": "Synthetic MCP admission",
               "max_total_usd_nanos": 5_000_000, "media": {"kind": "image", "count": 1, "aspect_ratio": "4:3"}}
+
+    def refresh(tokens):
+        return form("/token", {"client_id": MCP_FIXTURE_CLIENT, "grant_type": "refresh_token",
+                               "refresh_token": tokens["refresh_token"]}, 200)
+
+    (current, _), denied, headers = deny_during_wait(
+        account, hold_policy_reads(), "FROM gateway_routing_policies",
+        lambda: tool(tokens, "quote_generation", intent, 401), lambda: refresh(tokens),
+    )
+    assert denied == {"error": "invalid_token"} and 'error="invalid_token"' in headers["WWW-Authenticate"]
+    tokens = current
     quoted, _ = tool(tokens, "quote_generation", intent)
     quote_handle = quoted["result"]["structuredContent"]["quote_handle"]
+    print("PASS MCP generation quotes require the current OAuth token after loading routing policy")
     key = token_hex(16)
     request = {"intent": intent, "quote_handle": quote_handle, "idempotency_key": key}
     query_db("INSERT INTO gateway_submission_limits (account_id) VALUES (:'account')", account=account)
     quota = hold_rows("SELECT credit FROM gateway_submission_limits WHERE account_id = :'id' FOR UPDATE", id=account)
     (rotated, _), denied, headers = deny_during_wait(
         account, quota, "gateway_consume_submission_credit", lambda: tool(tokens, "submit_generation", request, 401),
-        lambda: form("/token", {"client_id": MCP_FIXTURE_CLIENT, "grant_type": "refresh_token",
-                                "refresh_token": tokens["refresh_token"]}, 200),
+        lambda: refresh(tokens),
     )
     assert denied == {"error": "invalid_token"} and 'error="invalid_token"' in headers["WWW-Authenticate"]
     accepted, _ = tool(rotated, "submit_generation", request)
@@ -3445,7 +3456,8 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
             mcp_settings = dict(settings, API_GATEWAY_PORT=str(mcp_port), APP_BASE_URL=mcp_origin,
                                 TOKENCRAFT_MCP_ORIGIN=mcp_origin)
             with backpressure_api(gateway, directory, mcp_settings) as port:
-                verify_member_submission_authority(api_port, peer_port, port, query_db, hold_rows, hold_budget)
+                verify_member_submission_authority(api_port, peer_port, port, query_db, hold_rows,
+                                                   hold_budget, hold_policy_reads)
             verify_admission_pause(api_port, peer_port, workers.close, start_worker, operator, query_db, hold_budget,
                                    suspend_account)
 

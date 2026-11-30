@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{Path, Query, State},
+    http::HeaderMap,
     Extension, Json,
 };
 use chrono::{DateTime, Utc};
@@ -9,7 +10,7 @@ use db_queries::gateway_requests::RequestScope;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    access::{self, GatewayCaller, Permission, ScopeQuery},
+    access::{self, GatewayCaller, Permission, ReadRecheck, ScopeQuery},
     availability::{AvailabilityInput, RouteAvailability},
     catalog::Provider,
     catalog_refresh::CatalogStore,
@@ -73,6 +74,7 @@ pub(super) async fn preview(
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
     Json(options): Json<Options>,
 ) -> ApiResult<Json<RoutePreview>> {
     let access = access::resolve(&state, caller, query, Permission::ReadRequests).await?;
@@ -94,12 +96,16 @@ pub(super) async fn preview(
     if let Some(order) = options.preferred_providers {
         input.preferred_providers = Some(order);
     }
+    let recheck = ReadRecheck { state: &state, headers };
     match super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await {
         Ok(()) => {}
-        Err(ApiError::NotFound(_)) => return Ok(Json(RoutePreview {
-            observed_at: Utc::now(), recorded, current: None,
-            unavailable_reason: Some(UnavailableReason::WorkloadUnavailable),
-        })),
+        Err(ApiError::NotFound(_)) => {
+            recheck.confirm(scope, Permission::ReadRequests).await?;
+            return Ok(Json(RoutePreview {
+                observed_at: Utc::now(), recorded, current: None,
+                unavailable_reason: Some(UnavailableReason::WorkloadUnavailable),
+            }));
+        }
         Err(error) => return Err(error),
     }
 
@@ -142,6 +148,7 @@ pub(super) async fn preview(
             Err(error) => Err(error),
         }
     }).await?;
+    recheck.confirm(scope, Permission::ReadRequests).await?;
     let preview = RoutePreview {
         observed_at: Utc::now(),
         recorded,

@@ -252,11 +252,12 @@ impl Tool {
         headers: &HeaderMap, args: &Value,
     ) -> Response {
         macro_rules! scoped_read {
-            ($load:ident) => {{
+            ($load:ident) => { scoped_read!($load, "Invalid tool arguments") };
+            ($load:ident, $invalid:literal $(, $context:expr)?) => {{
                 let Ok(args) = decode(args) else {
-                    return error(Some(id), -32602, "Invalid tool arguments");
+                    return error(Some(id), -32602, $invalid);
                 };
-                let loaded = match gateway.$load(grant, args).await {
+                let loaded = match gateway.$load($($context,)? grant, args).await {
                     Ok(loaded) => loaded,
                     Err(error) => return tool_result::<()>(id, Err(error)),
                 };
@@ -290,10 +291,7 @@ impl Tool {
                 }
                 tool_result(id, gateway.model(&gateway.catalog.current(), args))
             }
-            Self::Quote => {
-                let Ok(args) = decode(args) else { return error(Some(id), -32602, "Invalid generation arguments") };
-                tool_result(id, gateway.quote(settings, grant, args).await)
-            }
+            Self::Quote => scoped_read!(load_quote, "Invalid generation arguments", settings),
             Self::Submit => {
                 let Ok(args) = decode(args) else { return error(Some(id), -32602, "Invalid submission arguments") };
                 mutation_result(id, settings, gateway.submit(settings, grant, args).await)

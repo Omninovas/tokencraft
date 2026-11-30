@@ -178,6 +178,15 @@ impl ReadRecheck<'_> {
     pub(super) async fn confirm(self, scope: RequestScope<'_>, permission: Permission) -> ApiResult<()> {
         self.authorize(scope, permission).await?.confirm_read_scope(scope)
     }
+
+    pub(super) async fn confirm_quote(self, scope: RequestScope<'_>, require_request_read: bool) -> ApiResult<()> {
+        let current = self.authorize(scope, Permission::SubmitRequests).await?;
+        current.confirm_read_scope(scope)?;
+        if require_request_read && !current.can_read_requests {
+            return Err(ApiError::Forbidden("quote evidence requires requests:read".into()));
+        }
+        Ok(())
+    }
 }
 
 pub async fn resolve(
