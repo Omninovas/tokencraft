@@ -5,10 +5,12 @@ use ids::AccountId;
 
 mod create_account;
 mod find_account_by_id;
+mod lock_business_name;
 mod set_business_name;
 
 pub use create_account::{create_account, NewAccount};
 pub use find_account_by_id::find_account_by_id;
+pub use lock_business_name::lock_business_name;
 pub use set_business_name::set_business_name;
 
 /// A row from `accounts` (exposed columns only — never `sid`). Field order MUST match the

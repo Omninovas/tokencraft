@@ -1,13 +1,13 @@
 //! API keys: mint (secret shown once) and revoke (auth.md §4).
 
 
-use db_queries::{
-  account_audit_logs, User,
-};
-use enums::AuditEvent;
+use db_queries::account_audit_logs;
+use enums::{AuditEvent, MemberRole};
 use ids::AccountId;
 
+use crate::authz::lock_account_role;
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::AuthContext;
 
 
 #[allow(unused_imports)]
@@ -33,7 +33,7 @@ pub struct CreateApiKeyArgs<'a> {
 pub async fn create_api_key(
   pool: &db::PgPool,
   account_id: &AccountId,
-  creator: &User,
+  auth: &AuthContext,
   args: CreateApiKeyArgs<'_>,
 ) -> ApiResult<CreatedApiKey> {
   // 32 random bytes, hex — same entropy family as the magic-link tokens.
@@ -46,11 +46,13 @@ pub async fn create_api_key(
   let key_prefix = &secret[..("foundation_api_".len() + 6)];
 
   let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
+  lock_account_role(&mut tx, &auth.user.id, account_id, MemberRole::ALL).await?;
   let api_key = db_queries::api_keys::create_api_key(
     &mut *tx,
     db_queries::api_keys::NewApiKey {
       account_id,
-      created_by_user_id: &creator.id,
+      created_by_user_id: &auth.user.id,
       title: args.title,
       description: args.description,
       key_prefix,
@@ -62,7 +64,7 @@ pub async fn create_api_key(
     &mut *tx,
     account_audit_logs::NewAccountAuditLog {
       account_id,
-      actor_user_id: Some(&creator.id),
+      actor_user_id: Some(&auth.user.id),
       user_id: None,
       event: AuditEvent::ApiKeyCreated,
       target_type: Some("api_key"),
@@ -81,11 +83,13 @@ pub async fn create_api_key(
 pub async fn revoke_api_key(
   pool: &db::PgPool,
   account_id: &AccountId,
-  actor: &User,
+  auth: &AuthContext,
   api_key_id: &ids::ApiKeyId,
   ip: Option<&str>,
 ) -> ApiResult<()> {
   let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
+  lock_account_role(&mut tx, &auth.user.id, account_id, MemberRole::ALL).await?;
   let revoked = db_queries::api_keys::revoke_api_key(&mut *tx, account_id, api_key_id).await?;
   if revoked == 0 {
     return Err(ApiError::NotFound("api key not found".into()));
@@ -94,7 +98,7 @@ pub async fn revoke_api_key(
     &mut *tx,
     account_audit_logs::NewAccountAuditLog {
       account_id,
-      actor_user_id: Some(&actor.id),
+      actor_user_id: Some(&auth.user.id),
       user_id: None,
       event: AuditEvent::ApiKeyRevoked,
       target_type: Some("api_key"),

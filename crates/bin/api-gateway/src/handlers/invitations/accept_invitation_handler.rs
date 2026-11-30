@@ -48,6 +48,6 @@ pub async fn accept_invitation_handler(
     .parse()
     .map_err(|_| ApiError::BadRequest("invalid invitation id".into()))?;
   let credential = body.and_then(|Json(body)| body).and_then(|body| body.invitation);
-  service::accept_invitation(&state.pool, &invitation_id, &auth.user, credential.as_deref()).await?;
+  service::accept_invitation(&state.pool, &invitation_id, &auth, credential.as_deref()).await?;
   Ok(Json(AcceptInvitationResponse { ok: true, invitation_id }))
 }

@@ -4,7 +4,6 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::Json;
 
-use db_queries::members;
 use ids::{AccountId, ApiKeyId};
 
 use crate::auth::service;
@@ -38,11 +37,7 @@ pub async fn delete_api_key_handler(
 ) -> ApiResult<Json<OkResponse>> {
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
   let key_id: ApiKeyId = key_id.parse().map_err(|_| ApiError::BadRequest("invalid api key id".into()))?;
-  members::find_active_membership(&state.pool, &account_id, &auth.user.id)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
-
   let meta = req_meta(&headers);
-  service::revoke_api_key(&state.pool, &account_id, &auth.user, &key_id, meta.ip.as_deref()).await?;
+  service::revoke_api_key(&state.pool, &account_id, &auth, &key_id, meta.ip.as_deref()).await?;
   Ok(Json(OkResponse::ok()))
 }

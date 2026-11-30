@@ -14,7 +14,7 @@ pub async fn mark_invitation_accepted<'e, E: PgExecutor<'e>>(
        SET accepted_at = now(), accepted_by_user_id = $2
        WHERE id = $1 AND accepted_at IS NULL AND revoked_at IS NULL AND expires_at > now()
          AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = invitations.account_id
-                     AND a.status = 'active' AND a.deleted_at IS NULL)
+                     AND a.status = 'active' AND a.deleted_at IS NULL FOR SHARE OF a)
          AND EXISTS (
            SELECT 1 FROM users u
            WHERE u.id = $2 AND u.email = invitations.email AND u.deleted_at IS NULL

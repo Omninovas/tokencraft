@@ -9,7 +9,6 @@ use utoipa::ToSchema;
 use ids::AccountId;
 
 use crate::auth::service;
-use crate::authz::require_account_role;
 use crate::error::{ApiError, ApiResult};
 use crate::handlers::support::req_meta;
 use crate::middleware::AuthContext;
@@ -54,7 +53,6 @@ pub async fn update_business_name_handler(
   Json(body): Json<UpdateBusinessNameBody>,
 ) -> ApiResult<Json<BusinessNameResponse>> {
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  require_account_role(&state.pool, &auth.user.id, &account_id, enums::MemberRole::ADMINS).await?;
 
   // Blank clears; the placeholder always remains as the fallback display.
   let business_name = body.business_name.as_deref().map(str::trim).filter(|s| !s.is_empty());
@@ -64,7 +62,7 @@ pub async fn update_business_name_handler(
 
   let meta = req_meta(&headers);
   let account =
-    service::update_business_name(&state.pool, &account_id, &auth.user.id, business_name, meta.ip.as_deref()).await?;
+    service::update_business_name(&state.pool, &account_id, &auth, business_name, meta.ip.as_deref()).await?;
   Ok(Json(BusinessNameResponse {
     ok: true,
     business_name: account.business_name,

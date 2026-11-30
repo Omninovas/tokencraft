@@ -3,13 +3,15 @@
 use chrono::Utc;
 
 use db_queries::{
-  account_audit_logs, accounts, invitations, members, users, Invitation, User,
+  account_audit_logs, accounts, invitations, members, users, Invitation,
 };
-use enums::AuditEvent;
+use enums::{AuditEvent, MemberRole};
 use ids::{AccountId, InvitationId, UserId};
 
 use crate::auth::email::canonicalize;
+use crate::authz::lock_account_role;
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::AuthContext;
 
 
 #[allow(unused_imports)]
@@ -25,28 +27,31 @@ pub struct CreatedInvitation {
   pub code: String,
 }
 
-/// Create an invitation to an account (accounts.md §4). Owner/admin only (authorized by the
-/// handler). Invites grant `admin`/`member`, never `owner`; re-inviting revokes the prior one.
+/// Create an invitation to an account (accounts.md §4). Owners and admins can invite
+/// `admin` and `member` roles. Re-inviting revokes the prior invitation.
 pub async fn create_invitation(
   pool: &db::PgPool,
   account_id: &AccountId,
-  inviter_user_id: &UserId,
+  auth: &AuthContext,
   invitee_email: &str,
   role: enums::MemberRole,
 ) -> ApiResult<CreatedInvitation> {
+  let inviter_user_id = &auth.user.id;
+  let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
+  lock_account_role(&mut tx, inviter_user_id, account_id, MemberRole::ADMINS).await?;
   if role == enums::MemberRole::Owner {
     return Err(ApiError::BadRequest("invite role must be 'admin' or 'member'".into()));
   }
   let email_canon = canonicalize(invitee_email);
 
   // Controller rule: reject inviting an email that is already a member of the account.
-  if let Some(existing) = users::find_user_by_email(pool, &email_canon).await? {
-    if members::find_membership(pool, account_id, &existing.id).await?.is_some() {
+  if let Some(existing) = users::find_user_by_email(&mut *tx, &email_canon).await? {
+    if members::find_membership(&mut *tx, account_id, &existing.id).await?.is_some() {
       return Err(ApiError::Conflict("that email is already a member of this account".into()));
     }
   }
 
-  let mut tx = pool.begin().await?;
   // Re-inviting supersedes any outstanding invitation — and every supersede is audited, so
   // the org log tells the whole story, not just the fresh send.
   let superseded = invitations::revoke_outstanding_invitations(&mut *tx, account_id, &email_canon).await?;
@@ -151,21 +156,24 @@ pub async fn resolve_invitation_for_join_page(
   Ok(ResolvedInvitation { invitation, account_name, invitee_user_exists })
 }
 
-/// Cancel a pending invitation (owner/admin, authorized by the handler). 404 for an unknown,
+/// Cancel a pending invitation (owner/admin). 404 for an unknown,
 /// foreign, or already-closed invitation. Writes `invitation_revoked` in the same tx.
 pub async fn cancel_invitation(
   pool: &db::PgPool,
   account_id: &AccountId,
-  actor_user_id: &UserId,
+  auth: &AuthContext,
   invitation_id: &InvitationId,
   ip: Option<&str>,
 ) -> ApiResult<()> {
-  let inv = invitations::find_invitation_by_id(pool, invitation_id)
+  let actor_user_id = &auth.user.id;
+  let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
+  lock_account_role(&mut tx, actor_user_id, account_id, MemberRole::ADMINS).await?;
+  let inv = invitations::find_invitation_by_id(&mut *tx, invitation_id)
     .await?
     .filter(|i| &i.account_id == account_id)
     .ok_or_else(|| ApiError::NotFound("invitation not found".into()))?;
 
-  let mut tx = pool.begin().await?;
   let revoked = invitations::revoke_invitation(&mut *tx, account_id, invitation_id).await?;
   if revoked == 0 {
     return Err(ApiError::NotFound("invitation is no longer pending".into()));
@@ -192,9 +200,10 @@ pub async fn cancel_invitation(
 pub async fn accept_invitation(
   pool: &db::PgPool,
   invitation_id: &InvitationId,
-  user: &User,
+  auth: &AuthContext,
   credential: Option<&str>,
 ) -> ApiResult<()> {
+  let user = &auth.user;
   let unavailable = || ApiError::NotFound("invitation not found".into());
   let inv = match credential {
     Some(credential) => {
@@ -216,6 +225,7 @@ pub async fn accept_invitation(
   ensure_invitation_open(&inv)?;
 
   let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
   accept_open_invitation(&mut tx, &inv, &user.id, credential.is_none(), None).await?;
   tx.commit().await?;
   Ok(())

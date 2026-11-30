@@ -7,7 +7,6 @@ use axum::Json;
 use ids::{AccountId, InvitationId};
 
 use crate::auth::service;
-use crate::authz::require_account_role;
 use crate::error::{ApiError, ApiResult};
 use crate::handlers::api_types::OkResponse;
 use crate::handlers::support::req_meta;
@@ -40,9 +39,8 @@ pub async fn cancel_invitation_handler(
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
   let invitation_id: InvitationId =
     invitation_id.parse().map_err(|_| ApiError::BadRequest("invalid invitation id".into()))?;
-  require_account_role(&state.pool, &auth.user.id, &account_id, enums::MemberRole::ADMINS).await?;
 
   let meta = req_meta(&headers);
-  service::cancel_invitation(&state.pool, &account_id, &auth.user.id, &invitation_id, meta.ip.as_deref()).await?;
+  service::cancel_invitation(&state.pool, &account_id, &auth, &invitation_id, meta.ip.as_deref()).await?;
   Ok(Json(OkResponse::ok()))
 }

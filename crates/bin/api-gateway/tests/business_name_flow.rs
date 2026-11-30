@@ -4,11 +4,12 @@
 
 mod common;
 
-use common::{app_and_pool, body_json, get, post, put, session_cookie, unique_email};
+use common::{app_and_pool, body_json, get, post, put, session_cookie, unique_email, wait_for_identity_lock};
 
 use axum::http::StatusCode;
 use axum::Router;
 use serde_json::{json, Value};
+use tokio::time::{timeout, Duration};
 use tower::ServiceExt; // oneshot
 
 
@@ -53,6 +54,31 @@ async fn join_as(app: &Router, owner_cookie: &str, account_id: &ids::AccountId, 
     .unwrap();
   assert_eq!(signup.status(), StatusCode::CREATED);
   session_cookie(&signup).unwrap()
+}
+
+#[tokio::test]
+async fn business_name_audit_reads_the_committed_value_after_waiting() {
+  let (app, pool) = app_and_pool().await;
+  let (owner, _, account) = signup_owner(&app, &pool).await;
+  let mut held = pool.begin().await.unwrap();
+  let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+  db_queries::accounts::set_business_name(&mut *held, &account, Some("First change"))
+    .await.unwrap().unwrap();
+  let write = tokio::spawn(app.clone().oneshot(put(
+    &format!("/v1/accounts/{account}/business"),
+    json!({ "business_name": "Second change" }), Some(&owner),
+  )));
+  wait_for_identity_lock(&pool, blocker).await;
+  held.commit().await.unwrap();
+  let updated = timeout(Duration::from_secs(5), write).await.unwrap().unwrap().unwrap();
+  assert_eq!(updated.status(), StatusCode::OK);
+
+  let audit = app.oneshot(get(&format!("/v1/accounts/{account}/audit_logs"), Some(&owner))).await.unwrap();
+  assert_eq!(audit.status(), StatusCode::OK);
+  let audit = body_json(audit).await;
+  assert_eq!(audit["items"][0]["event"], "business_name_changed");
+  assert_eq!(audit["items"][0]["data"]["from"], "First change");
+  assert_eq!(audit["items"][0]["data"]["to"], "Second change");
 }
 
 #[tokio::test]

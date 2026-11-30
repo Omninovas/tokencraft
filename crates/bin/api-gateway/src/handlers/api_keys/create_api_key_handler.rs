@@ -7,7 +7,6 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use db_queries::members;
 use ids::AccountId;
 
 use super::types::ApiKeyItem;
@@ -57,10 +56,6 @@ pub async fn create_api_key_handler(
   Json(body): Json<CreateApiKeyBody>,
 ) -> ApiResult<Json<CreateApiKeyResponse>> {
   let account_id: AccountId = account_id.parse().map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  members::find_active_membership(&state.pool, &account_id, &auth.user.id)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
-
   let title = body.title.trim();
   if title.is_empty() {
     return Err(ApiError::BadRequest("give the key a name".into()));
@@ -77,7 +72,7 @@ pub async fn create_api_key_handler(
   let created = service::create_api_key(
     &state.pool,
     &account_id,
-    &auth.user,
+    &auth,
     service::CreateApiKeyArgs { title, description, ip: meta.ip.as_deref() },
   )
   .await?;

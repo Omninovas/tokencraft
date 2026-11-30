@@ -1,20 +1,19 @@
 //! Membership removal (auth.md §4 role rules).
 
 
-use db_queries::{
-  account_audit_logs, members, user_audit_logs, User,
-};
-use enums::AuditEvent;
+use db_queries::{account_audit_logs, members, user_audit_logs};
+use enums::{AuditEvent, MemberRole};
 use ids::{AccountId, UserId};
 
+use crate::authz::lock_account_role;
 use crate::error::{ApiError, ApiResult};
+use crate::middleware::AuthContext;
 
 
 #[allow(unused_imports)]
 use super::*;
 
-/// Remove a member from an account (accounts.md §4, auth.md §4). The handler has already
-/// verified the caller is owner/admin; this enforces the finer rules:
+/// Remove a member from an account (accounts.md §4, auth.md §4). For owners and admins:
 ///   - the target must currently be a member (404),
 ///   - nobody removes themselves (leave ≠ remove),
 ///   - the owner can never be removed,
@@ -22,27 +21,33 @@ use super::*;
 /// Writes `member_removed` U+A audit rows in the removal transaction.
 pub async fn remove_member(
   pool: &db::PgPool,
-  actor: &User,
-  actor_role: enums::MemberRole,
+  auth: &AuthContext,
   account_id: &AccountId,
   target_user_id: &UserId,
   ip: Option<&str>,
 ) -> ApiResult<()> {
+  let actor = &auth.user;
+  let mut tx = pool.begin().await?;
+  auth.lock_live_identity(&mut tx).await?;
+  let actor_role = lock_account_role(&mut tx, &actor.id, account_id, MemberRole::ADMINS).await?.role;
   if actor.id == *target_user_id {
     return Err(ApiError::BadRequest("you can't remove yourself from the organization".into()));
   }
-  let target = members::find_membership(pool, account_id, target_user_id)
+  let unavailable = || ApiError::NotFound("that user is not a member of this organization".into());
+  let target = members::find_membership(&mut *tx, account_id, target_user_id)
     .await?
-    .ok_or_else(|| ApiError::NotFound("that user is not a member of this organization".into()))?;
-  if target.role == enums::MemberRole::Owner {
+    .ok_or_else(unavailable)?;
+  if target.role == MemberRole::Owner {
     return Err(ApiError::BadRequest("the owner can't be removed".into()));
   }
-  if actor_role != enums::MemberRole::Owner && target.role != enums::MemberRole::Member {
+  if actor_role != MemberRole::Owner && target.role != MemberRole::Member {
     return Err(ApiError::Forbidden("only the owner can remove an admin".into()));
   }
 
-  let mut tx = pool.begin().await?;
-  members::delete_membership(&mut *tx, account_id, target_user_id).await?;
+  // Keep the write conditional in case another transaction changes the target while it waits.
+  if members::delete_membership_with_role(&mut *tx, account_id, target_user_id, target.role).await? == 0 {
+    return Err(ApiError::NotFound("that membership has changed or been removed".into()));
+  }
   let data = crate::audit_data::AuditData { account_id: Some(account_id.clone()), role: Some(target.role), ..Default::default() }.value();
   user_audit_logs::create_user_audit_log(
     &mut *tx,

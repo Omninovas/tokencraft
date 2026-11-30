@@ -3,11 +3,12 @@
 
 mod common;
 
-use common::{app_and_pool, body_json, delete, get, post, put, session_cookie, unique_email};
+use common::{app_and_pool, body_json, delete, get, post, put, session_cookie, unique_email, wait_for_identity_lock};
 
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
 use axum::Router;
 use serde_json::{json, Value};
+use tokio::time::{timeout, Duration};
 use tower::ServiceExt; // oneshot
 
 
@@ -71,6 +72,149 @@ async fn org_with_two(app: &Router, invitee_role: enums::MemberRole) -> (String,
 }
 
 /* ── Switcher + roster + removal ── */
+
+async fn hold_membership(
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  account: &str,
+  user: &str,
+) -> i32 {
+  let _: String = sqlx::query_scalar("SELECT id FROM account_members WHERE account_id = $1 AND user_id = $2 FOR UPDATE")
+    .bind(account).bind(user).fetch_one(&mut **tx).await.unwrap();
+  sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut **tx).await.unwrap()
+}
+
+#[tokio::test]
+async fn organization_writes_follow_the_current_membership_after_waiting() {
+  let (app, pool) = app_and_pool().await;
+  let (owner, _, admin, member_id, account) = org_with_two(&app, enums::MemberRole::Admin).await;
+  let invite_path = format!("/v1/accounts/{account}/invitations");
+  let invited = app.clone().oneshot(post(&invite_path, json!({
+    "email": unique_email(), "role": "member",
+  }), Some(&owner))).await.unwrap();
+  assert_eq!(invited.status(), StatusCode::OK);
+  let invited = body_json(invited).await;
+  let invite_id = invited["invitation_id"].as_str().unwrap();
+  let code = invited["code"].as_str().unwrap();
+  let key_path = format!("/v1/accounts/{account}/api_keys");
+  let minted = app.clone().oneshot(post(&key_path, json!({ "title": "Fixture key" }), Some(&owner))).await.unwrap();
+  assert_eq!(minted.status(), StatusCode::OK);
+  let minted = body_json(minted).await;
+  let key_id = minted["api_key"]["id"].as_str().unwrap();
+
+  let mut held = pool.begin().await.unwrap();
+  let blocker = hold_membership(&mut held, &account, &member_id).await;
+  let writes = [
+    put(&format!("/v1/accounts/{account}/business"), json!({ "business_name": "Waited" }), Some(&admin)),
+    post(&invite_path, json!({ "email": unique_email(), "role": "member" }), Some(&admin)),
+    delete(&format!("{invite_path}/{invite_id}"), Some(&admin)),
+  ].map(|request| tokio::spawn(app.clone().oneshot(request)));
+  wait_for_identity_lock(&pool, blocker).await;
+  sqlx::query("UPDATE account_members SET role = 'member' WHERE account_id = $1 AND user_id = $2")
+    .bind(&account).bind(&member_id).execute(&mut *held).await.unwrap();
+  held.commit().await.unwrap();
+  for write in writes {
+    let response = timeout(Duration::from_secs(5), write).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
+  }
+  let unchanged = db_queries::accounts::find_account_by_id(&pool, &account.parse().unwrap()).await.unwrap().unwrap();
+  assert!(unchanged.business_name.is_none());
+  let pending = app.clone().oneshot(get(&format!("/v1/invitations/{code}"), None)).await.unwrap();
+  assert_eq!(pending.status(), StatusCode::OK);
+  let (status, log) = get_json(&app, &format!("/v1/accounts/{account}/audit_logs"), &owner).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(log["items"].as_array().unwrap().iter().filter(|row| row["event"] == "invitation_sent").count(), 2);
+
+  let mut held = pool.begin().await.unwrap();
+  let blocker = hold_membership(&mut held, &account, &member_id).await;
+  let key_writes = [
+    post(&key_path, json!({ "title": "Waited" }), Some(&admin)),
+    delete(&format!("{key_path}/{key_id}"), Some(&admin)),
+  ].map(|request| tokio::spawn(app.clone().oneshot(request)));
+  wait_for_identity_lock(&pool, blocker).await;
+  assert_eq!(db_queries::members::delete_membership(
+    &mut *held, &account.parse().unwrap(), &member_id.parse().unwrap(),
+  ).await.unwrap(), 1);
+  held.commit().await.unwrap();
+  for write in key_writes {
+    let response = timeout(Duration::from_secs(5), write).await.unwrap().unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+  }
+  let (status, keys) = get_json(&app, &key_path, &owner).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(keys["api_keys"].as_array().unwrap().len(), 1);
+  assert_eq!(keys["api_keys"][0]["id"], key_id);
+}
+
+#[tokio::test]
+async fn member_removal_preserves_a_target_promoted_while_the_write_waits() {
+  let (app, pool) = app_and_pool().await;
+  let (owner, _, admin, _, account) = org_with_two(&app, enums::MemberRole::Admin).await;
+  let (_, target) = signup(&app).await;
+  let account_id = account.parse().unwrap();
+  let target_id = target.parse().unwrap();
+  db_queries::members::create_membership(&pool, &account_id, &target_id, enums::MemberRole::Member)
+    .await.unwrap();
+
+  let mut held = pool.begin().await.unwrap();
+  let blocker = hold_membership(&mut held, &account, &target).await;
+  let path = format!("/v1/accounts/{account}/members/{target}");
+  let queued = tokio::spawn(app.clone().oneshot(delete(&path, Some(&admin))));
+  wait_for_identity_lock(&pool, blocker).await;
+  sqlx::query("UPDATE account_members SET role = 'admin' WHERE account_id = $1 AND user_id = $2")
+    .bind(&account).bind(&target).execute(&mut *held).await.unwrap();
+  held.commit().await.unwrap();
+  let response = timeout(Duration::from_secs(5), queued).await.unwrap().unwrap().unwrap();
+  assert_eq!(response.status(), StatusCode::NOT_FOUND);
+  let membership = db_queries::members::find_membership(&pool, &account_id, &target_id).await.unwrap().unwrap();
+  assert_eq!(membership.role, enums::MemberRole::Admin);
+
+  let (left, right) = tokio::join!(
+    app.clone().oneshot(delete(&path, Some(&owner))),
+    app.clone().oneshot(delete(&path, Some(&owner))),
+  );
+  let mut statuses = [left.unwrap().status().as_u16(), right.unwrap().status().as_u16()];
+  statuses.sort();
+  assert_eq!(statuses, [200, 404]);
+  let (status, log) = get_json(&app, &format!("/v1/accounts/{account}/audit_logs"), &owner).await;
+  assert_eq!(status, StatusCode::OK);
+  assert_eq!(log["items"].as_array().unwrap().iter().filter(|row| row["event"] == "member_removed").count(), 1);
+}
+
+#[tokio::test]
+async fn invitation_acceptance_waits_for_the_organization_status() {
+  let (app, pool) = app_and_pool().await;
+  let (owner, _) = signup(&app).await;
+  let (_, accounts) = get_json(&app, "/v1/accounts", &owner).await;
+  let account = accounts["accounts"][0]["account_id"].as_str().unwrap();
+  let email = unique_email();
+  let (invitee, user) = signup_with_email(&app, &email).await;
+  let created = app.clone().oneshot(post(
+    &format!("/v1/accounts/{account}/invitations"),
+    json!({ "email": email, "role": "member" }), Some(&owner),
+  )).await.unwrap();
+  assert_eq!(created.status(), StatusCode::OK);
+  let invitation = body_json(created).await;
+  let invitation_id = invitation["invitation_id"].as_str().unwrap();
+
+  let mut held = pool.begin().await.unwrap();
+  let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()").fetch_one(&mut *held).await.unwrap();
+  sqlx::query("UPDATE accounts SET status = 'suspended' WHERE id = $1")
+    .bind(account).execute(&mut *held).await.unwrap();
+  let accept = tokio::spawn(app.oneshot(post(
+    &format!("/v1/invitations/{invitation_id}/accept"),
+    json!({ "invitation": invitation["code"] }), Some(&invitee),
+  )));
+  wait_for_identity_lock(&pool, blocker).await;
+  held.commit().await.unwrap();
+  let response = timeout(Duration::from_secs(5), accept).await.unwrap().unwrap().unwrap();
+  assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+  let membership = db_queries::members::find_membership(&pool, &account.parse().unwrap(), &user.parse().unwrap()).await.unwrap();
+  assert!(membership.is_none());
+  let consumed: bool = sqlx::query_scalar("SELECT accepted_at IS NOT NULL FROM invitations WHERE id = $1")
+    .bind(invitation_id).fetch_one(&pool).await.unwrap();
+  assert!(!consumed);
+}
 
 #[tokio::test]
 async fn org_membership_roster_and_removal_flow() {

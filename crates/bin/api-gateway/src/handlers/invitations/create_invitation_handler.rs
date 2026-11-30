@@ -9,7 +9,6 @@ use utoipa::ToSchema;
 use ids::{AccountId, InvitationId};
 
 use crate::auth::service;
-use crate::authz::require_account_role;
 use crate::error::{ApiError, ApiResult};
 use crate::mailer;
 use crate::middleware::AuthContext;
@@ -58,13 +57,12 @@ pub async fn create_invitation_handler(
   let account_id: AccountId = account_id
     .parse()
     .map_err(|_| ApiError::BadRequest("invalid account id".into()))?;
-  require_account_role(&state.pool, &auth.user.id, &account_id, enums::MemberRole::ADMINS).await?;
 
   let role: enums::MemberRole = body
     .role
     .parse()
     .map_err(|_| ApiError::BadRequest("invite role must be 'admin' or 'member'".into()))?;
-  let created = service::create_invitation(&state.pool, &account_id, &auth.user.id, &body.email, role).await?;
+  let created = service::create_invitation(&state.pool, &account_id, &auth, &body.email, role).await?;
 
   // The invite email (magic link + code) — best-effort: a mail failure never fails the
   // request; the console still shows the code/link, and `email_sends` records the outcome.

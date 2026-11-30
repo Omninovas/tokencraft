@@ -15,10 +15,21 @@ pub async fn require_account_role(
   account_id: &AccountId,
   allowed_roles: &[MemberRole],
 ) -> ApiResult<AccountMember> {
-  let membership = members::find_active_membership(pool, account_id, user_id)
-    .await?
-    .ok_or_else(|| ApiError::NotFound("account not found".into()))?;
+  check_role(members::find_active_membership(pool, account_id, user_id).await?, allowed_roles)
+}
 
+/// Require the current role while holding the membership and active account until commit.
+pub(crate) async fn lock_account_role(
+  tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+  user_id: &UserId,
+  account_id: &AccountId,
+  allowed_roles: &[MemberRole],
+) -> ApiResult<AccountMember> {
+  check_role(members::lock_active_membership(tx, account_id, user_id).await?, allowed_roles)
+}
+
+fn check_role(membership: Option<AccountMember>, allowed_roles: &[MemberRole]) -> ApiResult<AccountMember> {
+  let membership = membership.ok_or_else(|| ApiError::NotFound("account not found".into()))?;
   if allowed_roles.contains(&membership.role) {
     Ok(membership)
   } else {
