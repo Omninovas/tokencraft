@@ -1085,6 +1085,113 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
           "and preserved first-use provisioning and revocation")
 
 
+def verify_admission_credentials(port, peer, psql, directory, pg_env, query_db, hold_budget):
+    session, account, project = provision(port)
+    scope = f"?account_id={account}"
+    project_path = f"/v1/projects/{project}"
+    call(port, "/v1/routing-policy" + scope, 200, method="PUT", headers=session, body={
+        "expected_revision": 0, "policy": {"monthly_estimated_budget_usd_nanos": 20_000_000},
+    })
+    account_keys = f"/v1/accounts/{account}/api_keys"
+    account_key, _ = call(port, account_keys, 200, method="POST", headers=session,
+                          body={"title": "Admission credential fixture"})
+
+    def issue_project_key():
+        return call(port, project_path + "/service-principals" + scope, 201, method="POST", headers=session,
+                    body={"name": "Admission credential fixture", "scopes": ["requests:submit", "requests:read"],
+                          "client_ref": "fixture-client", "attach": False})[0]
+
+    def prepare(secret):
+        credential = {"Authorization": "Bearer " + secret, "Idempotency-Key": token_hex(16)}
+        quote, _ = call(port, "/v1/quotes/scoped", 200, method="POST", headers=credential, body={
+            "model": "runtime_image",
+            "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+        })
+        return credential, {"quote_id": quote["id"], "input": quote["input"]}
+
+    def submit(headers, body, status):
+        return call(port, "/v1/requests", status, method="POST", headers=headers, body=body, timeout=12)
+
+    def wait_for_lock(label):
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            if query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                        "AND query LIKE '%' || :'label' || '%'", label=label) == "1":
+                return
+            sleep(0.04)
+        raise AssertionError(f"Admission did not wait on {label}")
+
+    def admission_state():
+        return query_db(
+            "SELECT (SELECT count(*) FROM gateway_requests WHERE account_id = :'account'), "
+            "(SELECT coalesce(sum(budget_reserved_usd_nanos), 0) FROM gateway_requests WHERE account_id = :'account'), "
+            "(SELECT credit FROM gateway_submission_limits WHERE account_id = :'account')", account=account,
+        )
+
+    query_db("INSERT INTO gateway_submission_limits (account_id) VALUES (:'account')", account=account)
+
+    def hold_quota():
+        return hold_database_locks(
+            (*psql, "-q", "-v", f"account={account}"), directory, pg_env, r"""
+                SELECT credit FROM gateway_submission_limits WHERE account_id = :'account' FOR UPDATE
+                \gset
+            """,
+        )
+
+    project_key = issue_project_key()
+    principal_key = issue_project_key()
+    expiring_key = issue_project_key()
+    cases = (
+        (account_key["secret"], f"{account_keys}/{account_key['api_key']['id']}", 200),
+        (project_key["token"], f"{project_path}/keys/{project_key['id']}{scope}", 204),
+        (principal_key["token"], f"{project_path}/service-principals/{principal_key['principal_id']}{scope}", 204),
+        (expiring_key["token"], None, None),
+    )
+    initial = admission_state()
+    with ThreadPoolExecutor(max_workers=1) as tasks:
+        for secret, target, status in cases:
+            headers, body = prepare(secret)
+            with (hold_budget(account) if target else hold_quota()):
+                pending = tasks.submit(submit, headers, body, 401)
+                wait_for_lock("gateway_monthly_budget:" if target else "gateway_consume_submission_credit")
+                if target:
+                    call(peer, target, status, method="DELETE", headers=session, timeout=3)
+                else:
+                    query_db("UPDATE gateway_project_keys SET expires_at = clock_timestamp() WHERE id = :'key'",
+                             key=expiring_key["id"])
+            _, response_headers = pending.result(timeout=10)
+            assert_private_response(response_headers)
+            assert admission_state() == initial
+
+        original_key = issue_project_key()
+        headers, body = prepare(original_key["token"])
+        original, _ = submit(headers, body, 202)
+        before_replay = admission_state()
+        actor = original_key["principal_id"]
+        digest = sha256(headers["Idempotency-Key"].encode()).hexdigest()
+        with hold_database_locks(
+            (*psql, "-q", "-v", f"account={account}", "-v", f"project={project}",
+             "-v", f"actor={actor}", "-v", f"digest={digest}"), directory, pg_env, r"""
+                SELECT pg_advisory_xact_lock(hashtextextended('gateway_request_admission:' ||
+                    jsonb_build_array(:'account'::text, :'project'::text, :'actor'::text, :'digest'::text)::text, 0))
+                    AS locked
+                \gset
+            """,
+        ):
+            replay = tasks.submit(submit, headers, body, 401)
+            wait_for_lock("gateway_request_admission:")
+            call(peer, f"{project_path}/keys/{original_key['id']}{scope}", 204, method="DELETE", headers=session)
+        _, denied = replay.result(timeout=10)
+        assert_private_response(denied)
+
+    rotated, _ = call(peer, f"{project_path}/service-principals/{actor}/keys{scope}", 201,
+                      method="POST", headers=session, body={})
+    replay, _ = submit({**headers, "Authorization": "Bearer " + rotated["token"]}, body, 200)
+    assert replay == original
+    assert admission_state() == before_replay
+    print("PASS revoked and expired keys rolled back waiting admissions and a rotated key recovered its receipt")
+
+
 def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget, suspend_account):
     owner_email = f"workflow-smoke-{token_hex(8)}@example.test"
     session, account, project = provision(port, email=owner_email)
@@ -2096,6 +2203,7 @@ def rehearse(gateway, admin, directory, *, verification=None):
                                     capture_output=True, text=True, timeout=10)
             assert denied.returncode and "permission denied for table gateway_admission_control" in denied.stderr
             verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
+            verify_admission_credentials(api_port, peer_port, psql, directory, pg_env, query_db, hold_budget)
             verify_admission_pause(api_port, peer_port, workers.close, start_worker, operator, query_db, hold_budget,
                                    suspend_account)
 

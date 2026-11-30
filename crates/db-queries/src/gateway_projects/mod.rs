@@ -12,6 +12,7 @@ mod list_grants;
 mod list_keys;
 mod list_principals;
 mod list_projects;
+mod lock_for_submission;
 mod put_grant;
 mod revoke_key;
 mod revoke_principal;
@@ -27,6 +28,7 @@ pub use list_grants::list_grants;
 pub use list_keys::list_keys;
 pub use list_principals::list_principals;
 pub use list_projects::{list_projects, ProjectFilter};
+pub use lock_for_submission::lock_for_submission;
 pub use put_grant::{put_grant, ProjectGrant};
 pub use revoke_key::revoke_key;
 pub use revoke_principal::revoke_principal;
@@ -62,6 +64,7 @@ pub struct KeyRow {
 }
 
 pub struct CredentialScope {
+    pub key_id: GatewayProjectKeyId,
     pub account_id: AccountId,
     pub project_id: GatewayProjectId,
     pub principal_id: GatewayPrincipalId,

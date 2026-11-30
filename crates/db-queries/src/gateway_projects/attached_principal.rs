@@ -15,13 +15,14 @@ pub async fn attached_principal<'e>(
     .await
 }
 
+/// Serialize attachment changes while allowing request inserts to check the project foreign key.
 pub async fn lock_project_key(
     conn: &mut PgConnection,
     account: &AccountId,
     project: &GatewayProjectId,
 ) -> sqlx::Result<Option<GatewayPrincipalId>> {
     sqlx::query_scalar(
-        "SELECT attached_principal_id FROM gateway_projects WHERE account_id = $1 AND id = $2 FOR UPDATE",
+        "SELECT attached_principal_id FROM gateway_projects WHERE account_id = $1 AND id = $2 FOR NO KEY UPDATE",
     )
     .bind(account.as_str())
     .bind(project.as_str())

@@ -1,11 +1,11 @@
 use axum::http::{HeaderMap, HeaderValue};
 use chrono::{DateTime, Utc};
 use db_queries::gateway_requests::{
-    self, AdmissionKey, NewGatewayRequest, NewProviderRun, RequestCorrelation, RequestRow, RequestScope,
+    self, Admission, AdmissionKey, NewGatewayRequest, NewProviderRun, RequestCorrelation, RequestRow, RequestScope,
 };
 use db_queries::{gateway_routing_policies, gateway_webhooks};
 pub(super) use db_queries::gateway_requests::{CostState, RequestStatus};
-use ids::{GatewayProjectId, GatewayRequestId, GatewayWebhookSubscriptionId};
+use ids::{AccountId, GatewayProjectId, GatewayRequestId, GatewayWebhookSubscriptionId};
 use serde::{Deserialize, Serialize};
 
 use super::access::{parse_id, Access};
@@ -428,8 +428,11 @@ async fn submit_inner(
     if let QuoteSelection::ImageEdit { source, .. } = &request.selection {
         // An exact replay matches the validated source digest in the committed intent.
         // Decode a new source outside the transaction so admission locks stay short.
-        if let Some(accepted) = replay(pool, key, &intent).await? {
-            return Ok((accepted, true));
+        if let Some(existing) = gateway_requests::find_admission(pool, key).await? {
+            let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+            lock_active_account(&mut tx, key.scope.account).await?;
+            access.lock_submission_key(&mut tx).await?;
+            return Ok((replay_receipt(existing, key, &intent)?, true));
         }
         source.validate_png().await?;
     }
@@ -441,9 +444,7 @@ async fn submit_inner(
     // Workflow children already serialize on their parent run's lease below.
     if workflow.is_none() {
         gateway_requests::lock_admission_key(&mut tx, key).await?;
-        if !gateway_routing_policies::lock_active_for_admission(&mut *tx, key.scope.account).await? {
-            return Err(ApiError::NotFound("account not found".into()));
-        }
+        lock_active_account(&mut tx, key.scope.account).await?;
     } else {
         // The parent's accepted run and current worker lease authorize its children.
         gateway_routing_policies::lock_for_admission(&mut *tx, key.scope.account).await?;
@@ -457,12 +458,12 @@ async fn submit_inner(
     } else {
         (None, None)
     };
-    if let Some(accepted) = replay(&mut *tx, key, &intent).await? {
+    if let Some(accepted) = replay(&mut tx, access, key, &intent).await? {
         return Ok((accepted, true));
     }
     if workflow.is_none() && db::admission_control::lock_and_read_pause(&mut tx).await? {
         // The pause can wait behind an earlier admission of this same intent.
-        return replay(&mut *tx, key, &intent).await?
+        return replay(&mut tx, access, key, &intent).await?
             .map(|accepted| (accepted, true))
             .ok_or(ApiError::AdmissionsPaused);
     }
@@ -815,15 +816,26 @@ async fn submit_inner(
             return Err(ApiError::SubmissionRateLimit(retry_after));
         }
     }
-    tx.commit().await?;
-    if inserted {
-        tracing::debug!(request_id = %id, trace_id = %trace.trace_id, span_id = %trace.span_id, "request admitted");
-        return Ok((accepted(id, key.scope.project, Some(trace.trace_id)), false));
+    if !inserted {
+        let existing = replay(&mut tx, access, key, &intent)
+            .await?
+            .ok_or_else(|| ApiError::Internal("idempotency admission disappeared".into()))?;
+        return Ok((existing, true));
     }
-    let existing = replay(pool, key, &intent)
-        .await?
-        .ok_or_else(|| ApiError::Internal("idempotency admission disappeared".into()))?;
-    Ok((existing, true))
+    access.lock_submission_key(&mut tx).await?;
+    tx.commit().await?;
+    tracing::debug!(request_id = %id, trace_id = %trace.trace_id, span_id = %trace.span_id, "request admitted");
+    Ok((accepted(id, key.scope.project, Some(trace.trace_id)), false))
+}
+
+async fn lock_active_account(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    account: &AccountId,
+) -> ApiResult<()> {
+    if !gateway_routing_policies::lock_active_for_admission(&mut **tx, account).await? {
+        return Err(ApiError::NotFound("account not found".into()));
+    }
+    Ok(())
 }
 
 fn accepted(id: GatewayRequestId, project_id: &GatewayProjectId, trace_id: Option<String>) -> AcceptedRequest {
@@ -835,21 +847,27 @@ fn accepted(id: GatewayRequestId, project_id: &GatewayProjectId, trace_id: Optio
     }
 }
 
-async fn replay<'e>(
-    exec: impl sqlx::PgExecutor<'e>,
+async fn replay(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    access: &Access,
     key: AdmissionKey<'_>,
     intent: &str,
 ) -> ApiResult<Option<AcceptedRequest>> {
-    let Some(existing) = gateway_requests::find_admission(exec, key).await? else {
+    let Some(existing) = gateway_requests::find_admission(&mut **tx, key).await? else {
         return Ok(None);
     };
+    access.lock_submission_key(tx).await?;
+    replay_receipt(existing, key, intent).map(Some)
+}
+
+fn replay_receipt(existing: Admission, key: AdmissionKey<'_>, intent: &str) -> ApiResult<AcceptedRequest> {
     if existing.intent_digest != intent {
         return Err(ApiError::Conflict(
             "idempotency key was already used for a different request".into(),
         ));
     }
     tracing::debug!(request_id = %existing.id, execution_trace_id = ?existing.trace_id, "request receipt replayed");
-    Ok(Some(accepted(existing.id, key.scope.project, existing.trace_id)))
+    Ok(accepted(existing.id, key.scope.project, existing.trace_id))
 }
 
 pub(super) fn validate_app_ref(value: Option<&str>) -> ApiResult<()> {
