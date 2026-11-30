@@ -47,6 +47,8 @@ Migration 143 adds a partial index for newest-first request history filtered by 
 
 Use a coordinated drain and restart for migration 144. It allows draft workflow tests to record their client references and updates the gateway's activity queries to recognize their children. Upgrade all API and worker replicas before resuming admissions. The constraint change locks `workflow_runs` until the migration commits.
 
+Migration 145 adds planner statistics for request lifecycle and adapter filters. It collects them during migration so PostgreSQL can use them immediately when planning claims. The migration allows concurrent request writes, and schema-144 gateways can overlap during rollout.
+
 The scoped gateway requires a writable PostgreSQL primary at startup. The database probe checks whether the session is writable on the primary. When a probe finds a read-only connection or an incompatible schema, workers pause new provider claims, webhook deliveries, archive work, and scheduled cleanup. Work already started can finish under its existing lease. The next successful probe lets workers resume from durable state on their normal schedule.
 
 The API checks the same database and schema state before handling operational requests, including direct calls that bypass ingress. During a pause it returns HTTP `503` with `Retry-After: 5`. Clients can retry a submission with the same body and idempotency key. The Rust and TypeScript SDKs offer opt-in submission retries and honor the retry hint when polling. The public health, readiness, and API contract endpoints remain reachable for diagnosis.
