@@ -32,6 +32,8 @@ impl Access {
                     return Err(ApiError::Unauthorized("invalid MCP credential".into()));
                 }
             }
+            // An admitted workflow uses its parent run's authority.
+            Authority::Workflow => return Ok(()),
             _ => {}
         }
         if !gateway_routing_policies::lock_active_for_admission(&mut **tx, &self.account).await? {
