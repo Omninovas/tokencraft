@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use db_queries::gateway_requests::content_restores::{self as jobs, Task, Update};
 use enums::AuditEvent;
 use serde::{Deserialize, Serialize};
+use tokio::time::{timeout_at, Instant};
 
 use super::super::{
     access::{self, GatewayCaller, Permission, ScopeQuery},
@@ -28,6 +29,9 @@ use crate::{
     middleware::Caller,
     state::AppState,
 };
+
+// Allow time for the call and its cleanup before the database makes a removed archive eligible for purge.
+const DISPATCH_BUDGET: Duration = Duration::from_secs(15);
 
 #[derive(Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -153,18 +157,24 @@ async fn work(pool: &db::PgPool, target: &Target) -> sqlx::Result<()> {
         }
         Verification::RequestRestore(name) => name,
     };
+    let deadline = Instant::now() + DISPATCH_BUDGET;
     let reservation = jobs::reserve(&mut tx, &task).await?;
     tx.commit().await?;
     let Some(reservation) = reservation else { return Ok(()) };
 
-    // Serialize the mutating storage call with administrator removal.
+    // The committed reservation keeps physical purge behind the dispatch window.
+    // Administrator removal can hide the content and retire the jobs immediately.
+    if Instant::now() >= deadline {
+        return Ok(());
+    }
+    let update = match timeout_at(deadline, target.request_restore(&name)).await {
+        Ok(Ok(RestoreDispatch::Confirmed)) => Update::Confirmed,
+        Ok(Err(_)) => Update::Failed,
+        Ok(Ok(RestoreDispatch::Unconfirmed)) | Err(_) => return Ok(()),
+    };
     let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    if jobs::can_dispatch(&mut tx, target.id(), &task, reservation).await? {
-        match target.request_restore(&name).await {
-            Ok(RestoreDispatch::Confirmed) => jobs::update(&mut tx, &task, Update::Confirmed).await?,
-            Ok(RestoreDispatch::Unconfirmed) => {}
-            Err(_) => jobs::update(&mut tx, &task, Update::Failed).await?,
-        }
+    if jobs::lock_reservation(&mut tx, target.id(), &task, reservation).await? {
+        jobs::update(&mut tx, &task, update).await?;
     }
     tx.commit().await
 }

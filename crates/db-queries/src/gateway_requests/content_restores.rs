@@ -167,19 +167,25 @@ pub struct RestoreReservation {
     check_at: DateTime<Utc>,
 }
 
-/// Reserve one submission while holding the validated request claim.
+/// Reserve a submission and defer physical purge while the storage call can be in flight.
 pub async fn reserve(
     tx: &mut Transaction<'_, Postgres>,
     task: &Task,
 ) -> sqlx::Result<Option<RestoreReservation>> {
     sqlx::query_as(
-        "UPDATE gateway_content_restores
-         SET attempted = true, retrieval_submissions = greatest(retrieval_submissions, attempted::int) + 1,
-             check_at = clock_timestamp() + interval '5 minutes'
-         WHERE request_id = $1 AND slot = $2 AND requested_at = $3
-           AND state = 'pending' AND check_at = $5 AND check_at > clock_timestamp()
-           AND NOT retrieval_confirmed AND retrieval_submissions < $4
-         RETURNING retrieval_submissions AS number, check_at",
+        "WITH reserved AS (
+             UPDATE gateway_content_restores
+             SET attempted = true, retrieval_submissions = greatest(retrieval_submissions, attempted::int) + 1,
+                 check_at = clock_timestamp() + interval '5 minutes'
+             WHERE request_id = $1 AND slot = $2 AND requested_at = $3
+               AND state = 'pending' AND check_at = $5 AND check_at > clock_timestamp()
+               AND NOT retrieval_confirmed AND retrieval_submissions < $4
+             RETURNING request_id, retrieval_submissions, check_at
+         )
+         UPDATE gateway_content_history c
+         SET retry_at = greatest(c.retry_at, clock_timestamp() + interval '30 seconds')
+         FROM reserved WHERE c.request_id = reserved.request_id
+         RETURNING reserved.retrieval_submissions AS number, reserved.check_at",
     )
     .bind(&task.request_id)
     .bind(task.slot)
@@ -190,7 +196,7 @@ pub async fn reserve(
     .await
 }
 
-pub async fn can_dispatch(
+pub async fn lock_reservation(
     tx: &mut Transaction<'_, Postgres>,
     target: &str,
     task: &Task,
@@ -222,7 +228,7 @@ async fn lock_active_restore(
          WHERE c.request_id = $1 AND j.slot = $2 AND j.requested_at = $3 AND c.target = $4
            AND j.state = 'pending' AND j.check_at = $5 AND j.check_at > clock_timestamp()
            AND ($6::smallint IS NULL OR (j.retrieval_submissions = $6 AND NOT j.retrieval_confirmed))
-           AND c.expires_at > clock_timestamp()
+           AND c.digest IS NOT NULL AND c.expires_at > clock_timestamp()
            AND j.requested_at > clock_timestamp() - interval '48 hours'
            AND NOT EXISTS (SELECT 1 FROM gateway_content_restores other
                            WHERE other.request_id = j.request_id AND other.state = 'failed'))",

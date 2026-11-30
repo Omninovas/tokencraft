@@ -66,6 +66,15 @@ class RestoreBucketHandler(BucketHandler):
             return
         with self.server.lock:
             self.server.posts[req.path] += 1
+            held = self.server.hold_post == req.path
+        if held:
+            self.server.post_entered.set()
+            try:
+                self.server.release_post.wait(12)
+                self.reply(202)
+            finally:
+                self.server.post_finished.set()
+            return
         # Simulate accepted retrieval with a lost acknowledgement.
         self.reply(503)
 
@@ -247,6 +256,8 @@ def verify(gateway, directory, settings, session, account, project):
         bucket.cold, bucket.posts, bucket.heads = set(), Counter(), Counter()
         bucket.hold_get = None
         bucket.entered, bucket.release_get, bucket.checked = Event(), Event(), Event()
+        bucket.hold_post = None
+        bucket.post_entered, bucket.release_post, bucket.post_finished = Event(), Event(), Event()
         bucket.delete_pauses = {}
         bucket.hold_capacity_path, bucket.capacity_reads, bucket.release_capacity = None, 0, Event()
         stack.enter_context(serve(bucket))
@@ -500,6 +511,41 @@ def verify(gateway, directory, settings, session, account, project):
         call(port, history + "/artifacts/0", 404, headers=auth)
         assert query(removed, "SELECT count(*) FROM gateway_content_restores WHERE request_id = :'request';") == "0"
         print("PASS request removal committed while the archive read remained stalled")
+
+        dispatching, dispatch_history, dispatch_paths = archived_request()
+        bucket.hold_post = dispatch_paths[0]
+        try:
+            call(port, dispatch_history + "/restore" + scope, 202, method="POST", headers=session, body={})
+            assert bucket.post_entered.wait(8), "the storage restore did not reach its POST"
+            deadline_query = "SELECT retry_at FROM gateway_content_history WHERE request_id = :'request';"
+            dispatch_deadline = query(dispatching, deadline_query)
+            removal = f"/v1/projects/{project}/requests/{dispatching}/content" + admin_scope
+            removed_content, _ = call(peer, removal, 200, method="DELETE", headers=session, timeout=2.5)
+            assert call(port, removal, 200, method="DELETE", headers=session)[0] == removed_content
+            assert call(port, dispatch_history, 200, headers=auth)[0]["phase"] == "removed"
+            call(port, dispatch_history + "/artifacts/0", 404, headers=auth)
+            call(port, dispatch_history + "/restore" + scope, 404, method="POST", headers=session, body={})
+            assert dispatch_deadline and query(dispatching, deadline_query) == dispatch_deadline
+            assert query(dispatching, "SELECT count(*) FROM gateway_content_restores WHERE request_id = :'request';") == "0"
+            # Leave the worker one full purge tick with the fence still in effect.
+            sleep(2.25)
+            with bucket.lock:
+                assert all(path in bucket.objects for path in dispatch_paths)
+            assert not bucket.post_finished.is_set()
+        finally:
+            bucket.release_post.set()
+        assert bucket.post_finished.wait(4)
+        # Advance the persisted fence in this disposable test instead of waiting 30 seconds.
+        query(dispatching, "UPDATE gateway_content_history SET retry_at = clock_timestamp() - interval '1 second' "
+                           "WHERE request_id = :'request';")
+        eventually(lambda: query(dispatching, """
+            SELECT purged_at IS NOT NULL FROM gateway_content_history WHERE request_id = :'request';
+        """) == "t", "the dispatch fence to allow physical purge", timeout=6)
+        assert query(dispatching, "SELECT count(*) FROM gateway_content_restores WHERE request_id = :'request';") == "0"
+        with bucket.lock:
+            assert all(path not in bucket.objects for path in dispatch_paths)
+            assert [bucket.posts[path] for path in dispatch_paths] == [1, 0]
+        print("PASS removal hid content during a stalled restore POST and later purged both stored objects")
 
         purging, purge_history, purge_paths = archived_request()
         independent, independent_history = submit_audio()

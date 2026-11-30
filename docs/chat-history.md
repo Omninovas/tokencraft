@@ -26,6 +26,8 @@ Keep the same endpoint, bucket, region, and prefix across replicas and restarts 
 
 Each worker commits a two-minute purge claim before contacting storage. Repeating the removal request or sealing a different request on that target can proceed while deletion is pending. After an interrupted claim expires, another worker can resume deletion of the same object names.
 
+When a worker dispatches a cold restore, it commits the attempt with a 30-second purge delay before sending the storage request. Removal immediately hides the content and retires its restore jobs. The purge worker deletes the stored objects after that delay. A late storage acknowledgement cannot revive the retired jobs.
+
 Sealing claims expire after five minutes. The worker reads warm media and verifies confirmed archive writes outside the request transaction. It checks its claim under the request lock before each storage write and before marking the archive complete. An unconfirmed storage write is checked while that lock is still held.
 
 If request removal or restore scheduling returns `503 content_mutation_busy`, wait for `Retry-After` and retry the same operation for the same request.
