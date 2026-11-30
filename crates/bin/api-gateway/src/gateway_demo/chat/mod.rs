@@ -460,6 +460,8 @@ fn result_expired() -> ChatError {
         (status = 429, description = "The active-request, organization submission, or concurrent stream limit was reached.", body = ChatErrorResponse,
             headers(("Retry-After" = u32, description = "Suggested retry delay in seconds for admission throttles."))),
         (status = 502, description = "The buffered provider request failed or its outcome is unconfirmed.", body = ChatErrorResponse),
+        (status = 503, description = "Input asset storage is busy or the gateway is temporarily unavailable.", body = ChatErrorResponse,
+            headers(("Retry-After" = u32, description = "Wait before retrying the same intent and idempotency key, in seconds."))),
         (status = 504, description = "The buffered request is still pending. Poll Location.", body = ChatErrorResponse),
         (status = "default", description = "Chat request error.", body = ChatErrorResponse),
     )

@@ -57,6 +57,7 @@ pub enum ApiError {
   RoutingEvidenceBusy,
   ModelReviewsBusy,
   ArtifactDownloadCapacity,
+  InputAssetCapacity,
   PasswordCapacity,
   ImageCapacity,
   NotImplemented(String),
@@ -80,7 +81,7 @@ impl ApiError {
       | Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
-      Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity
+      Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity
       | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
       | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy
       | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -113,6 +114,7 @@ impl ApiError {
       Self::RoutingEvidenceBusy => "routing_evidence_busy",
       Self::ModelReviewsBusy => "model_reviews_busy",
       Self::ArtifactDownloadCapacity => "artifact_download_capacity",
+      Self::InputAssetCapacity => "input_asset_capacity",
       Self::PasswordCapacity => "password_capacity",
       Self::ImageCapacity => "image_processing_capacity",
       Self::NotImplemented(_) => "not_implemented",
@@ -140,6 +142,7 @@ impl ApiError {
       Self::RoutingEvidenceBusy => "Routing evidence is busy. Try again in 2 seconds.",
       Self::ModelReviewsBusy => "Community reviews are busy. Try again in 2 seconds.",
       Self::ArtifactDownloadCapacity => ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE,
+      Self::InputAssetCapacity => "Input asset reads are busy. Retry with the same idempotency key.",
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
       Self::BadRequest(m)
@@ -163,7 +166,7 @@ impl ApiError {
         HeaderValue::from_str(&seconds.to_string()).ok()
       }
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
-      Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity
+      Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity | Self::PasswordCapacity
       | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity
       | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy => {
         Some(HeaderValue::from_static("2"))

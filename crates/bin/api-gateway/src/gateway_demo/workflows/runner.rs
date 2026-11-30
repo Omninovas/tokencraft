@@ -163,7 +163,7 @@ pub(super) async fn advance(runtime: &Runtime, row: db::Run) -> ApiResult<()> {
                 checkpoint_artifact(runtime, &row, state, &node.id, artifact).await
             }
             Ok(None) => checkpoint(runtime, &row, state, "running", 1).await,
-            Err(ApiError::ServiceUnavailable(_) | ApiError::ArtifactDownloadCapacity) => {
+            Err(ApiError::ServiceUnavailable(_) | ApiError::ArtifactDownloadCapacity | ApiError::InputAssetCapacity) => {
                 if let Some(step) = state.tools.get_mut(&node.id) {
                     step.status = "reconciling".into();
                 }
@@ -217,7 +217,7 @@ pub(super) async fn advance(runtime: &Runtime, row: db::Run) -> ApiResult<()> {
             checkpoint(runtime, &row, state, "running", 1).await
         }
         Err(ApiError::ActiveRequestLimit { .. } | ApiError::ServiceUnavailable(_) | ApiError::QuoteStale
-            | ApiError::ImageCapacity | ApiError::ArtifactDownloadCapacity) => {
+            | ApiError::ImageCapacity | ApiError::ArtifactDownloadCapacity | ApiError::InputAssetCapacity) => {
             checkpoint(runtime, &row, state, "queued", 3).await
         }
         Err(ApiError::SubmissionRateLimit(seconds)) => {

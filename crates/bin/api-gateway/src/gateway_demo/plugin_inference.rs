@@ -533,6 +533,8 @@ impl Gateway<'_> {
     responses(
         (status = 202, description = "The inference job was admitted.", body = requests::AcceptedRequest),
         (status = 200, description = "The original admitted job.", body = requests::AcceptedRequest),
+        (status = 503, description = "Input asset storage is busy or admission is temporarily unavailable.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Wait before retrying the same intent and idempotency key, in seconds."))),
         (status = "default", response = super::RequestErrorResponse),
     )
 )]

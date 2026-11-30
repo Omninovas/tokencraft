@@ -12,7 +12,7 @@ use super::capabilities::{AssetReference, AssetSource, Dimensions, InputKind, In
 use super::catalog::digest;
 use super::handlers::single_header;
 use super::providers::{connector::ConnectorAsset, ProviderRuntime};
-use super::read_capacity::ReadCapacity;
+use super::read_capacity::{input_asset_read, ReadCapacity};
 use super::CLIENT_REF;
 use crate::{error::{ApiError, ApiResult}, state::AppState};
 
@@ -242,8 +242,7 @@ pub(super) async fn verify(
         return Ok(());
     };
     operation.validate()?;
-    let mut connection = pool.acquire().await?;
-    verify_inputs(&mut connection, scope, access, operation).await
+    input_asset_read(pool, async |connection| verify_inputs(connection, scope, access, operation).await).await
 }
 
 pub(super) async fn verify_in(
@@ -312,7 +311,9 @@ pub(super) async fn read_asset(
 ) -> ApiResult<(Vec<u8>, String, String)> {
     match &asset.source {
         AssetSource::Upload { id } => {
-            let (id, mut record) = scoped_upload(pool, scope, id, true).await?;
+            let (id, mut record) = input_asset_read(pool, async |connection| {
+                scoped_upload(connection, scope, id, true).await
+            }).await?;
             let field = upload_label(scope, &record.content_type, &record.sha256);
             let invalid = || ApiError::Internal("could not verify stored asset".into());
             let payload = record.payload.take().ok_or_else(invalid)?;

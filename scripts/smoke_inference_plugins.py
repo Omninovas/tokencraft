@@ -369,35 +369,61 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     print("PASS maximum-size PNG and escaped prompt survive worker restart, scoped replay, and source cleanup")
 
 
-def verify_input_read_budget(port, account, session, db, hold, table, reads):
+def verify_locked_asset_reads(port, account, session, db, hold, table, reads, code):
     def waiting():
         return int(db("""
             SELECT count(*) FROM pg_locks WHERE relation = :'table'::regclass
               AND mode = 'AccessShareLock' AND NOT granted
         """, table=table))
 
-    def request(read, expected):
+    def request(read):
         method, path, payload, headers = read
-        return call(port, path, expected, method=method, body=payload, headers=headers, timeout=4)
+        return call(port, path, 503, method=method, body=payload, headers=headers, timeout=4)
 
     with ThreadPoolExecutor(max_workers=10) as clients:
         with hold(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"):
-            pending = [clients.submit(request, read, 503) for read in reads[:2]]
-            eventually(lambda: waiting() >= 2, "both routing slots to reach the asset table", timeout=2)
-            pending.extend(clients.submit(request, reads[index % len(reads)], 503) for index in range(2, 10))
+            pending = [clients.submit(request, reads[index % len(reads)]) for index in range(2)]
+            eventually(lambda: waiting() >= 2, "both read slots to reach the asset table", timeout=2)
+            pending.extend(clients.submit(request, reads[index % len(reads)]) for index in range(2, 10))
             for _ in range(5):
                 assert waiting() == 2
                 sleep(0.03)
             call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
             for response in pending:
                 body, headers = response.result(timeout=4)
-                assert body["error"]["code"] == "routing_evidence_busy"
+                assert body["error"]["code"] == code
                 assert not {"id", "recorded", "current", "candidates", "sha256"} & body.keys()
                 assert headers["Retry-After"] == "2"
                 assert_private_response(headers)
 
+def verify_input_read_budget(port, account, session, db, hold, table, reads):
+    verify_locked_asset_reads(port, account, session, db, hold, table, reads, "routing_evidence_busy")
     for read in reads:
-        request(read, 200)
+        method, path, payload, headers = read
+        call(port, path, 200, method=method, body=payload, headers=headers, timeout=4)
+
+
+def verify_asset_admission_budget(port, account, session, db, hold, table, payload, headers):
+    def state():
+        return db("""
+            SELECT (SELECT count(*) FROM gateway_requests WHERE account_id = :'account'),
+                   (SELECT credit FROM gateway_submission_limits WHERE account_id = :'account')
+        """, account=account)
+
+    before = state()
+    request = ("POST", "/v1/requests", payload, headers)
+    verify_locked_asset_reads(port, account, session, db, hold, table, (request,), "input_asset_capacity")
+    assert state() == before
+    call(port, "/v1/requests/receipt", 404, headers=headers)
+
+    first, _ = call(port, "/v1/requests", 202, method="POST", body=payload, headers=headers)
+    admitted = state()
+    with hold(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"):
+        recovered, _ = call(port, "/v1/requests", 200, method="POST", body=payload, headers=headers, timeout=2)
+        assert recovered == first
+        assert call(port, "/v1/requests/receipt", 200, headers=headers, timeout=2)[0] == first
+    assert state() == admitted
+    return first
 
 
 def verify_input_metadata_permissions(port, account, project, session, db, hold, sources):
@@ -458,11 +484,13 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, proj
         return call(port, f"/v1/quotes/scoped?client_ref={client}", status, method="POST",
                     body=input, headers=shared)[0]
 
+    def admission(quoted, prompt, key, field):
+        return ({"quote_id": quoted["id"], "input": quoted["input"], "client_ref": "studio_a", field: prompt},
+                {**shared, "Idempotency-Key": key})
+
     def submit(quoted, prompt, key, field, status=202):
-        return call(port, "/v1/requests", status, method="POST",
-                    headers={**shared, "Idempotency-Key": key},
-                    body={"quote_id": quoted["id"], "input": quoted["input"], "client_ref": "studio_a",
-                          field: prompt})[0]
+        payload, headers = admission(quoted, prompt, key, field)
+        return call(port, "/v1/requests", status, method="POST", headers=headers, body=payload)[0]
 
     edit = {"model": "flux_general_edit", "workload": {"kind": "image", "count": 1, "aspect_ratio": "1:1"},
             "operation": {"kind": "image_edit", "assets": [
@@ -473,8 +501,9 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, proj
     assert image_quote["selected_offer_id"] == "fal_image_edit_sample"
     assert image_quote["candidates"][0]["applied_output"] == {
         "format": "png", "dimensions": {"width": 1024, "height": 1024}}
-    image = submit(image_quote, "Edit the uploaded reference", "asset-chain-image", "image_prompt")
     db, hold = credential_fixture_database(directory, settings)
+    image = verify_asset_admission_budget(port, account, session, db, hold, "gateway_assets",
+        *admission(image_quote, "Edit the uploaded reference", "asset-chain-image", "image_prompt"))
     preview_path = f"/v1/requests/{image['id']}/route-preview"
     media_dry_run = {
         "task": "image_edit", "model": edit["model"], "prompt": "Preview the edit", "dry_run": True,
@@ -550,7 +579,9 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, proj
     assert selected["applied_output"] == {"style": "anime", "format": "mp4"}
     assert [row["offer_id"] for row in video_quote["other_supported_offers"]] == [STYLED_ALTERNATE]
     assert all(candidate["reason"] == "operation_unsupported" for candidate in video_quote["candidates"][2:])
-    animated = submit(video_quote, "Animate the edited image", "asset-chain-video", "video_prompt")
+    animated = verify_asset_admission_budget(port, account, session, db, hold, "gateway_artifacts",
+        *admission(video_quote, "Animate the edited image", "asset-chain-video", "video_prompt"))
+    print("PASS busy asset submissions left credits intact and recovered the original receipts after admission")
     wait_for_status(port, animated, shared, "succeeded", 20)
     result, _ = call(port, animated["status_url"] + "/result", 200, headers=shared)
     output = result["result"]["video"]
@@ -999,7 +1030,7 @@ def verify_workflow_chat_assets(port, directory, session, account, project):
     print("PASS workflow chat used private PDF/PNG uploads, a native video result, and a WAV tool result")
 
 
-def verify_compat_asset_reuse(port, directory, shared, video):
+def verify_compat_asset_reuse(port, directory, shared, video, settings):
     auth = {**shared, "X-TokenCraft-Client-Ref": "studio_a"}
     sibling = {**shared, "X-TokenCraft-Client-Ref": "studio_b"}
 
@@ -1027,6 +1058,23 @@ def verify_compat_asset_reuse(port, directory, shared, video):
             {"role": "user", "content": [prompt, *parts]},
         ]}, "message_stop"),
     ]
+    _, hold = credential_fixture_database(directory, settings)
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        with hold("LOCK TABLE gateway_assets IN ACCESS EXCLUSIVE MODE;"):
+            busy = [
+                clients.submit(call, port, path, 503, method="POST", body=body,
+                               headers={**auth, "Idempotency-Key": key}, timeout=4)
+                for path, key, body, _ in requests
+            ]
+            for path, pending in zip((request[0] for request in requests), busy):
+                error, headers = pending.result(timeout=4)
+                if path == "/v1/messages":
+                    assert error["error"]["type"] == "overloaded_error"
+                else:
+                    assert error["error"]["code"] == "input_asset_capacity"
+                assert headers["Retry-After"] == "2"
+                assert "Location" not in headers
+                assert_private_response(headers)
     for path, key, body, final_event in requests:
         call(port, path, 404, method="POST", body=body, headers=sibling)
         request, events = post_stream(port, auth, key, body, path)
@@ -1034,7 +1082,7 @@ def verify_compat_asset_reuse(port, directory, shared, video):
         assert post_stream(port, auth, key, body, path) == (request, events)
         history, _ = call(port, f"/v1/requests/{request}/content", 200, headers=auth)
         assert history["input"]["messages"] == [{"role": "user", "content": [prompt, *parts]}]
-    print("PASS Responses and Messages reused scoped uploads and a prior video slot with exact replay")
+    print("PASS Responses and Messages retried busy asset reads and replayed the same accepted stream")
 
 
 def verify(gateway, directory, settings, session, account, project, *, asset_chain_sdk=None):
@@ -1287,7 +1335,7 @@ def verify(gateway, directory, settings, session, account, project, *, asset_cha
         assert call(supplier_port, "/counts", 200)[0] == {**before, "fal": before["fal"] + 1,
                                                           "openrouter": before["openrouter"] + 1}
         before = call(supplier_port, "/counts", 200)[0]
-        verify_compat_asset_reuse(port, directory, shared, primary_source)
+        verify_compat_asset_reuse(port, directory, shared, primary_source, settings)
         assert call(supplier_port, "/counts", 200)[0] == {**before, "openrouter": before["openrouter"] + 2}
 
 

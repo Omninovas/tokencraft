@@ -3211,6 +3211,26 @@
               }
             }
           },
+          "503": {
+            "description": "Input asset storage is busy or the gateway is temporarily unavailable.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Wait before retrying the same intent and idempotency key, in seconds."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatErrorResponse"
+                }
+              }
+            }
+          },
           "504": {
             "description": "The buffered request is still pending. Poll Location.",
             "content": {
@@ -4185,6 +4205,26 @@
               }
             }
           },
+          "503": {
+            "description": "Input asset storage is busy or admission is temporarily unavailable.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Wait before retrying the same intent and idempotency key, in seconds."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/RequestErrorResponse"
           }
@@ -4497,6 +4537,26 @@
               "text/event-stream": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Input asset storage is busy or the gateway is temporarily unavailable.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Wait before retrying the same intent and idempotency key, in seconds."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
                 }
               }
             }
@@ -6793,6 +6853,26 @@
               }
             }
           },
+          "503": {
+            "description": "Input asset storage is busy or admission is temporarily unavailable.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Wait before retrying the same intent and idempotency key, in seconds."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/RequestErrorResponse"
           }
@@ -8311,6 +8391,26 @@
                   "minimum": 0
                 },
                 "description": "Suggested retry delay in seconds for admission throttles."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatErrorResponse"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Input asset storage is busy or the gateway is temporarily unavailable.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Wait before retrying the same intent and idempotency key, in seconds."
               }
             },
             "content": {

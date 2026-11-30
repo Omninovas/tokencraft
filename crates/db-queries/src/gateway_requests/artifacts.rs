@@ -78,10 +78,10 @@ pub async fn read(
     read_scoped(pool, scope, request, slot, include_payload, false).await
 }
 
-pub async fn read_for_input(
-    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16, include_payload: bool,
+pub async fn read_for_input<'e>(
+    exec: impl sqlx::PgExecutor<'e>, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16, include_payload: bool,
 ) -> sqlx::Result<Option<Artifact>> {
-    read_scoped(pool, scope, request, slot, include_payload, true).await
+    read_scoped(exec, scope, request, slot, include_payload, true).await
 }
 
 pub struct InputArtifactMetadata {
@@ -113,8 +113,8 @@ pub async fn input_metadata<'e>(
     ).fetch_optional(exec).await
 }
 
-async fn read_scoped(
-    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId,
+async fn read_scoped<'e>(
+    exec: impl sqlx::PgExecutor<'e>, scope: RequestScope<'_>, request: &GatewayRequestId,
     slot: i16, include_payload: bool, exact_client: bool,
 ) -> sqlx::Result<Option<Artifact>> {
     sqlx::query_as!(
@@ -138,7 +138,7 @@ async fn read_scoped(
         include_payload,
         exact_client,
     )
-    .fetch_optional(pool)
+    .fetch_optional(exec)
     .await
 }
 
@@ -208,14 +208,14 @@ pub async fn read_archived(
     read_archived_scoped(pool, scope, request, slot, false).await
 }
 
-pub async fn read_archived_for_input(
-    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16,
+pub async fn read_archived_for_input<'e>(
+    exec: impl sqlx::PgExecutor<'e>, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16,
 ) -> sqlx::Result<Option<ArchivedArtifact>> {
-    read_archived_scoped(pool, scope, request, slot, true).await
+    read_archived_scoped(exec, scope, request, slot, true).await
 }
 
-async fn read_archived_scoped(
-    pool: &PgPool, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16, exact_client: bool,
+async fn read_archived_scoped<'e>(
+    exec: impl sqlx::PgExecutor<'e>, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16, exact_client: bool,
 ) -> sqlx::Result<Option<ArchivedArtifact>> {
     sqlx::query_as!(
         ArchivedArtifact,
@@ -229,7 +229,7 @@ async fn read_archived_scoped(
              AND c.archive_at <= statement_timestamp() AND c.expires_at > statement_timestamp()
              AND a.expires_at > statement_timestamp()"#,
         scope.account.as_str(), scope.project.as_str(), scope.client_ref, request.as_str(), slot, exact_client,
-    ).fetch_optional(pool).await
+    ).fetch_optional(exec).await
 }
 
 pub async fn namespace(pool: &PgPool) -> sqlx::Result<String> {

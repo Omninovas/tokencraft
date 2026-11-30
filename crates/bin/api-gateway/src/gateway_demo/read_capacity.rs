@@ -19,9 +19,9 @@ pub(super) const MAX_CHAT_READS_PER_STYLE: usize = 2;
 const CONNECTION_WAIT: Duration = Duration::from_secs(1);
 const REPORT_DEADLINE_MS: i32 = 8_000;
 const HISTORY_DEADLINE_MS: i32 = 4_000;
-const ROUTING_WAIT: Duration = Duration::from_secs(2);
-const ROUTING_QUEUE_WAIT: Duration = Duration::from_millis(250);
-const ROUTING_STATEMENT_MS: i32 = 2_500;
+const SCOPED_READ_WAIT: Duration = Duration::from_secs(2);
+const SCOPED_QUEUE_WAIT: Duration = Duration::from_millis(250);
+const SCOPED_STATEMENT_MS: i32 = 2_500;
 const CHAT_READ_DEADLINE_MS: i32 = 1_000;
 const SHORT_READ_WAIT: Duration = Duration::from_millis(500);
 const SHORT_STATEMENT_MS: i32 = 350;
@@ -29,6 +29,7 @@ const SHORT_STATEMENT_MS: i32 = 350;
 static POOL_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(9)));
 static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static CATALOG_RATE_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
+static INPUT_ASSET_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 
 struct Lane {
     permits: Arc<Semaphore>,
@@ -73,6 +74,10 @@ pub(super) struct ReadSignals {
     routing_evidence_capacity: usize,
     routing_evidence_rejected_total: u64,
     routing_evidence_timed_out_total: u64,
+    input_asset_reads_active: usize,
+    input_asset_reads_capacity: usize,
+    input_asset_reads_rejected_total: u64,
+    input_asset_reads_timed_out_total: u64,
 }
 
 #[derive(Clone)]
@@ -103,6 +108,10 @@ impl ReadCapacity {
             routing_evidence_capacity: routing.limit,
             routing_evidence_rejected_total: routing.rejected.load(Ordering::Relaxed),
             routing_evidence_timed_out_total: routing.timed_out.load(Ordering::Relaxed),
+            input_asset_reads_active: INPUT_ASSET_READS.active(),
+            input_asset_reads_capacity: INPUT_ASSET_READS.limit,
+            input_asset_reads_rejected_total: INPUT_ASSET_READS.rejected.load(Ordering::Relaxed),
+            input_asset_reads_timed_out_total: INPUT_ASSET_READS.timed_out.load(Ordering::Relaxed),
         }
     }
 
@@ -128,32 +137,7 @@ impl ReadCapacity {
         pool: &db::PgPool,
         query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
     ) -> ApiResult<T> {
-        let lane = &self.0.routing;
-        let read = async {
-            let slots = async {
-                let lane_permit = Arc::clone(&lane.permits).acquire_owned().await?;
-                let pool_permit = Arc::clone(&POOL_READS).acquire_owned().await?;
-                Ok::<_, tokio::sync::AcquireError>((lane_permit, pool_permit))
-            };
-            let Ok(Ok((lane_permit, pool_permit))) = tokio::time::timeout(ROUTING_QUEUE_WAIT, slots).await else {
-                lane.rejected.fetch_add(1, Ordering::Relaxed);
-                return Err(ApiError::RoutingEvidenceBusy);
-            };
-            let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
-            let mut active = ActiveRead {
-                transaction: Some(transaction),
-                permits: Some(ReadPermits { _lane: lane_permit, _reports: None, _pool: pool_permit }),
-            };
-            // Allow request cancellation to return before PostgreSQL finishes its bounded cleanup.
-            active.set_policy(ROUTING_STATEMENT_MS, false).await?;
-            let result = query(active.transaction.as_mut().expect("routing read transaction")).await;
-            active.finish().await?;
-            result
-        };
-        tokio::time::timeout(ROUTING_WAIT, read).await.map_err(|_| {
-            lane.timed_out.fetch_add(1, Ordering::Relaxed);
-            ApiError::RoutingEvidenceBusy
-        })?
+        scoped_read(pool, &self.0.routing, || ApiError::RoutingEvidenceBusy, query).await
     }
 
     async fn read<T>(
@@ -193,6 +177,46 @@ impl ReadCapacity {
             }
         })
     }
+}
+
+pub(super) async fn input_asset_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    scoped_read(pool, &INPUT_ASSET_READS, || ApiError::InputAssetCapacity, query).await
+}
+
+async fn scoped_read<T>(
+    pool: &db::PgPool,
+    lane: &Lane,
+    busy: impl Fn() -> ApiError,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    let read = async {
+        let slots = async {
+            let lane_permit = Arc::clone(&lane.permits).acquire_owned().await?;
+            let pool_permit = Arc::clone(&POOL_READS).acquire_owned().await?;
+            Ok::<_, tokio::sync::AcquireError>((lane_permit, pool_permit))
+        };
+        let Ok(Ok((lane_permit, pool_permit))) = tokio::time::timeout(SCOPED_QUEUE_WAIT, slots).await else {
+            lane.rejected.fetch_add(1, Ordering::Relaxed);
+            return Err(busy());
+        };
+        let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+        let mut active = ActiveRead {
+            transaction: Some(transaction),
+            permits: Some(ReadPermits { _lane: lane_permit, _reports: None, _pool: pool_permit }),
+        };
+        // Keep the slot occupied until PostgreSQL finishes cleanup after client cancellation.
+        active.set_policy(SCOPED_STATEMENT_MS, false).await?;
+        let result = query(active.transaction.as_mut().expect("scoped read transaction")).await;
+        active.finish().await?;
+        result
+    };
+    tokio::time::timeout(SCOPED_READ_WAIT, read).await.map_err(|_| {
+        lane.timed_out.fetch_add(1, Ordering::Relaxed);
+        busy()
+    })?
 }
 
 pub(super) async fn chat_read<T>(

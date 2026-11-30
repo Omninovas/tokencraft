@@ -152,6 +152,8 @@ available. Use the verified MIME type and byte length when constructing a
 transcription request. The metadata response is private and non-storable.
 An expired or out-of-scope asset returns `404`.
 
+If stored input reads are busy during submission, the gateway returns `503 input_asset_capacity` and `Retry-After`. Retry the original body with the same idempotency key after the delay. An identical replay of an accepted request can recover its receipt while storage is busy.
+
 For native chat, quote a text workload with a chat operation and the
 `text_output` feature for a text reply. Keep references in the same order in
 `input.operation.assets` and the submitted user messages. The

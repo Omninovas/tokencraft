@@ -348,6 +348,8 @@ impl FromRequestParts<super::AppState> for MessageAccess {
                 ("Location" = String, description = "Native request status URL."),
                 ("TokenCraft-Request-Id" = String, description = "Canonical request identifier.")
             )),
+        (status = 503, description = "Input asset storage is busy or the gateway is temporarily unavailable.", body = Object,
+            headers(("Retry-After" = u32, description = "Wait before retrying the same intent and idempotency key, in seconds."))),
         (status = "default", description = "Message request error.", body = Object)
     )
 )]
