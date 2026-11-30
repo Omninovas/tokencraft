@@ -19,7 +19,7 @@ pub use create_user::{create_user, NewUser};
 pub use find_user_by_email::find_user_by_email;
 pub use find_user_by_id::find_user_by_id;
 pub use lock_user_for_sign_in::lock_user_for_sign_in;
-pub use lock_user_identity::{lock_user_identity, LockedUserIdentity};
+pub use lock_user_identity::{lock_session_version, lock_user_identity, LockedUserIdentity};
 pub use mark_email_verified::mark_email_verified;
 pub use set_password_hash::set_password_hash;
 pub use update_display_name::update_display_name;

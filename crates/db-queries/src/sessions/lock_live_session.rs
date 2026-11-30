@@ -11,7 +11,7 @@ pub async fn lock_live_session(
   let expires_at = sqlx::query_scalar!(
     r#"SELECT expires_at FROM sessions
        WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
-       FOR UPDATE"#,
+       FOR SHARE"#,
     session_id.as_str(),
     user_id.as_str(),
   )
