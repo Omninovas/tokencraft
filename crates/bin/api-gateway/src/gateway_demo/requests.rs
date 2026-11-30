@@ -5,7 +5,7 @@ use db_queries::gateway_requests::{
 };
 use db_queries::{gateway_routing_policies, gateway_webhooks};
 pub(super) use db_queries::gateway_requests::{CostState, RequestStatus};
-use ids::{AccountId, GatewayProjectId, GatewayRequestId, GatewayWebhookSubscriptionId};
+use ids::{GatewayProjectId, GatewayRequestId, GatewayWebhookSubscriptionId};
 use serde::{Deserialize, Serialize};
 
 use super::access::{parse_id, Access};
@@ -430,8 +430,8 @@ async fn submit_inner(
         // Decode a new source outside the transaction so admission locks stay short.
         if let Some(existing) = gateway_requests::find_admission(pool, key).await? {
             let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-            lock_active_account(&mut tx, key.scope.account).await?;
-            access.lock_submission_key(&mut tx).await?;
+            access.lock_mutation_subject(&mut tx).await?;
+            access.lock_submission_authority(&mut tx).await?;
             return Ok((replay_receipt(existing, key, &intent)?, true));
         }
         source.validate_png().await?;
@@ -444,7 +444,7 @@ async fn submit_inner(
     // Workflow children already serialize on their parent run's lease below.
     if workflow.is_none() {
         gateway_requests::lock_admission_key(&mut tx, key).await?;
-        lock_active_account(&mut tx, key.scope.account).await?;
+        access.lock_mutation_subject(&mut tx).await?;
     } else {
         // The parent's accepted run and current worker lease authorize its children.
         gateway_routing_policies::lock_for_admission(&mut *tx, key.scope.account).await?;
@@ -806,7 +806,8 @@ async fn submit_inner(
             db_queries::workflows::lock_active_run(&mut *tx, run, lease).await?
                 .ok_or_else(lease_ended)?;
         }
-        // Budget and quota waits can outlast the quote deadline or the loaded revision.
+        access.lock_submission_authority(&mut tx).await?;
+        // Admission waits can outlast the quote deadline or the loaded revision.
         if admission_deadline.is_some_and(|deadline| Utc::now() >= deadline)
             || catalog_store.current().revision != catalog.revision
         {
@@ -822,20 +823,9 @@ async fn submit_inner(
             .ok_or_else(|| ApiError::Internal("idempotency admission disappeared".into()))?;
         return Ok((existing, true));
     }
-    access.lock_submission_key(&mut tx).await?;
     tx.commit().await?;
     tracing::debug!(request_id = %id, trace_id = %trace.trace_id, span_id = %trace.span_id, "request admitted");
     Ok((accepted(id, key.scope.project, Some(trace.trace_id)), false))
-}
-
-async fn lock_active_account(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    account: &AccountId,
-) -> ApiResult<()> {
-    if !gateway_routing_policies::lock_active_for_admission(&mut **tx, account).await? {
-        return Err(ApiError::NotFound("account not found".into()));
-    }
-    Ok(())
 }
 
 fn accepted(id: GatewayRequestId, project_id: &GatewayProjectId, trace_id: Option<String>) -> AcceptedRequest {
@@ -856,7 +846,7 @@ async fn replay(
     let Some(existing) = gateway_requests::find_admission(&mut **tx, key).await? else {
         return Ok(None);
     };
-    access.lock_submission_key(tx).await?;
+    access.lock_submission_authority(tx).await?;
     replay_receipt(existing, key, intent).map(Some)
 }
 

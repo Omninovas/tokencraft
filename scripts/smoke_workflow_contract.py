@@ -250,11 +250,11 @@ def setup_api(gateway, directory, settings):
         yield port, config
 
 
-def provision(port, *, origin=None, email=None):
+def provision(port, *, origin=None, email=None, password=None):
     origin_header = {} if origin is None else {"Origin": origin}
     _, headers = call(port, "/v1/auth/signup", 201, method="POST", body={
         "email": email or f"workflow-smoke-{token_hex(8)}@example.test",
-        "password": token_hex(24),
+        "password": password or token_hex(24),
         "display_name": "Workflow contract fixture",
     }, headers=origin_header)
     session = {**origin_header, "Cookie": headers["Set-Cookie"].split(";", 1)[0]}
@@ -944,16 +944,18 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     return test_path, trial
 
 
-def mcp_oauth_fixture(port, session, account, project, *, cancel=False):
+def mcp_oauth_fixture(port, session, account, project, *, cancel=False, submit=False):
     redirect = "http://127.0.0.1:9/callback"
     verifier = token_hex(32)
     challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     oauth = "/mcp/oauth"
     client = {"client_id": MCP_FIXTURE_CLIENT}
+    permissions = {name: "yes" for name, enabled in (("cancel", cancel), ("submit", submit)) if enabled}
+    scopes = " ".join(["requests:read", *(f"requests:{name}" for name in permissions)])
     authorization = oauth + "/authorize?" + urlencode({
         **client, "response_type": "code", "redirect_uri": redirect,
         "code_challenge_method": "S256", "code_challenge": challenge,
-        "scope": "requests:read requests:cancel" if cancel else "requests:read",
+        "scope": scopes,
     })
 
     def form(path, fields, expected, headers=None):
@@ -963,7 +965,6 @@ def mcp_oauth_fixture(port, session, account, project, *, cancel=False):
     def issue_code():
         page, _ = call(port, authorization, 200, headers=session)
         encoded = re.search(rb'name=request value="([^"]+)"', page)[1].decode()
-        permissions = {"cancel": "yes"} if cancel else {}
         _, response = form("/authorize", {"request": encoded, "project": f"{account}/{project}",
                                           "decision": "allow", **permissions}, 303, session)
         return parse_qs(urlsplit(response["Location"]).query)["code"][0]
@@ -1387,6 +1388,144 @@ def verify_cancellation_authority(port, peer, query_db, hold_rows):
     assert error == {"error": "invalid_token"} and 'error="invalid_token"' in headers["WWW-Authenticate"]
     assert rest(request, 200, owner, named_query)[0]["status"] == "canceled"
     print("PASS pending inference cancellations followed current API keys, browser session and project role, and MCP access tokens")
+
+
+def verify_member_submission_authority(port, peer, mcp_port, query_db, hold_rows, hold_budget):
+    def wait_for_lock(marker):
+        deadline = monotonic() + 5
+        while monotonic() < deadline:
+            if query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                        "AND query LIKE '%' || :'marker' || '%'", marker=marker) == "1":
+                return
+            sleep(0.04)
+        raise AssertionError(f"Expected database wait on {marker}")
+
+    def state(account):
+        return query_db("""
+            SELECT (SELECT count(*) FROM gateway_requests WHERE account_id = :'account'),
+              (SELECT coalesce(sum(budget_reserved_usd_nanos), 0) FROM gateway_requests WHERE account_id = :'account'),
+              (SELECT count(*) FROM gateway_provider_runs p JOIN gateway_requests r ON p.request_id = r.id
+               WHERE r.account_id = :'account'),
+              (SELECT credit FROM gateway_submission_limits WHERE account_id = :'account')
+            """, account=account)
+
+    def deny_during_wait(account, lock, marker, submit, change):
+        before = state(account)
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with lock:
+                result = tasks.submit(submit)
+                wait_for_lock(marker)
+                replacement = change()
+            error, headers = result.result(timeout=10)
+        assert_private_response(headers)
+        assert state(account) == before
+        return replacement, error, headers
+
+    def hold_replay(account, project, actor, key):
+        return hold_rows(
+            "SELECT pg_advisory_xact_lock(hashtextextended('gateway_request_admission:' || "
+            "jsonb_build_array(:'account'::text, :'project'::text, :'actor'::text, :'digest'::text)::text, 0)) AS locked",
+            account=account, project=project, actor=actor, digest=sha256(key.encode()).hexdigest(),
+        )
+
+    owner, account, project = provision(port)
+    email, password = f"workflow-smoke-{token_hex(8)}@example.test", token_hex(24)
+    member, _, _ = provision(port, email=email, password=password)
+    invited, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                      body={"email": email, "role": "member"})
+    call(port, f"/v1/invitations/{invited['invitation_id']}/accept", 200, method="POST", headers=member,
+         body={"invitation": invited["code"]})
+    identity, _ = call(port, "/v1/auth/me", 200, headers=member)
+    user = identity["user"]["id"]
+    query = f"?account_id={account}&project_id={project}"
+
+    def grant(role):
+        call(peer, f"/v1/projects/{project}/grants/{user}?account_id={account}", 204,
+             method="PUT", headers=owner, body={"role": role})
+
+    grant("developer")
+    call(port, f"/v1/routing-policy?account_id={account}", 200, method="PUT", headers=owner,
+         body={"expected_revision": 0, "policy": {"monthly_estimated_budget_usd_nanos": 20_000_000}})
+
+    def browser_submit(headers, key, expected):
+        return call(port, "/v1/requests", expected, method="POST", body=body, timeout=12,
+                    headers={**headers, "Idempotency-Key": key})
+
+    quote, _ = call(port, "/v1/quotes/scoped" + query, 200, method="POST", headers=member, body={
+        "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+    })
+    body = {"account_id": account, "project_id": project, "quote_id": quote["id"], "input": quote["input"]}
+    key = token_hex(16)
+    _, denied, _ = deny_during_wait(account, hold_budget(account), "gateway_monthly_budget:",
+                                    lambda: browser_submit(member, key, 403), lambda: grant("billing_viewer"))
+    assert denied["error"]["code"] == "forbidden"
+    grant("developer")
+    accepted, _ = browser_submit(member, key, 202)
+    _, denied, _ = deny_during_wait(
+        account, hold_replay(account, project, user, key), "gateway_request_admission:",
+        lambda: browser_submit(member, key, 401),
+        lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=member),
+    )
+    assert denied["error"]["code"] == "unauthorized"
+    _, login = call(peer, "/v1/auth/login", 200, method="POST", body={"email": email, "password": password})
+    reauthenticated = {"Cookie": login["Set-Cookie"].split(";", 1)[0]}
+    replay, _ = browser_submit(reauthenticated, key, 200)
+    assert replay == accepted
+    call(peer, f"/v1/requests/{accepted['id']}/cancel" + query, 200, method="POST", headers=owner, body={})
+
+    with ThreadPoolExecutor(max_workers=2) as tasks:
+        with hold_budget(account):
+            admission = tasks.submit(browser_submit, owner, token_hex(16), 202)
+            wait_for_lock("gateway_monthly_budget:")
+            business = tasks.submit(call, peer, f"/v1/accounts/{account}/business", 200,
+                                    method="PUT", headers=owner, body={"business_name": "Admission lock fixture"})
+            wait_for_lock("FROM users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE")
+        accepted, _ = admission.result(timeout=10)
+        assert business.result(timeout=10)[0]["business_name"] == "Admission lock fixture"
+    call(peer, f"/v1/requests/{accepted['id']}/cancel" + query, 200, method="POST", headers=owner, body={})
+    print("PASS browser admissions followed current project permissions and session validity, and avoided account write lock inversion")
+
+    owner, account, project = provision(mcp_port)
+    identity, _ = call(mcp_port, "/v1/auth/me", 200, headers=owner)
+    actor = f"mcp:{MCP_FIXTURE_CLIENT}:{identity['user']['id']}"
+    _, issue, exchange, form = mcp_oauth_fixture(mcp_port, owner, account, project, submit=True, cancel=True)
+    tokens = exchange(issue(), 200)
+
+    def tool(tokens, name, args, expected=200):
+        return call(mcp_port, "/mcp", expected, method="POST", timeout=12,
+                    headers={"Authorization": f"Bearer {tokens['access_token']}"},
+                    body={"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                          "params": {"name": name, "arguments": args}})
+
+    intent = {"model": "runtime_image", "prompt": "Synthetic MCP admission",
+              "max_total_usd_nanos": 5_000_000, "media": {"kind": "image", "count": 1, "aspect_ratio": "4:3"}}
+    quoted, _ = tool(tokens, "quote_generation", intent)
+    quote_handle = quoted["result"]["structuredContent"]["quote_handle"]
+    key = token_hex(16)
+    request = {"intent": intent, "quote_handle": quote_handle, "idempotency_key": key}
+    query_db("INSERT INTO gateway_submission_limits (account_id) VALUES (:'account')", account=account)
+    quota = hold_rows("SELECT credit FROM gateway_submission_limits WHERE account_id = :'id' FOR UPDATE", id=account)
+    (rotated, _), denied, headers = deny_during_wait(
+        account, quota, "gateway_consume_submission_credit", lambda: tool(tokens, "submit_generation", request, 401),
+        lambda: form("/token", {"client_id": MCP_FIXTURE_CLIENT, "grant_type": "refresh_token",
+                                "refresh_token": tokens["refresh_token"]}, 200),
+    )
+    assert denied == {"error": "invalid_token"} and 'error="invalid_token"' in headers["WWW-Authenticate"]
+    accepted, _ = tool(rotated, "submit_generation", request)
+    receipt = accepted["result"]["structuredContent"]
+    assert receipt["duplicate"] is False
+    _, denied, headers = deny_during_wait(
+        account, hold_replay(account, project, actor, key), "gateway_request_admission:",
+        lambda: tool(rotated, "submit_generation", request, 401),
+        lambda: form("/revoke", {"client_id": MCP_FIXTURE_CLIENT, "token": rotated["access_token"]}, 200),
+    )
+    assert denied == {"error": "invalid_token"} and 'error="invalid_token"' in headers["WWW-Authenticate"]
+    current = exchange(issue(), 200)
+    recovered, _ = tool(current, "submit_generation", request)
+    assert recovered["result"]["structuredContent"] == {**receipt, "duplicate": True}
+    canceled, _ = tool(current, "cancel_request", {"request_id": receipt["request_id"]})
+    assert canceled["result"]["structuredContent"]["status"] == "canceled"
+    print("PASS rotated and revoked MCP tokens could not admit work or replay receipts, and reconnection recovered the receipt")
 
 
 def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget, suspend_account):
@@ -2475,6 +2614,12 @@ def rehearse(gateway, admin, directory, *, verification=None):
             verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
             verify_admission_credentials(api_port, peer_port, psql, directory, pg_env, query_db, hold_budget)
             verify_cancellation_authority(api_port, peer_port, query_db, hold_rows)
+            mcp_port = loopback_port()
+            mcp_origin = f"http://localhost:{mcp_port}"
+            mcp_settings = dict(settings, API_GATEWAY_PORT=str(mcp_port), APP_BASE_URL=mcp_origin,
+                                TOKENCRAFT_MCP_ORIGIN=mcp_origin)
+            with backpressure_api(gateway, directory, mcp_settings) as port:
+                verify_member_submission_authority(api_port, peer_port, port, query_db, hold_rows, hold_budget)
             verify_admission_pause(api_port, peer_port, workers.close, start_worker, operator, query_db, hold_budget,
                                    suspend_account)
 

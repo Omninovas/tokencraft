@@ -285,7 +285,7 @@ impl Tool {
             }
             Self::Submit => {
                 let Ok(args) = decode(args) else { return error(Some(id), -32602, "Invalid submission arguments") };
-                tool_result(id, gateway.submit(settings, grant, args).await)
+                mutation_result(id, settings, gateway.submit(settings, grant, args).await)
             }
             Self::ListRequests => call!(list),
             Self::GetRequest => call!(status),
@@ -314,15 +314,18 @@ impl Tool {
                 let Ok(args) = decode(args) else {
                     return error(Some(id), -32602, "Invalid tool arguments");
                 };
-                let result = gateway.cancel(grant, args).await;
-                if matches!(&result, Err(ApiError::Unauthorized(_))) {
-                    return oauth::challenge(settings, None);
-                }
-                tool_result(id, result)
+                mutation_result(id, settings, gateway.cancel(grant, args).await)
             }
             Self::Usage => call!(usage),
         }
     }
+}
+
+fn mutation_result<T: Serialize>(id: ValueId, settings: &super::Settings, result: ApiResult<T>) -> Response {
+    if matches!(&result, Err(ApiError::Unauthorized(_))) {
+        return oauth::challenge(settings, None);
+    }
+    tool_result(id, result)
 }
 
 fn generation_schema() -> Value {
