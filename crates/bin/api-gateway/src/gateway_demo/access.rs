@@ -179,6 +179,62 @@ impl ReadRecheck<'_> {
         self.authorize(scope, permission).await?.confirm_read_scope(scope)
     }
 
+    /// Reuse a bounded read snapshot for the credential and project checks so
+    /// delivery can continue while an event publisher holds the project row.
+    pub(super) async fn confirm_export(
+        self,
+        connection: &mut sqlx::PgConnection,
+        scope: RequestScope<'_>,
+    ) -> ApiResult<()> {
+        let permission = Permission::ReadExports;
+        let missing = || ApiError::NotFound("export scope is unavailable".into());
+        let denied = || ApiError::Forbidden(format!("requires {}", permission.as_str()));
+        let client_ref = match presented_key(&self.headers)? {
+            Some(PresentedKey::Project(token)) => {
+                let key = gateway_projects::find_credential(connection, &sha256_hex(token))
+                    .await?
+                    .ok_or_else(|| ApiError::Unauthorized("invalid project credential".into()))?;
+                if &key.account_id != scope.account || &key.project_id != scope.project {
+                    return Err(missing());
+                }
+                if !key.scopes.iter().any(|value| value == permission.as_str()) {
+                    return Err(denied());
+                }
+                key.client_ref
+            }
+            Some(PresentedKey::Account(_)) => return Err(denied()),
+            None => {
+                let auth = AuthContext::authenticate_on(&mut *connection, &self.headers, self.state).await?;
+                let membership = db_queries::members::find_active_membership(
+                    &mut *connection, scope.account, &auth.user.id,
+                )
+                .await?
+                .ok_or_else(missing)?;
+                let project = gateway_projects::list_projects(
+                    connection,
+                    scope.account,
+                    ProjectFilter {
+                        project: Some(scope.project),
+                        membership: Some(&membership.id),
+                        admin: MemberRole::ADMINS.contains(&membership.role),
+                        default_only: false,
+                    },
+                )
+                .await?
+                .pop()
+                .ok_or_else(missing)?;
+                if !role_allows(&project.role, permission) {
+                    return Err(denied());
+                }
+                project.client_ref
+            }
+        };
+        if client_ref.is_some() && client_ref.as_deref() != scope.client_ref {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
     pub(super) async fn confirm_quote(self, scope: RequestScope<'_>, require_request_read: bool) -> ApiResult<()> {
         let current = self.authorize(scope, Permission::SubmitRequests).await?;
         current.confirm_read_scope(scope)?;

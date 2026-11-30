@@ -6,10 +6,19 @@ use std::{
 use db_queries::{gateway_archives, gateway_exports::ExportEvent, gateway_requests::RequestScope};
 use ids::GatewayArchiveId;
 
-use super::archive_blobs::{ArchiveStorage, Expected, BAD_OBJECT, COLD_OBJECT};
+use super::{
+    archive_blobs::{ArchiveStorage, Expected, BAD_OBJECT, COLD_OBJECT},
+    read_capacity::export_read,
+};
 use crate::error::{ApiError, ApiResult};
 
 const MAX_ARCHIVES_PER_PAGE: usize = 4;
+
+#[derive(Clone, Copy)]
+pub(super) enum ArchiveReader<'a> {
+    Api(&'a db::PgPool),
+    Worker(&'a db::PgPool),
+}
 
 /// Keep a page contiguous while bounding storage reads, even for many small archives.
 pub(super) fn limit_page(events: &mut Vec<ExportEvent>, limit: usize) -> bool {
@@ -37,13 +46,13 @@ pub(super) async fn hydrate(
 ) -> ApiResult<()> {
     // Automatic archives retire contiguous publication ranges in the feed.
     for partition in events.chunk_by_mut(|left, right| left.archive_id == right.archive_id) {
-        hydrate_partition(pool, storage, scope, partition).await?;
+        hydrate_partition(ArchiveReader::Worker(pool), storage, scope, partition).await?;
     }
     Ok(())
 }
 
 pub(super) async fn hydrate_partition(
-    pool: &db::PgPool,
+    reader: ArchiveReader<'_>,
     storage: Option<&Arc<ArchiveStorage>>,
     scope: RequestScope<'_>,
     partition: &mut [ExportEvent],
@@ -54,7 +63,7 @@ pub(super) async fn hydrate_partition(
     let id = raw.parse().map_err(|_| invalid_event())?;
     let storage = storage.ok_or_else(storage_unavailable)?;
     let ids = partition.iter().map(|event| event.id.clone()).collect();
-    let mut archived = read(pool, storage, scope, &id, ids).await?;
+    let mut archived = read(reader, storage, scope, &id, ids).await?;
     for event in partition {
         let source = archived.remove(&event.id).ok_or_else(invalid_event)?;
         if source.project_id != event.project_id
@@ -72,7 +81,7 @@ pub(super) async fn hydrate_partition(
 }
 
 async fn read(
-    pool: &db::PgPool,
+    reader: ArchiveReader<'_>,
     storage: &Arc<ArchiveStorage>,
     scope: RequestScope<'_>,
     id: &GatewayArchiveId,
@@ -84,8 +93,12 @@ async fn read(
         client_ref: None,
         ..scope
     };
-    let archive = gateway_archives::list(pool, project, Some(id), None, 1)
-        .await?
+    let archive = match reader {
+        ArchiveReader::Api(pool) => export_read(pool, async |connection| {
+            Ok(gateway_archives::list(connection, project, Some(id), None, 1).await?)
+        }).await?,
+        ArchiveReader::Worker(pool) => gateway_archives::list(pool, project, Some(id), None, 1).await?,
+    }
         .pop()
         .filter(|archive| archive.automatic && archive.retired_at.is_some())
         .ok_or_else(invalid_event)?;

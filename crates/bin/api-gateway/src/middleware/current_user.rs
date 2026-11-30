@@ -46,6 +46,14 @@ impl AuthContext {
   }
 
   pub(crate) async fn authenticate(headers: &HeaderMap, state: &AppState) -> Result<Self, ApiError> {
+    Self::authenticate_on(&state.pool, headers, state).await
+  }
+
+  pub(crate) async fn authenticate_on<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
+    headers: &HeaderMap,
+    state: &AppState,
+  ) -> Result<Self, ApiError> {
     let token = match session_cookie(headers) {
       SessionCookie::Token(token) => token,
       SessionCookie::Missing => return Err(ApiError::Unauthorized("authentication required".into())),
@@ -61,7 +69,7 @@ impl AuthContext {
     // Read ownership, revocation, and the current user version from the same snapshot.
     let session_id = SessionId::from_trusted(claims.sid);
     let user_id = UserId::from_trusted(claims.uid);
-    let session = sessions::find_authenticated_session(&state.pool, &session_id, &user_id, claims.sv)
+    let session = sessions::find_authenticated_session(exec, &session_id, &user_id, claims.sv)
       .await?
       .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
     if session.expires_at <= Utc::now() {

@@ -27,6 +27,7 @@ use super::{
     archive_blobs::ArchiveStorage,
     archive_events,
     handlers::single_header,
+    read_capacity::export_read,
     readiness::Readiness,
     requests::valid_idempotency_key,
 };
@@ -166,7 +167,9 @@ pub(super) async fn create(
     // Existing receipts skip event publication. Read the receipt again under
     // current authority before returning its cursor or expiry.
     let known_receipt = match receipt {
-        Some(key) => gateway_exports::receipt(&state.pool, scope, &access.actor_id, key).await?.is_some(),
+        Some(key) => export_read(&state.pool, async |connection| {
+            Ok(gateway_exports::receipt(connection, scope, &access.actor_id, key).await?.is_some())
+        }).await?,
         None => false,
     };
     if !known_receipt {
@@ -246,12 +249,16 @@ pub(super) struct ExportPage {
     summary = "List scoped export snapshots and creation receipt support",
     security(("project_api_key" = []), ("session_cookie" = [])),
     params(ListQuery),
-    responses((status = 200, body = ExportPage), (status = "default", response = RequestErrorResponse))
+    responses((status = 200, body = ExportPage),
+              (status = 503, description = "Export metadata is busy. Retry the same page.", body = crate::error::GatewayError,
+               headers(("Retry-After" = u8, description = "Seconds to wait before retrying."))),
+              (status = "default", response = RequestErrorResponse))
 )]
 pub(super) async fn list(
     State(state): State<AppState>,
     caller: GatewayCaller,
     Query(input): Query<ListQuery>,
+    request_headers: HeaderMap,
 ) -> ApiResult<Json<ExportPage>> {
     let access = access::resolve(
         &state,
@@ -269,8 +276,10 @@ pub(super) async fn list(
         .as_deref()
         .map(|id| parse_id(id, "before"))
         .transpose()?;
-    let mut snapshots =
-        gateway_exports::snapshots(&state.pool, scope, None, before.as_ref(), 21).await?;
+    let mut snapshots = export_read(&state.pool, async |connection| {
+        Ok(gateway_exports::snapshots(connection, scope, None, before.as_ref(), 21).await?)
+    }).await?;
+    confirm_scope(&state, request_headers, scope).await?;
     let next_before = (snapshots.len() > 20).then(|| snapshots[19].id.clone());
     snapshots.truncate(20);
     Ok(Json(ExportPage {
@@ -285,10 +294,18 @@ pub(super) async fn detail(
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    request_headers: HeaderMap,
 ) -> ApiResult<Json<Export>> {
     let access = access::resolve(&state, caller, query, Permission::ReadExports).await?;
     let id = parse_id(&raw, "export_id")?;
-    let snapshot = scoped_snapshot(&state.pool, access.scope(), &id).await?;
+    let snapshot = export_read(&state.pool, async |connection| {
+        scoped_snapshot(connection, access.scope(), &id).await
+    }).await?;
+    let scope = RequestScope {
+        client_ref: snapshot.client_ref.as_deref(),
+        ..access.scope()
+    };
+    confirm_scope(&state, request_headers, scope).await?;
     Ok(Json(snapshot.into()))
 }
 
@@ -325,18 +342,24 @@ pub(super) async fn data(
     let after = cursor(query.after.as_deref())?;
     let limit = page_limit(query.limit)?;
     let permit = capacity.acquire()?;
-    let snapshot = scoped_snapshot(&state.pool, scope, &id).await?;
-    let events = gateway_exports::events(&state.pool, scope, &snapshot, after, limit as i64 + 1)
-        .await?
-        .ok_or_else(missing_cursor)?;
+    let (snapshot, events) = export_read(&state.pool, async |connection| {
+        let snapshot = scoped_snapshot(&mut *connection, scope, &id).await?;
+        let events = gateway_exports::events(connection, scope, &snapshot, after, limit as i64 + 1)
+            .await?.ok_or_else(missing_cursor)?;
+        Ok((snapshot, events))
+    }).await?;
     let scope = RequestScope {
         client_ref: snapshot.client_ref.as_deref(),
         ..scope
     };
     let encoded = encode_page(&state.pool, storage.as_ref(), scope, events, limit, permit).await;
+    let current = export_read(&state.pool, async |connection| {
+        scoped_snapshot(connection, scope, &id).await
+    }).await;
     confirm_scope(&state, request_headers, scope).await?;
-    let current = scoped_snapshot(&state.pool, scope, &id).await?;
-    if current.client_ref != snapshot.client_ref
+    let current = current?;
+    if current.expires_at <= chrono::Utc::now()
+        || current.client_ref != snapshot.client_ref
         || current.after_seq != snapshot.after_seq || current.through_seq != snapshot.through_seq
     {
         return Err(ApiError::NotFound("export snapshot is unavailable".into()));
@@ -409,9 +432,10 @@ pub(super) async fn feed(
     let after = cursor(query.after.as_deref())?;
     let limit = page_limit(query.limit)?;
     let permit = capacity.acquire()?;
-    let page = gateway_exports::feed_page(&state.pool, scope, after, limit as i64 + 1)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("event cursor unavailable for this feed".into()))?;
+    let page = export_read(&state.pool, async |connection| {
+        gateway_exports::feed_page(connection, scope, after, limit as i64 + 1)
+            .await?.ok_or_else(|| ApiError::NotFound("event cursor unavailable for this feed".into()))
+    }).await?;
     let encoded = encode_page(&state.pool, storage.as_ref(), scope, page.events, limit, permit).await;
     confirm_scope(&state, request_headers, scope).await?;
     let (mut headers, body) = encoded?;
@@ -432,18 +456,14 @@ pub(super) async fn feed(
     Ok((headers, body))
 }
 
-/// A page can span several clients. The refreshed caller must still cover
-/// the entire scope used to build it.
 pub(super) async fn confirm_scope(
-    state: &AppState, headers: HeaderMap, scope: RequestScope<'_>,
+    state: &AppState,
+    headers: HeaderMap,
+    scope: RequestScope<'_>,
 ) -> ApiResult<()> {
-    let current = access::ReadRecheck { state, headers }
-        .authorize(scope, Permission::ReadExports)
-        .await?;
-    if current.for_client(scope.client_ref)?.client_ref != scope.client_ref {
-        return Err(ApiError::NotFound("export scope is unavailable".into()));
-    }
-    Ok(())
+    export_read(&state.pool, async |connection| {
+        access::ReadRecheck { state, headers }.confirm_export(connection, scope).await
+    }).await
 }
 
 fn page_limit(limit: Option<u16>) -> ApiResult<usize> {

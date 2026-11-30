@@ -26,6 +26,7 @@ use super::{
     archive_events, archive_retirement,
     catalog::digest,
     exports::{self, page::PrefixError},
+    read_capacity::export_read,
     readiness::Readiness,
     response_bytes,
 };
@@ -86,11 +87,14 @@ async fn create(
     .await?;
     let export = parse_id(&input.export_id, "export_id")?;
     let scope = access.scope();
-    let snapshot = exports::scoped_snapshot(&state.pool, scope, &export).await?;
     let after = exports::cursor(input.after.as_deref())?;
-    let start = gateway_exports::resolve_cursor(&state.pool, scope, &snapshot, after)
-        .await?
-        .ok_or_else(|| ApiError::NotFound("event cursor unavailable for this export".into()))?;
+    let (snapshot, start) = export_read(&state.pool, async |connection| {
+        let snapshot = exports::scoped_snapshot(&mut *connection, scope, &export).await?;
+        let start = gateway_exports::resolve_cursor(connection, scope, &snapshot, after)
+            .await?
+            .ok_or_else(|| ApiError::NotFound("event cursor unavailable for this export".into()))?;
+        Ok((snapshot, start))
+    }).await?;
     if start == snapshot.through_seq {
         return Err(ApiError::BadRequest(
             "the export contains no additional events".into(),
@@ -148,6 +152,7 @@ async fn list(
     Extension(storage): Extension<Arc<ArchiveStorage>>,
     caller: GatewayCaller,
     Query(input): Query<ListQuery>,
+    request_headers: HeaderMap,
 ) -> ApiResult<Json<ArchiveList>> {
     let admin_session = matches!(&caller, GatewayCaller::Account(Caller::Session(_)));
     let access = access::resolve(
@@ -165,8 +170,10 @@ async fn list(
         .as_deref()
         .map(|id| parse_id(id, "before"))
         .transpose()?;
-    let mut archives =
-        gateway_archives::list(&state.pool, access.scope(), None, before.as_ref(), 21).await?;
+    let mut archives = export_read(&state.pool, async |connection| {
+        Ok(gateway_archives::list(connection, access.scope(), None, before.as_ref(), 21).await?)
+    }).await?;
+    exports::confirm_scope(&state, request_headers, access.scope()).await?;
     let next_before = (archives.len() > 20).then(|| archives[19].id.clone());
     archives.truncate(20);
     Ok(Json(ArchiveList {
@@ -187,12 +194,19 @@ async fn detail(
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    request_headers: HeaderMap,
 ) -> ApiResult<Json<Archive>> {
     let access = access::resolve(&state, caller, query, Permission::ReadExports).await?;
     let id = parse_id(&raw, "archive_id")?;
-    Ok(Json(
-        scoped_archive(&state.pool, access.scope(), &id).await?,
-    ))
+    let archive = export_read(&state.pool, async |connection| {
+        scoped_archive(connection, access.scope(), &id).await
+    }).await?;
+    let scope = RequestScope {
+        client_ref: archive.client_ref.as_deref(),
+        ..access.scope()
+    };
+    exports::confirm_scope(&state, request_headers, scope).await?;
+    Ok(Json(archive))
 }
 
 #[derive(Deserialize)]
@@ -237,7 +251,9 @@ async fn restore(
     .await?;
     let id = parse_id(&raw, "archive_id")?;
     let scope = access.scope();
-    let archive = scoped_archive(&state.pool, scope, &id).await?;
+    let archive = export_read(&state.pool, async |connection| {
+        scoped_archive(connection, scope, &id).await
+    }).await?;
     if archive.stored_at.is_none() {
         return Err(ApiError::Conflict("archive has not been sealed".into()));
     }
@@ -267,7 +283,9 @@ async fn data(
     let access = access::resolve(&state, caller, query, Permission::ReadExports).await?;
     let id = parse_id(&raw, "archive_id")?;
     let scope = access.scope();
-    let archive = scoped_archive(&state.pool, scope, &id).await?;
+    let archive = export_read(&state.pool, async |connection| {
+        scoped_archive(connection, scope, &id).await
+    }).await?;
     let unavailable = || ApiError::Conflict("restore the archive to download it".into());
     let until = archive
         .restored_until
@@ -290,10 +308,14 @@ async fn data(
         client_ref: archive.client_ref.as_deref(),
         ..scope
     };
+    let current = export_read(&state.pool, async |connection| {
+        scoped_archive(connection, scope, &id).await
+    }).await;
     exports::confirm_scope(&state, request_headers, scope).await?;
-    let current = scoped_archive(&state.pool, scope, &id).await?;
-    if until <= chrono::Utc::now() || current.state != "available"
-        || current.restored_until.is_none()
+    let current = current?;
+    let now = chrono::Utc::now();
+    if until <= now || current.state != "available"
+        || current.restored_until.is_none_or(|deadline| deadline <= now)
         || Expected::from_manifest(scope.account, &current).as_ref() != Some(&expected)
     {
         return Err(unavailable());
@@ -425,7 +447,8 @@ async fn work(pool: &db::PgPool, storage: &Arc<ArchiveStorage>, kind: &Work) -> 
         };
         encoded
     } else {
-        match exports::page::encode_prefix(pool, Some(storage), scope, events, ()).await {
+        let reader = archive_events::ArchiveReader::Worker(pool);
+        match exports::page::encode_prefix(reader, Some(storage), scope, events, ()).await {
             Ok((prefix, truncated, ())) => (prefix, truncated),
             Err(PrefixError::Source(error)) => {
                 return gateway_archives::fail(pool, &task, archive_source_error(&error)).await;

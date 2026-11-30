@@ -34,6 +34,7 @@ static RECEIPT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static STATUS_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
 static RESULT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 static CONTENT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
+static EXPORT_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(4));
 static RESULT_BUFFERS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
 
 struct Lane {
@@ -99,6 +100,10 @@ pub(super) struct ReadSignals {
     content_reads_capacity: usize,
     content_reads_rejected_total: u64,
     content_reads_timed_out_total: u64,
+    export_reads_active: usize,
+    export_reads_capacity: usize,
+    export_reads_rejected_total: u64,
+    export_reads_timed_out_total: u64,
     result_buffers_active: usize,
     result_buffers_capacity: usize,
     result_buffers_rejected_total: u64,
@@ -152,6 +157,10 @@ impl ReadCapacity {
             content_reads_capacity: CONTENT_READS.limit,
             content_reads_rejected_total: CONTENT_READS.rejected.load(Ordering::Relaxed),
             content_reads_timed_out_total: CONTENT_READS.timed_out.load(Ordering::Relaxed),
+            export_reads_active: EXPORT_READS.active(),
+            export_reads_capacity: EXPORT_READS.limit,
+            export_reads_rejected_total: EXPORT_READS.rejected.load(Ordering::Relaxed),
+            export_reads_timed_out_total: EXPORT_READS.timed_out.load(Ordering::Relaxed),
             result_buffers_active: RESULT_BUFFERS.active(),
             result_buffers_capacity: RESULT_BUFFERS.limit,
             result_buffers_rejected_total: RESULT_BUFFERS.rejected.load(Ordering::Relaxed),
@@ -264,6 +273,13 @@ pub(super) async fn content_delivery<T>(
         read.finish().await?;
         Ok(result)
     }).await
+}
+
+pub(super) async fn export_read<T>(
+    pool: &db::PgPool,
+    query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+) -> ApiResult<T> {
+    scoped_read(pool, &EXPORT_READS, || ApiError::ExportCapacity, query).await
 }
 
 pub(super) fn reserve_result_buffer() -> ApiResult<OwnedSemaphorePermit> {

@@ -8,7 +8,10 @@ use tokio::{
 };
 
 use super::{
-    super::{archive_blobs::ArchiveStorage, archive_events, catalog::digest, response_bytes},
+    super::{
+        archive_blobs::ArchiveStorage, archive_events::{self, ArchiveReader}, catalog::digest,
+        response_bytes,
+    },
     ndjson::{MAX_BYTES, Prefix, encode_error},
 };
 use crate::error::{ApiError, ApiResult};
@@ -35,7 +38,8 @@ pub(super) async fn encode(
     has_more: bool,
     slots: Slots,
 ) -> ApiResult<Page> {
-    let (prefix, truncated, slots) = encode_prefix(pool, storage, scope, events, slots)
+    let reader = ArchiveReader::Api(pool);
+    let (prefix, truncated, slots) = encode_prefix(reader, storage, scope, events, slots)
         .await
         .map_err(|error| match error {
             PrefixError::Source(error) | PrefixError::Encoding(error) => error,
@@ -63,10 +67,10 @@ pub(in crate::gateway_demo) enum PrefixError {
     Encoding(ApiError),
 }
 
-/// Encode a contiguous prefix. Temporary storage faults after the first record
+/// Encode a contiguous prefix. Temporary archive faults after the first record
 /// leave the next event for the same cursor on an export or manual seal.
 pub(in crate::gateway_demo) async fn encode_prefix<Guard: Send + 'static>(
-    pool: &db::PgPool,
+    reader: ArchiveReader<'_>,
     storage: Option<&Arc<ArchiveStorage>>,
     scope: RequestScope<'_>,
     events: Vec<ExportEvent>,
@@ -84,7 +88,7 @@ pub(in crate::gateway_demo) async fn encode_prefix<Guard: Send + 'static>(
         partition.extend(std::iter::from_fn(|| {
             events.next_if(|event| event.archive_id == archive)
         }));
-        let hydration = archive_events::hydrate_partition(pool, storage, scope, &mut partition);
+        let hydration = archive_events::hydrate_partition(reader, storage, scope, &mut partition);
         let hydration = if let Some(deadline) = archive_deadline.filter(|_| archive.is_some()) {
             let Ok(result) = timeout_at(deadline, hydration).await else {
                 return Ok((builder, true, guard));
@@ -96,7 +100,8 @@ pub(in crate::gateway_demo) async fn encode_prefix<Guard: Send + 'static>(
         if archive_deadline.is_some()
             && matches!(
                 &hydration,
-                Err(ApiError::ArchiveRetrievalRequired(_) | ApiError::ServiceUnavailable(_))
+                Err(ApiError::ArchiveRetrievalRequired(_) | ApiError::ServiceUnavailable(_) |
+                    ApiError::ExportCapacity)
             )
         {
             return Ok((builder, true, guard));

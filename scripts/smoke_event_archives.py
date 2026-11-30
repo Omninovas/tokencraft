@@ -305,6 +305,72 @@ def verify_export_backpressure(port, directory, psql, pg_env, project, auth, aft
     print("PASS export backpressure capped blocked reads and preserved admission, status and exact snapshot bytes")
 
 
+def verify_export_metadata_capacity(port, peer, account, project, session, reader, archive, query, hold):
+    snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=reader,
+                       body={"project_id": project})
+    projects = f"/v1/projects?account_id={account}"
+    detail = f"/v1/exports/{snapshot['id']}"
+    manifest = f"/v1/archives/{archive}"
+    paths = [
+        (f"/v1/exports?project_id={project}", 200),
+        (detail, 200),
+        (f"/v1/archives?project_id={project}", 200),
+        (manifest + "/data", 409),
+    ]
+    tables = "LOCK TABLE gateway_export_snapshots, gateway_archives IN ACCESS EXCLUSIVE MODE;"
+
+    def waiting():
+        return int(query("""
+            SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+               AND (query LIKE 'SELECT id, project_id, client_ref, after_event_id,%'
+                    OR query LIKE 'SELECT id, project_id, client_ref, export_id,%');
+        """))
+
+    def busy(response):
+        body, headers = response
+        assert body["error"]["code"] == "export_capacity"
+        assert headers["Retry-After"] == "2"
+        assert_private_response(headers)
+        assert "X-TokenCraft-Next-After" not in headers and "X-TokenCraft-Content-Sha256" not in headers
+
+    with ThreadPoolExecutor(max_workers=10) as reads:
+        with hold(tables):
+            admitted = [reads.submit(call, port, path, status, headers=reader) for path, status in paths]
+            eventually(lambda: waiting() == 4, "four held export metadata reads", timeout=3)
+            excess = [reads.submit(call, port, paths[i % len(paths)][0], 503, headers=reader) for i in range(6)]
+
+            def backpressure():
+                return waiting() == 10 or all(task.done() for task in excess)
+
+            eventually(backpressure, "export metadata backpressure", timeout=3)
+            blocked = waiting()
+            assert blocked == 4, f"Expected four blocked metadata reads, observed {blocked}"
+            for task in excess:
+                busy(task.result())
+            call(port, projects, 200, headers=session)
+        assert admitted[1].result(timeout=5)[0] == snapshot
+        for task in admitted:
+            task.result(timeout=5)
+    with hold(tables):
+        busy(call(port, manifest, 503, headers=reader))
+    print("PASS four export metadata reads preserved project reads and returned private retry hints on saturation and timeout")
+
+    project_path = f"/v1/projects/{project}"
+    account_query = f"?account_id={account}"
+    credential, _ = call(port, project_path + "/service-principals" + account_query, 201, method="POST",
+                         headers=session, body={"name": "Export metadata fixture", "scopes": ["exports:read"]})
+    auth = {"Authorization": "Bearer " + credential["token"]}
+    with ThreadPoolExecutor(max_workers=2) as reads:
+        with hold(tables):
+            pending = [reads.submit(call, port, path, 401, headers=auth) for path in (detail, manifest)]
+            eventually(lambda: waiting() >= 2, "both metadata lookups to wait", timeout=3)
+            call(peer, project_path + f"/keys/{credential['id']}" + account_query, 204, method="DELETE", headers=session)
+        assert_export_errors(pending, ["unauthorized"] * len(pending))
+    assert call(port, detail, 200, headers=reader)[0] == snapshot
+    assert call(port, manifest, 200, headers=reader)[0]["id"] == archive
+    print("PASS revoked readers could not receive export or archive metadata after a database wait")
+
+
 def verify_byte_paging(port, project, auth, archived):
     spec = importlib.util.spec_from_file_location("export_to_postgres", ROOT / "examples/postgres/export_to_postgres.py")
     importer = importlib.util.module_from_spec(spec)
@@ -883,6 +949,8 @@ def verify(gateway, directory, settings, session, account, project):
             assert archived_headers[name] == first_headers[name]
         assert read_feed(clients[0], after=after_first)[0] == second_page
         print("PASS the automatic archive preserved the exact client feed after PostgreSQL retirement")
+        verify_export_metadata_capacity(port, peer, account, project, session, project_reader, archive_id,
+                                        advance_fixture_clock, hold)
         verify_archive_page_isolation(port, account, project, session, project_reader, bucket,
                                       archive_id, expected_project, advance_fixture_clock)
 

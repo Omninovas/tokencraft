@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use ids::{GatewayExportId, GatewayProjectId};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgExecutor, PgPool};
+use sqlx::{PgConnection, PgExecutor, PgPool};
 
 use crate::gateway_requests::RequestScope;
 
@@ -123,13 +123,13 @@ pub struct ExportEvent {
 }
 
 pub async fn events(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     scope: RequestScope<'_>,
     snapshot: &Snapshot,
     after: Option<&str>,
     limit: i64,
 ) -> sqlx::Result<Option<Vec<ExportEvent>>> {
-    let Some(start) = resolve_cursor(pool, scope, snapshot, after).await? else {
+    let Some(start) = resolve_cursor(&mut *conn, scope, snapshot, after).await? else {
         return Ok(None);
     };
     let scope = RequestScope {
@@ -137,19 +137,19 @@ pub async fn events(
         ..scope
     };
     Ok(Some(
-        events_between(pool, scope, start, snapshot.through_seq, limit).await?,
+        events_between(conn, scope, start, snapshot.through_seq, limit).await?,
     ))
 }
 
-pub async fn resolve_cursor(
-    pool: &PgPool,
+pub async fn resolve_cursor<'e>(
+    exec: impl PgExecutor<'e>,
     scope: RequestScope<'_>,
     snapshot: &Snapshot,
     after: Option<&str>,
 ) -> sqlx::Result<Option<i64>> {
     match after {
         Some(after) => scoped_sequence(
-            pool,
+            exec,
             RequestScope {
                 client_ref: snapshot.client_ref.as_deref(),
                 ..scope
@@ -188,25 +188,22 @@ pub struct FeedPage {
     pub publication_pending: bool,
 }
 
+/// Read a feed page and its publication status from the caller's read snapshot.
 pub async fn feed_page(
-    pool: &PgPool,
+    conn: &mut PgConnection,
     scope: RequestScope<'_>,
     after: Option<&str>,
     fetch_limit: i64,
 ) -> sqlx::Result<Option<FeedPage>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
     let start = if let Some(cursor) = after {
-        let Some(sequence) = scoped_sequence(&mut *tx, scope, cursor).await? else {
+        let Some(sequence) = scoped_sequence(&mut *conn, scope, cursor).await? else {
             return Ok(None);
         };
         sequence
     } else {
         0
     };
-    let events = events_between(&mut *tx, scope, start, i64::MAX, fetch_limit).await?;
+    let events = events_between(&mut *conn, scope, start, i64::MAX, fetch_limit).await?;
     let status = sqlx::query!(
         r#"SELECT transaction_timestamp() AS "as_of!",
                  EXISTS (SELECT 1 FROM gateway_export_events
@@ -216,9 +213,8 @@ pub async fn feed_page(
         scope.project.as_str(),
         scope.client_ref,
     )
-    .fetch_one(&mut *tx)
+    .fetch_one(conn)
     .await?;
-    tx.commit().await?;
     Ok(Some(FeedPage {
         events,
         as_of: status.as_of,
