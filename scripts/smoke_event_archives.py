@@ -184,10 +184,78 @@ def verify_archive_download_capacity(port, path, reader, client, project, expect
     return receipt["id"]
 
 
-def verify_export_backpressure(port, directory, psql, pg_env, project, auth):
-    snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=auth, body={"project_id": project})
+def verify_archive_page_isolation(port, account, project, session, reader, bucket, archive, expected, query):
+    snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=reader, body={"project_id": project})
+    page = f"/v1/exports/{snapshot['id']}/data"
+    feed = f"/v1/exports/events?project_id={project}"
+    hot, _ = call(port, f"/v1/projects?account_id={account}", 201, method="POST", headers=session,
+                  body={"name": "Hot export isolation fixture"})
+    hot_scope = {"account_id": account, "project_id": hot["id"]}
+    query("""
+        INSERT INTO gateway_export_events (account_id, project_id, request_id, event_type, occurred_at, data)
+        VALUES (:'account', :'project', 'hot-export-fixture', 'request.accepted', now(), '{}');
+        SELECT publish_gateway_export_events(1000, :'project');
+    """, account=account, project=hot["id"])
+    hot_url = "/v1/exports/events?" + urlencode(hot_scope)
+    hot_events, _ = call(port, hot_url, 200, headers=session)
+    assert json.loads(hot_events)["request_id"] == "hot-export-fixture"
+
+    with bucket.lock:
+        object_path, = (path for path in bucket.objects if archive in path)
+        before = bucket.read_paths.count(object_path)
+    with ThreadPoolExecutor(max_workers=2) as clients:
+        with hold_export_reads(port, bucket, object_path, [(feed, 200), (page, 200)], reader) as held:
+            excess = [clients.submit(call, port, path, 503, headers=reader, timeout=4) for path in (feed, page)]
+            eventually(lambda: all(task.done() for task in excess) or bucket.read_paths.count(object_path) >= before + 4,
+                       "excess archive pages to reject or reach storage", timeout=3)
+            assert call(port, hot_url, 200, headers=session, timeout=2)[0] == hot_events
+            live, _ = call(port, "/v1/exports", 201, method="POST", headers=session, body=hot_scope, timeout=2)
+            assert call(port, f"/v1/exports/{live['id']}/data?" + urlencode(hot_scope),
+                        200, headers=session, timeout=2)[0] == hot_events
+            for pending in excess:
+                denied, headers = pending.result(timeout=4)
+                assert denied["error"]["code"] == "export_capacity" and headers["Retry-After"] == "2"
+                assert_private_response(headers)
+                assert "X-TokenCraft-Next-After" not in headers
+        assert all(task.result(timeout=5)[0] == expected for task in held)
+    print("PASS stalled archive-backed pages left a separate live feed and snapshot responsive")
+
+    first, remainder = expected.split(b"\n", 1)
+    event = json.loads(first)
+    with slow_download(port, page, reader), slow_download(port, feed, reader):
+        denied, headers = call(port, feed, 503, headers=reader, timeout=2)
+        assert denied["error"]["code"] == "export_capacity" and headers["Retry-After"] == "2"
+        assert call(port, hot_url, 200, headers=session, timeout=2)[0] == hot_events
+        # Keep one verified event hot in this fixture so the same feed has a prefix to return.
+        query("UPDATE gateway_export_events SET archive_id = NULL, data = :'data'::jsonb WHERE id = :'event';",
+              data=json.dumps(event["data"]), event=event["id"])
+        try:
+            prefix, headers = call(port, feed, 200, headers=reader, timeout=2)
+            assert prefix == first + b"\n"
+            assert headers["X-TokenCraft-Has-More"] == "true"
+            assert headers["X-TokenCraft-Next-After"] == event["id"]
+            assert headers["X-TokenCraft-Content-Sha256"] == sha256(prefix).hexdigest()
+        finally:
+            query("UPDATE gateway_export_events SET archive_id = :'archive', data = NULL WHERE id = :'event';",
+                  archive=archive, event=event["id"])
+
+    def recovered():
+        body, _ = call(port, feed + "&after=" + event["id"], (200, 503), headers=reader, max_bytes=MAX_ARCHIVE_BYTES)
+        if isinstance(body, dict):
+            return False
+        assert body == remainder
+        return True
+
+    eventually(recovered, "archive page continuation after the transport released capacity", timeout=5)
+    print("PASS slow archive page consumers preserved a verified hot prefix and resumed from its cursor")
+
+
+def verify_export_backpressure(port, directory, psql, pg_env, project, auth, after):
+    snapshot, _ = call(port, "/v1/exports", 201, method="POST", headers=auth,
+                       body={"project_id": project, "after": after})
     path = f"/v1/exports/{snapshot['id']}/data"
     expected, _ = call(port, path, 200, headers=auth)
+    assert expected
     with ThreadPoolExecutor(max_workers=10) as reads, subprocess.Popen(
         [psql, "-XqAtw", "-v", "ON_ERROR_STOP=1"],
         cwd=directory, env=pg_env, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -815,6 +883,8 @@ def verify(gateway, directory, settings, session, account, project):
             assert archived_headers[name] == first_headers[name]
         assert read_feed(clients[0], after=after_first)[0] == second_page
         print("PASS the automatic archive preserved the exact client feed after PostgreSQL retirement")
+        verify_archive_page_isolation(port, account, project, session, project_reader, bucket,
+                                      archive_id, expected_project, advance_fixture_clock)
 
         archive = f"/v1/archives/{archive_id}"
         with bucket.lock:
@@ -919,7 +989,8 @@ def verify(gateway, directory, settings, session, account, project):
         new_request = verify_archive_download_capacity(
             port, old_data, project_reader, clients[0], project, archive_data, first_page,
         )
-        verify_export_backpressure(port, directory, psql, pg_env, project, clients[0])
+        last_archived_client_event = json.loads(expected.splitlines()[-1])["id"]
+        verify_export_backpressure(port, directory, psql, pg_env, project, clients[0], last_archived_client_event)
         advance_fixture_clock("UPDATE gateway_export_events "
                               "SET data = data || jsonb_build_object('fixture_padding', repeat('h', 5 * 1024 * 1024)) "
                               "WHERE request_id = :'request' AND event_type = 'request.succeeded';",

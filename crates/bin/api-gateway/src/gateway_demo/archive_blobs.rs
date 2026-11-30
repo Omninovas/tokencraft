@@ -13,7 +13,7 @@ use db_queries::{gateway_archives::Archive, gateway_exports::ExportEvent};
 use flate2::{read::GzDecoder, write::GzEncoder, Compression};
 use ids::{AccountId, GatewayArchiveId};
 use serde::Deserialize;
-use tokio::sync::Semaphore;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use self::keys::READ_KEYS;
 use super::{
@@ -33,6 +33,7 @@ pub(super) struct ArchiveStorage {
     bucket: Option<ArchiveBucket>,
     keys: SealedKeyRing,
     io_slots: Arc<Semaphore>,
+    export_page_slots: Arc<Semaphore>,
     pub(super) automatic_after_days: Option<i32>,
     pub(super) retire_after_days: Option<i32>,
 }
@@ -135,6 +136,7 @@ impl ArchiveStorage {
             bucket,
             keys: keys::load()?,
             io_slots: Arc::new(Semaphore::new(4)),
+            export_page_slots: Arc::new(Semaphore::new(2)),
             automatic_after_days,
             retire_after_days,
         }))
@@ -142,6 +144,10 @@ impl ArchiveStorage {
 
     pub fn write_target(&self) -> &str {
         self.bucket.as_ref().map_or(FILES, ArchiveBucket::target)
+    }
+
+    pub(super) fn try_export_page_slot(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.export_page_slots).try_acquire_owned().ok()
     }
 
     fn backend(&self, target: &str) -> Result<Backend<'_>, &'static str> {

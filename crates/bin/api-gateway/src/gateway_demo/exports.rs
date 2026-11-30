@@ -470,8 +470,20 @@ async fn encode_page(
     limit: usize,
     permit: OwnedSemaphorePermit,
 ) -> ApiResult<(HeaderMap, Bytes)> {
-    let has_more = archive_events::limit_page(&mut events, limit);
-    let page = page::encode(pool, storage, scope, events, has_more, permit).await?;
+    let mut has_more = archive_events::limit_page(&mut events, limit);
+    let mut slots = page::Slots { response: permit, archive: None };
+    if let Some((storage, first_archive)) = storage.zip(events.iter().position(|event| event.archive_id.is_some())) {
+        match storage.try_export_page_slot() {
+            Some(archive) => slots.archive = Some((first_archive, archive)),
+            None if first_archive > 0 => {
+                // Return only the contiguous hot prefix. The next cursor still starts at the archive.
+                has_more = true;
+                events.truncate(first_archive);
+            }
+            None => return Err(ApiError::ExportCapacity),
+        }
+    }
+    let page = page::encode(pool, storage, scope, events, has_more, slots).await?;
     let mut headers = HeaderMap::new();
     headers.insert(
         CONTENT_TYPE,

@@ -40,6 +40,8 @@ The watcher drains available pages, polls when caught up, and retries temporary 
 
 Creating snapshots, polling the live feed, and downloading snapshot pages share four slots per API replica. A busy replica returns `503 export_capacity` with `Retry-After: 2`. Retry the same scoped cursor after the delay. The replica reserves the slot until it releases the response bytes.
 
+At most two of those slots can read or deliver archive-backed pages at a time. If both archive slots are busy, a page can return its contiguous hot prefix with `X-TokenCraft-Has-More: true`. Continue from the returned cursor. When the first event is archived, the gateway returns `503 export_capacity` and the caller keeps its previous cursor.
+
 Live feed and snapshot pages contain up to 8 MiB of complete NDJSON records, including line endings. Byte limits can shorten a page before the requested event count. Follow `X-TokenCraft-Has-More` and resume at `X-TokenCraft-Next-After`, which identifies the last complete event in the page. The PostgreSQL importer accepts this limit for both live and restored history.
 
 The gateway rechecks export permission and client scope before returning a page or archive download. If a snapshot expires during a read, continue from the last committed cursor with a new snapshot.

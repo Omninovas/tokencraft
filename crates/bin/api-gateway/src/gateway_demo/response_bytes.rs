@@ -1,18 +1,17 @@
 use axum::body::Bytes;
-use tokio::sync::OwnedSemaphorePermit;
 
-struct BufferedResponse {
+struct BufferedResponse<Guard> {
     body: Vec<u8>,
-    _permit: OwnedSemaphorePermit,
+    _guard: Guard,
 }
 
-impl AsRef<[u8]> for BufferedResponse {
+impl<Guard> AsRef<[u8]> for BufferedResponse<Guard> {
     fn as_ref(&self) -> &[u8] {
         &self.body
     }
 }
 
-pub(super) fn from_vec(body: Vec<u8>, permit: OwnedSemaphorePermit) -> Bytes {
+pub(super) fn from_vec(body: Vec<u8>, guard: impl Send + 'static) -> Bytes {
     // Retain the slot as long as the transport owns any view of the buffer.
-    Bytes::from_owner(BufferedResponse { body, _permit: permit })
+    Bytes::from_owner(BufferedResponse { body, _guard: guard })
 }

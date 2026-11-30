@@ -22,15 +22,20 @@ pub(super) struct Page {
     pub has_more: bool,
 }
 
+pub(super) struct Slots {
+    pub response: OwnedSemaphorePermit,
+    pub archive: Option<(usize, OwnedSemaphorePermit)>,
+}
+
 pub(super) async fn encode(
     pool: &db::PgPool,
     storage: Option<&Arc<ArchiveStorage>>,
     scope: RequestScope<'_>,
     events: Vec<ExportEvent>,
     has_more: bool,
-    permit: OwnedSemaphorePermit,
+    slots: Slots,
 ) -> ApiResult<Page> {
-    let (prefix, truncated, permit) = encode_prefix(pool, storage, scope, events, permit)
+    let (prefix, truncated, slots) = encode_prefix(pool, storage, scope, events, slots)
         .await
         .map_err(|error| match error {
             PrefixError::Source(error) | PrefixError::Encoding(error) => error,
@@ -38,10 +43,12 @@ pub(super) async fn encode(
     if truncated && prefix.count == 0 {
         return Err(ApiError::Internal("export event exceeds the page byte limit".into()));
     }
+    // A verified hot prefix does not need an archive slot during delivery.
+    let archive = slots.archive.filter(|(first, _)| prefix.count as usize > *first);
     tokio::task::spawn_blocking(move || {
         let checksum = digest(&prefix.body);
         Page {
-            body: response_bytes::from_vec(prefix.body, permit),
+            body: response_bytes::from_vec(prefix.body, (slots.response, archive)),
             checksum,
             last_id: prefix.last_id,
             has_more: has_more || truncated,
