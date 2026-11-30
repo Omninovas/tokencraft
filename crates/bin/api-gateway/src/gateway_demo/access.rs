@@ -10,7 +10,7 @@ use db_queries::{
     gateway_requests::RequestScope,
 };
 use enums::MemberRole;
-use ids::{AccountId, ApiKeyId, GatewayPrincipalId, GatewayProjectId, GatewayProjectKeyId, UserId};
+use ids::{AccountId, GatewayProjectId, UserId};
 use serde::{Deserialize, Serialize};
 
 use super::requests::validate_client_ref;
@@ -20,6 +20,9 @@ use crate::{
     middleware::{api_caller::{presented_key, PresentedKey}, AuthContext, Caller},
     state::AppState,
 };
+
+mod mutation;
+use mutation::Authority;
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub enum Permission {
@@ -90,14 +93,9 @@ pub struct Access {
     project: GatewayProjectId,
     pub actor_id: String,
     client_ref: Option<String>,
-    submission_key: Option<SubmissionKey>,
+    authority: Authority,
     pub(super) can_read_requests: bool,
     pub(super) can_restore_content: bool,
-}
-
-enum SubmissionKey {
-    Account(ApiKeyId),
-    Project { key: GatewayProjectKeyId, principal: GatewayPrincipalId },
 }
 
 impl Access {
@@ -107,7 +105,7 @@ impl Access {
             project: scope.project.clone(),
             actor_id,
             client_ref: scope.client_ref.map(str::to_owned),
-            submission_key: None,
+            authority: Authority::Workflow,
             can_read_requests: true,
             can_restore_content: false,
         }
@@ -119,28 +117,6 @@ impl Access {
             project: &self.project,
             client_ref: self.client_ref.as_deref(),
         }
-    }
-
-    /// The caller holds the active account and reaches this check after admission waits.
-    pub(super) async fn lock_submission_key(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    ) -> ApiResult<()> {
-        let (live, message) = match &self.submission_key {
-            Some(SubmissionKey::Account(key)) => (
-                db_queries::api_keys::lock_for_submission(tx, self.scope(), key).await?,
-                "invalid API key",
-            ),
-            Some(SubmissionKey::Project { key, principal }) => (
-                gateway_projects::lock_for_submission(tx, self.scope(), key, principal).await?,
-                "invalid project credential",
-            ),
-            None => return Ok(()),
-        };
-        if !live {
-            return Err(ApiError::Unauthorized(message.into()));
-        }
-        Ok(())
     }
 
     pub fn for_client<'a>(&'a self, client_ref: Option<&'a str>) -> ApiResult<RequestScope<'a>> {
@@ -210,7 +186,7 @@ pub async fn resolve(
                 project: key.project_id,
                 actor_id: key.principal_id.as_str().to_owned(),
                 client_ref: key.client_ref,
-                submission_key: Some(SubmissionKey::Project { key: key.key_id, principal: key.principal_id }),
+                authority: Authority::ProjectKey { key: key.key_id, principal: key.principal_id },
             })
         }
         GatewayCaller::Account(Caller::Session(auth)) => {
@@ -233,7 +209,11 @@ pub async fn resolve(
                 project: entry.id,
                 actor_id: auth.user.id.as_str().to_owned(),
                 client_ref: entry.client_ref,
-                submission_key: None,
+                authority: Authority::Session {
+                    user: auth.user.id,
+                    session: auth.session_id,
+                    version: auth.user.session_version,
+                },
                 can_read_requests: role_allows(&entry.role, Permission::ReadRequests),
                 can_restore_content: entry.role == "admin",
             })
@@ -254,7 +234,7 @@ pub async fn resolve(
                 project: entry.id,
                 actor_id: key.id.as_str().to_owned(),
                 client_ref: None,
-                submission_key: Some(SubmissionKey::Account(key.id)),
+                authority: Authority::AccountKey(key.id),
                 can_read_requests: true,
                 can_restore_content: false,
             })
@@ -317,7 +297,9 @@ pub(super) async fn delegated(
         project: grant.project_id.clone(),
         actor_id: format!("mcp:{}:{}", grant.oauth_client_id, grant.user_id),
         client_ref: grant.client_ref.clone().or(entry.client_ref),
-        submission_key: None,
+        authority: Authority::Delegated {
+            user: grant.user_id.clone(), grant: grant.id.clone(), access_hash: grant.access_hash.clone(),
+        },
         can_restore_content: false,
         can_read_requests: role_allows(&entry.role, Permission::ReadRequests)
             && grant.scopes.iter().any(|scope| scope == Permission::ReadRequests.as_str()),

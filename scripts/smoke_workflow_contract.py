@@ -944,7 +944,7 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     return test_path, trial
 
 
-def mcp_oauth_fixture(port, session, account, project):
+def mcp_oauth_fixture(port, session, account, project, *, cancel=False):
     redirect = "http://127.0.0.1:9/callback"
     verifier = token_hex(32)
     challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
@@ -952,7 +952,8 @@ def mcp_oauth_fixture(port, session, account, project):
     client = {"client_id": MCP_FIXTURE_CLIENT}
     authorization = oauth + "/authorize?" + urlencode({
         **client, "response_type": "code", "redirect_uri": redirect,
-        "code_challenge_method": "S256", "code_challenge": challenge, "scope": "requests:read",
+        "code_challenge_method": "S256", "code_challenge": challenge,
+        "scope": "requests:read requests:cancel" if cancel else "requests:read",
     })
 
     def form(path, fields, expected, headers=None):
@@ -962,8 +963,9 @@ def mcp_oauth_fixture(port, session, account, project):
     def issue_code():
         page, _ = call(port, authorization, 200, headers=session)
         encoded = re.search(rb'name=request value="([^"]+)"', page)[1].decode()
+        permissions = {"cancel": "yes"} if cancel else {}
         _, response = form("/authorize", {"request": encoded, "project": f"{account}/{project}",
-                                          "decision": "allow"}, 303, session)
+                                          "decision": "allow", **permissions}, 303, session)
         return parse_qs(urlsplit(response["Location"]).query)["code"][0]
 
     def exchange(code, expected):
@@ -1271,6 +1273,120 @@ def verify_admission_credentials(port, peer, psql, directory, pg_env, query_db, 
     assert replay == original
     assert admission_state() == before_replay
     print("PASS revoked and expired keys rolled back waiting admissions and a rotated key recovered its receipt")
+
+
+def verify_cancellation_authority(port, peer, query_db, hold_rows):
+    owner, account, named = provision(port)
+    query = f"?account_id={account}"
+    project_path = f"/v1/projects/{named}"
+    named_query = f"{query}&project_id={named}"
+
+    def enqueue(project=None):
+        scope = named_query if project else query
+        quote, _ = call(port, "/v1/quotes/scoped" + scope, 200, method="POST", headers=owner, body={
+            "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+        })
+        body = {"account_id": account, "project_id": project, "quote_id": quote["id"], "input": quote["input"]}
+        response, _ = call(port, "/v1/requests", 202, method="POST", body=body,
+                           headers={**owner, "Idempotency-Key": token_hex(16)})
+        return response["id"]
+
+    def rest(request, status, headers, scope="", *, model=False):
+        base = "/v1/model-requests" if model else "/v1/requests"
+        return call(port, f"{base}/{request}/cancel{scope}", status, method="POST", body={}, headers=headers)
+
+    def changes_while_waiting(request, cancel, change):
+        with ThreadPoolExecutor(max_workers=1) as clients:
+            with hold_rows("SELECT id FROM gateway_requests WHERE id = :'id' FOR UPDATE", id=request):
+                pending = clients.submit(cancel)
+                until = monotonic() + 5
+                while monotonic() < until:
+                    if query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                                "AND query LIKE 'UPDATE gateway_requests r SET canceled_at%'") == "1":
+                        break
+                    sleep(0.04)
+                else:
+                    raise AssertionError("Cancellation did not wait on its request row")
+                updated = change()
+            denied, headers = pending.result(timeout=10)
+        assert_private_response(headers)
+        assert query_db("SELECT canceled_at IS NULL FROM gateway_requests WHERE id = :'id'", id=request) == "t"
+        return updated, denied, headers
+
+    def bearer(token):
+        return {"Authorization": f"Bearer {token}"}
+
+    keys = f"/v1/accounts/{account}/api_keys"
+    issued, _ = call(port, keys, 200, method="POST", headers=owner, body={"title": "Cancellation fixture"})
+    request = enqueue()
+    changes_while_waiting(request, lambda: rest(request, 401, bearer(issued["secret"])),
+                          lambda: call(peer, f"{keys}/{issued['api_key']['id']}", 200,
+                                       method="DELETE", headers=owner))
+    assert rest(request, 200, owner, query)[0]["status"] == "canceled"
+
+    def issue_project_key():
+        return call(peer, project_path + "/service-principals" + query, 201, method="POST", headers=owner, body={
+            "name": "Cancellation-only fixture", "scopes": ["requests:cancel"], "attach": False,
+        })[0]
+
+    key = issue_project_key()
+    request = enqueue(named)
+    changes_while_waiting(request, lambda: rest(request, 401, bearer(key["token"]), model=True),
+                          lambda: call(peer, f"{project_path}/keys/{key['id']}{query}", 204,
+                                       method="DELETE", headers=owner))
+    replacement = bearer(issue_project_key()["token"])
+    canceled, _ = rest(request, 200, replacement, model=True)
+    assert canceled["status"] == "canceled"
+    assert rest(request, 200, replacement, model=True)[0] == canceled
+
+    member_email = f"workflow-smoke-{token_hex(8)}@example.test"
+    member, _, _ = provision(port, email=member_email)
+    invited, _ = call(port, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                      body={"email": member_email, "role": "member"})
+    call(port, f"/v1/invitations/{invited['invitation_id']}/accept", 200, method="POST", headers=member,
+         body={"invitation": invited["code"]})
+    identity, _ = call(port, "/v1/auth/me", 200, headers=member)
+
+    def grant(role):
+        return call(peer, f"{project_path}/grants/{identity['user']['id']}{query}", 204,
+                    method="PUT", headers=owner, body={"role": role})
+
+    grant("developer")
+    request = enqueue(named)
+    changes_while_waiting(request, lambda: rest(request, 403, member, named_query), lambda: grant("billing_viewer"))
+    grant("developer")
+    assert rest(request, 200, member, named_query)[0]["status"] == "canceled"
+    request = enqueue(named)
+    changes_while_waiting(request, lambda: rest(request, 401, member, named_query),
+                          lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=member))
+    assert rest(request, 200, owner, named_query)[0]["status"] == "canceled"
+
+    _, issue_code, exchange, form = mcp_oauth_fixture(port, owner, account, named, cancel=True)
+    tokens = exchange(issue_code(), 200)
+    oauth_client = {"client_id": MCP_FIXTURE_CLIENT}
+
+    def tool(request, tokens, expected):
+        return call(port, "/mcp", expected, method="POST", headers=bearer(tokens["access_token"]),
+                    body={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+                        "name": "cancel_request", "arguments": {"request_id": request},
+                    }})
+
+    request = enqueue(named)
+    (rotated, _), error, headers = changes_while_waiting(
+        request, lambda: tool(request, tokens, 401),
+        lambda: form("/token", {**oauth_client, "grant_type": "refresh_token",
+                                "refresh_token": tokens["refresh_token"]}, 200),
+    )
+    assert error == {"error": "invalid_token"} and 'error="invalid_token"' in headers["WWW-Authenticate"]
+    assert tool(request, rotated, 200)[0]["result"]["structuredContent"]["status"] == "canceled"
+    request = enqueue(named)
+    _, error, headers = changes_while_waiting(
+        request, lambda: tool(request, rotated, 401),
+        lambda: form("/revoke", {**oauth_client, "token": rotated["access_token"]}, 200),
+    )
+    assert error == {"error": "invalid_token"} and 'error="invalid_token"' in headers["WWW-Authenticate"]
+    assert rest(request, 200, owner, named_query)[0]["status"] == "canceled"
+    print("PASS pending inference cancellations followed current API keys, browser session and project role, and MCP access tokens")
 
 
 def verify_admission_pause(port, peer, stop_worker, start_worker, operator, query_db, hold_budget, suspend_account):
@@ -2358,6 +2474,7 @@ def rehearse(gateway, admin, directory, *, verification=None):
             assert denied.returncode and "permission denied for table gateway_admission_control" in denied.stderr
             verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
             verify_admission_credentials(api_port, peer_port, psql, directory, pg_env, query_db, hold_budget)
+            verify_cancellation_authority(api_port, peer_port, query_db, hold_rows)
             verify_admission_pause(api_port, peer_port, workers.close, start_worker, operator, query_db, hold_budget,
                                    suspend_account)
 

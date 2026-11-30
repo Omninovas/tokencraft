@@ -310,7 +310,16 @@ impl Tool {
                 tool_result(id, result)
             }
             Self::GetTrace => call!(trace),
-            Self::Cancel => call!(cancel),
+            Self::Cancel => {
+                let Ok(args) = decode(args) else {
+                    return error(Some(id), -32602, "Invalid tool arguments");
+                };
+                let result = gateway.cancel(grant, args).await;
+                if matches!(&result, Err(ApiError::Unauthorized(_))) {
+                    return oauth::challenge(settings, None);
+                }
+                tool_result(id, result)
+            }
             Self::Usage => call!(usage),
         }
     }

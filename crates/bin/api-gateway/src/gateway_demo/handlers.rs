@@ -371,7 +371,7 @@ pub async fn cancel(
     let access = access::resolve(&state, caller, scope, Permission::CancelRequests).await?;
     let id = parse_request_id(&raw)?;
     Ok(Json(
-        requests::cancel(&state.pool, access.scope(), &id).await?,
+        requests::cancel(&state.pool, &access, &id).await?,
     ))
 }
 

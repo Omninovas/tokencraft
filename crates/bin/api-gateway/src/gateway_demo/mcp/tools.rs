@@ -310,7 +310,7 @@ impl Gateway {
 
     pub async fn cancel(&self, grant: &Grant, input: RequestInput) -> ApiResult<Status> {
         let access = self.access(grant, Permission::CancelRequests).await?;
-        let request = requests::cancel(&self.state.pool, access.scope(), &input.request_id).await?;
+        let request = requests::cancel(&self.state.pool, &access, &input.request_id).await?;
         self.status_view(&access, request)
     }
 
