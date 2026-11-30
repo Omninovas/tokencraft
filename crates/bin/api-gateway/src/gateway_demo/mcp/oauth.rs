@@ -80,6 +80,23 @@ pub(super) async fn authenticate(
     Ok(grant)
 }
 
+pub(super) async fn reauthenticate(
+    state: &AppState,
+    settings: &Settings,
+    headers: &HeaderMap,
+    original: &Grant,
+    permission: &str,
+) -> Result<Grant, Response> {
+    let current = authenticate(state, settings, headers).await?;
+    if current.id != original.id {
+        return Err(challenge(settings, None));
+    }
+    if !current.scopes.iter().any(|scope| scope == permission) {
+        return Err(challenge(settings, Some(permission)));
+    }
+    Ok(current)
+}
+
 pub(super) fn challenge(settings: &Settings, missing: Option<&str>) -> Response {
     let (status, error, scope) = match missing {
         Some(scope) => (StatusCode::FORBIDDEN, "insufficient_scope", format!("{} {scope}", SCOPES[0])),

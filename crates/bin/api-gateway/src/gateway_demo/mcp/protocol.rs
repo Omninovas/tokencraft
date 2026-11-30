@@ -294,15 +294,12 @@ impl Tool {
                     return error(Some(id), -32602, "Invalid tool arguments");
                 };
                 let loaded = gateway.load_result(grant, &args).await;
-                let current = match oauth::authenticate(&gateway.state, settings, headers).await {
-                    Ok(current) if current.id == grant.id => current,
-                    Ok(_) => return oauth::challenge(settings, None),
+                let current = match oauth::reauthenticate(
+                    &gateway.state, settings, headers, grant, Permission::ReadRequests.as_str(),
+                ).await {
+                    Ok(current) => current,
                     Err(error) => return error,
                 };
-                let permission = Permission::ReadRequests.as_str();
-                if !current.scopes.iter().any(|scope| scope == permission) {
-                    return oauth::challenge(settings, Some(permission));
-                }
                 let result = match loaded {
                     Ok(result) => gateway.finish_result(&current, args, result).await,
                     Err(error) => Err(error),
@@ -316,7 +313,24 @@ impl Tool {
                 };
                 mutation_result(id, settings, gateway.cancel(grant, args).await)
             }
-            Self::Usage => call!(usage),
+            Self::Usage => {
+                let Ok(args) = decode(args) else {
+                    return error(Some(id), -32602, "Invalid tool arguments");
+                };
+                let report = match gateway.usage(grant, args).await {
+                    Ok(report) => report,
+                    Err(error) => return tool_result::<()>(id, Err(error)),
+                };
+                let current = match oauth::reauthenticate(
+                    &gateway.state, settings, headers, grant, Permission::ReadUsage.as_str(),
+                ).await {
+                    Ok(current) => current,
+                    Err(error) => return error,
+                };
+                let result = gateway.access(&current, Permission::ReadUsage).await
+                    .and_then(|access| report.confirm_scope(&access));
+                tool_result(id, result)
+            }
         }
     }
 }

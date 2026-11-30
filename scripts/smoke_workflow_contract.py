@@ -1150,14 +1150,15 @@ def verify_workflow(port, peer, session, account, project, stop_worker, restart_
     return test_path, trial
 
 
-def mcp_oauth_fixture(port, session, account, project, *, cancel=False, submit=False):
+def mcp_oauth_fixture(port, session, account, project, *, cancel=False, submit=False, usage=False):
     redirect = "http://127.0.0.1:9/callback"
     verifier = token_hex(32)
     challenge = urlsafe_b64encode(sha256(verifier.encode()).digest()).rstrip(b"=").decode()
     oauth = "/mcp/oauth"
     client = {"client_id": MCP_FIXTURE_CLIENT}
-    permissions = {name: "yes" for name, enabled in (("cancel", cancel), ("submit", submit)) if enabled}
-    scopes = " ".join(["requests:read", *(f"requests:{name}" for name in permissions)])
+    scopes_by_field = {"cancel": "requests:cancel", "submit": "requests:submit", "usage": "usage:read"}
+    permissions = {name: "yes" for name, enabled in (("cancel", cancel), ("submit", submit), ("usage", usage)) if enabled}
+    scopes = " ".join(["requests:read", *(scopes_by_field[name] for name in permissions)])
     authorization = oauth + "/authorize?" + urlencode({
         **client, "response_type": "code", "redirect_uri": redirect,
         "code_challenge_method": "S256", "code_challenge": challenge,
@@ -1214,15 +1215,15 @@ def mcp_account_fixture(port, session, account, project):
     return verify
 
 
-def verify_mcp_result_delivery(directory, psql, pg_env, port, session, account, project, request_id):
-    _, issue_code, exchange, form = mcp_oauth_fixture(port, session, account, project)
+def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, project, request_id):
+    _, issue_code, exchange, form = mcp_oauth_fixture(port, session, account, project, usage=True)
     original = exchange(issue_code(), 200)
 
     def tool(tokens, name, expected):
         return call(port, "/mcp", expected, method="POST", timeout=8,
                     headers={"Authorization": "Bearer " + tokens["access_token"]},
                     body={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
-                        "name": name, "arguments": {"request_id": request_id},
+                        "name": name, "arguments": {} if name == "get_usage" else {"request_id": request_id},
                     }})
 
     stored, headers = tool(original, "get_result", 200)
@@ -1230,24 +1231,28 @@ def verify_mcp_result_delivery(directory, psql, pg_env, port, session, account, 
     result = stored["result"]["structuredContent"]
     assert result["request_id"] == request_id and result["result"]["text"] == "partner"
 
-    def change_token_during_read(tokens, path, fields):
+    def change_token_during_read(tokens, path, fields, *, name="get_result"):
+        table, prefix = {
+            "get_result": ("gateway_provider_runs", "SELECT p.response_payload AS "),
+            "get_usage": ("gateway_usage_observations", "WITH activity AS"),
+        }[name]
         with ThreadPoolExecutor(max_workers=1) as clients:
             with hold_database_locks((*psql, "-q"), directory, pg_env,
-                                     "LOCK TABLE gateway_provider_runs IN ACCESS EXCLUSIVE MODE;"):
-                pending = clients.submit(tool, tokens, "get_result", 401)
+                                     f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"):
+                pending = clients.submit(tool, tokens, name, 401)
                 until = monotonic() + 4
                 while monotonic() < until:
-                    if command(*psql, "-c", """
+                    if command(*psql, "-c", f"""
                         SELECT EXISTS (
                             SELECT FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-                            WHERE l.relation = 'gateway_provider_runs'::regclass AND NOT l.granted
-                              AND l.mode = 'AccessShareLock' AND a.query LIKE 'SELECT p.response_payload AS %'
+                            WHERE l.relation = '{table}'::regclass AND NOT l.granted
+                              AND l.mode = 'AccessShareLock' AND a.query LIKE '{prefix}%'
                         );
                     """, cwd=directory, env=pg_env) == "t":
                         break
                     sleep(0.04)
                 else:
-                    raise AssertionError("The MCP result read did not reach PostgreSQL")
+                    raise AssertionError(f"The MCP {name} read did not reach PostgreSQL")
                 updated, _ = form(path, {"client_id": MCP_FIXTURE_CLIENT, **fields}, 200)
             denied, headers = pending.result(timeout=8)
         assert denied == {"error": "invalid_token"}
@@ -1262,6 +1267,17 @@ def verify_mcp_result_delivery(directory, psql, pg_env, port, session, account, 
     change_token_during_read(rotated, "/revoke", {"token": rotated["access_token"]})
 
     active = exchange(issue_code(), 200)
+    usage, headers = tool(active, "get_usage", 200)
+    assert_private_response(headers)
+    report = usage["result"]["structuredContent"]
+    assert report["project_id"] == project and report["totals"]["requests"] > 0
+    active = change_token_during_read(active, "/token", {
+        "grant_type": "refresh_token", "refresh_token": active["refresh_token"],
+    }, name="get_usage")
+    after = tool(active, "get_usage", 200)[0]["result"]["structuredContent"]
+    assert after["project_id"] == project and after["totals"] == report["totals"]
+    print("PASS MCP Usage checks current OAuth access before returning report totals")
+
     expiry = directory / "mcp-result-expiry.sql"
     expiry.write_text("""
         UPDATE gateway_provider_runs SET result_expires_at = clock_timestamp() - interval '1 second'
@@ -2992,7 +3008,7 @@ def verify_operations(directory, env, psql, pg_env, api_port, worker_port, accou
                                body={"name": "Cell drain fixture", "destination_id": "fixture"})
         verify_operations_pause(port, api_port, auth, bearer, subscription["id"], operator)
     print("PASS private Operations console, scoped PostgreSQL history, model availability, and compute fallback across providers")
-    verify_mcp_result_delivery(directory, psql, pg_env, api_port, session, account, project, chat_ids["partner"])
+    verify_mcp_read_delivery(directory, psql, pg_env, api_port, session, account, project, chat_ids["partner"])
 
 
 def verify_operations_pause(port, api_port, monitor_auth, request_auth, subscription, operator):

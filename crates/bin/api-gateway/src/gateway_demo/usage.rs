@@ -1,11 +1,14 @@
-use axum::extract::{Query, State};
-use axum::Json;
+use axum::{
+    extract::{Query, State},
+    http::HeaderMap,
+    Json,
+};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use db_queries::gateway_requests::{report_usage, UsageFilter, UsageRow};
 use ids::GatewayProjectId;
 use serde::{Deserialize, Serialize};
 
-use super::access::{self, GatewayCaller, Permission, ScopeQuery};
+use super::access::{self, Access, GatewayCaller, Permission, ScopeQuery};
 use super::catalog::{alternate_model_id, valid_identifier, Provider};
 use super::requests::validate_app_ref;
 use crate::error::{ApiError, ApiResult};
@@ -179,6 +182,18 @@ pub struct UsageReport {
     next_after: Option<String>,
 }
 
+impl UsageReport {
+    pub(super) fn confirm_scope(self, current: &Access) -> ApiResult<Self> {
+        let client_ref = self.client_ref.as_deref();
+        let visible = current.for_client(client_ref)?;
+        // Current access must still cover every client included in the snapshot.
+        if visible.project != &self.project_id || visible.client_ref != client_ref {
+            return Err(ApiError::NotFound("usage scope is unavailable".into()));
+        }
+        Ok(self)
+    }
+}
+
 #[utoipa::path(
     get, path = "/v1/usage", operation_id = "getGatewayUsage", tag = "native",
     summary = "Report project usage",
@@ -194,13 +209,18 @@ pub async fn report(
     State(state): State<AppState>,
     caller: GatewayCaller,
     Query(mut query): Query<UsageQuery>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<UsageReport>> {
     let requested = ScopeQuery {
         account_id: query.account_id.take(),
         project_id: query.project_id.take(),
     };
     let access = access::resolve(&state, caller, requested, Permission::ReadUsage).await?;
-    Ok(Json(report_for(&state.pool, &access, query).await?))
+    let report = report_for(&state.pool, &access, query).await?;
+    let current = access::ReadRecheck { state: &state, headers }
+        .authorize(access.scope(), Permission::ReadUsage)
+        .await?;
+    report.confirm_scope(&current).map(Json)
 }
 
 pub(super) async fn report_for(

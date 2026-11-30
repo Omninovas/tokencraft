@@ -276,6 +276,57 @@ def verify_project_grant_authority(port, peer, directory, settings):
     print("PASS grants stayed bound to the original membership and removal cleared concurrent grants")
 
 
+def verify_usage_read_authority(port, peer, directory, settings, owner, scope, project_key, legacy_key):
+    _, lock, waiting = project_fixture_database(directory, settings)
+    account, project = scope["account_id"], scope["project_id"]
+    suffix = "?" + urlencode({"account_id": account})
+    report = "/v1/usage?" + urlencode(scope)
+    login = {"email": f"usage-viewer-{token_hex(8)}@example.test", "password": token_hex(24)}
+    invite, _ = call(peer, f"/v1/accounts/{account}/invitations", 200, method="POST", headers=owner,
+                     body={"email": login["email"], "role": "member"})
+    user, signed_in = call(peer, "/v1/auth/signup", 201, method="POST",
+                           body={**login, "invitation": invite["code"]})
+    viewer = {"Cookie": signed_in["Set-Cookie"].split(";", 1)[0]}
+    grant = f"/v1/projects/{project}/grants/{user['user']['id']}" + suffix
+
+    def set_grant(role, **fields):
+        call(peer, grant, 204, method="PUT", headers=owner, body={"role": role, **fields})
+
+    def finish_read(auth, expected, change, *, client=None, url=report):
+        if client:
+            url += "&" + urlencode({"client_ref": client})
+        with ThreadPoolExecutor(max_workers=1) as clients:
+            with lock("LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+                pending = clients.submit(call, port, url, expected, headers=auth, timeout=12)
+                waiting("WITH activity AS")
+                change()
+            body, headers = pending.result(timeout=8)
+        assert_private_response(headers)
+        if expected != 200:
+            assert body["error"]["code"] == {401: "unauthorized", 404: "not_found"}[expected]
+            assert "totals" not in body and "groups" not in body
+        return body
+
+    set_grant("billing_viewer")
+    assert call(port, report, 200, headers=viewer)[0]["totals"]["requests"] == 3
+
+    def narrow():
+        set_grant("client_viewer", client_ref="client-a")
+
+    finish_read(viewer, 404, narrow)
+    set_grant("billing_viewer")
+    limited = finish_read(viewer, 200, narrow, client="client-a")
+    assert limited["client_ref"] == "client-a" and limited["totals"]["requests"] == 2
+    finish_read(viewer, 401, lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=viewer))
+    finish_read(bearer(project_key), 401, lambda: call(
+        peer, f"/v1/projects/{project}/keys/{project_key['id']}" + suffix, 204, method="DELETE", headers=owner,
+    ))
+    finish_read({"Authorization": f"Bearer {legacy_key['secret']}"}, 401, lambda: call(
+        peer, f"/v1/accounts/{account}/api_keys/{legacy_key['api_key']['id']}", 200, method="DELETE", headers=owner,
+    ), url="/v1/usage")
+    print("PASS Usage reports honor current client grants, sessions, project keys and account keys")
+
+
 def verify(gateway, admin, directory, settings, owner, account, project):
     # Use the queued image fixture to accept prompts without contacting a provider.
     with backpressure_api(gateway, directory, settings) as port:
@@ -453,6 +504,7 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         peer = loopback_port()
         peer_settings = dict(settings, API_GATEWAY_PORT=str(peer), APP_BASE_URL=f"http://localhost:{peer}")
         with service("project-credential-peer", [gateway], directory, peer_settings, lambda: ready(peer)):
+            verify_usage_read_authority(port, peer, directory, settings, owner, scope, rotated, legacy)
             verify_project_credential_authority(port, peer, owner, account, directory, settings)
             verify_project_grant_authority(port, peer, directory, settings)
 
