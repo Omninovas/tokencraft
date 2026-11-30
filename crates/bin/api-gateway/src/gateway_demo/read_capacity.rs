@@ -14,9 +14,11 @@ use crate::error::{ApiError, ApiResult};
 // can use at most two of them.
 const MAX_READS: usize = 4;
 const MAX_HISTORY_READS: usize = 2;
+pub(super) const MAX_STREAM_BATCH_READS: usize = 2;
 const CONNECTION_WAIT: Duration = Duration::from_secs(1);
 const REPORT_DEADLINE_MS: i32 = 8_000;
 const HISTORY_DEADLINE_MS: i32 = 4_000;
+const STREAM_BATCH_DEADLINE_MS: i32 = 1_000;
 
 struct Lane {
     permits: Arc<Semaphore>,
@@ -122,13 +124,68 @@ impl ReadCapacity {
         let shared_permit = Arc::clone(&self.0.permits).try_acquire_owned().map_err(|_| reject())?;
         let transaction = tokio::time::timeout(CONNECTION_WAIT, pool.begin_with("BEGIN READ ONLY"))
             .await.map_err(|_| reject())??;
-        let mut active = ActiveRead {
+        let active = ActiveRead {
             transaction: Some(transaction),
-            permits: Some((lane_permit, shared_permit)),
+            permits: Some((lane_permit, Some(shared_permit))),
         };
-        let transaction = active.transaction.as_mut().expect("read transaction");
         // Report windows vary, and an exact trace can match one request or a large caller batch.
         let custom_plan = matches!(kind, ReadKind::Usage | ReadKind::History { exact_trace: true });
+        active.query(deadline, custom_plan, query).await.map_err(|error| {
+            if query_canceled(&error) {
+                lane.timed_out.fetch_add(1, Ordering::Relaxed);
+                timed_out
+            } else {
+                error.into()
+            }
+        })
+    }
+}
+
+pub(super) async fn stream_batch<T>(
+    pool: &db::PgPool,
+    slots: &Arc<Semaphore>,
+    query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+) -> sqlx::Result<Option<T>> {
+    let Ok(Ok(permit)) = tokio::time::timeout(CONNECTION_WAIT, slots.clone().acquire_owned()).await else {
+        return Ok(None);
+    };
+    let Ok(transaction) = tokio::time::timeout(CONNECTION_WAIT, pool.begin_with("BEGIN READ ONLY")).await else {
+        return Ok(None);
+    };
+    let active = ActiveRead {
+        transaction: Some(transaction?),
+        permits: Some((permit, None)),
+    };
+    match active.query(STREAM_BATCH_DEADLINE_MS, false, query).await {
+        Ok(batch) => Ok(Some(batch)),
+        Err(error) if query_canceled(&error) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn query_canceled(error: &sqlx::Error) -> bool {
+    error.as_database_error().and_then(|cause| cause.code()).as_deref() == Some("57014")
+}
+
+#[derive(Clone, Copy)]
+enum ReadKind {
+    Usage,
+    History { exact_trace: bool },
+}
+
+struct ActiveRead {
+    transaction: Option<Transaction<'static, Postgres>>,
+    permits: Option<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>)>,
+}
+
+impl ActiveRead {
+    async fn query<T>(
+        mut self,
+        deadline: i32,
+        custom_plan: bool,
+        query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
+    ) -> sqlx::Result<T> {
+        let transaction = self.transaction.as_mut().expect("read transaction");
         sqlx::query(
             "SELECT set_config('statement_timeout',
                        LEAST($1, COALESCE(NULLIF(setting::int, 0), $1))::text, true),
@@ -141,35 +198,10 @@ impl ReadCapacity {
         .execute(&mut **transaction)
         .await?;
         let result = query(transaction).await;
-        active.finish().await?;
-        result.map_err(|error| {
-            if error
-                .as_database_error()
-                .and_then(|cause| cause.code())
-                .as_deref()
-                == Some("57014")
-            {
-                lane.timed_out.fetch_add(1, Ordering::Relaxed);
-                timed_out
-            } else {
-                error.into()
-            }
-        })
+        self.finish().await?;
+        result
     }
-}
 
-#[derive(Clone, Copy)]
-enum ReadKind {
-    Usage,
-    History { exact_trace: bool },
-}
-
-struct ActiveRead {
-    transaction: Option<Transaction<'static, Postgres>>,
-    permits: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
-}
-
-impl ActiveRead {
     async fn finish(mut self) -> sqlx::Result<()> {
         self.transaction
             .take()

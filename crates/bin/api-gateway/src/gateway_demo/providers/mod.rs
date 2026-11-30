@@ -49,6 +49,7 @@ pub struct ProviderRuntime {
     local_chat: ChatBindings,
     connectors: Connectors,
     pub(super) streams: Arc<Semaphore>,
+    pub(super) stream_batch_reads: Arc<Semaphore>,
     pub(super) stream_detach_writes: Semaphore,
 }
 
@@ -85,6 +86,7 @@ impl ProviderRuntime {
             local_chat,
             connectors,
             streams: Arc::new(Semaphore::new(MAX_SSE_READERS)),
+            stream_batch_reads: Arc::new(Semaphore::new(super::read_capacity::MAX_STREAM_BATCH_READS)),
             stream_detach_writes: Semaphore::new(1),
         }))
     }

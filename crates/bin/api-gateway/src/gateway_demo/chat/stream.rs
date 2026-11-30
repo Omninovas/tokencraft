@@ -18,6 +18,7 @@ use super::{
 use crate::error::ApiError;
 use crate::gateway_demo::chat_input::ChatDelta;
 use crate::gateway_demo::providers::{stream_chunk_purpose, ProviderRuntime};
+use crate::gateway_demo::read_capacity;
 use crate::state::AppState;
 
 const WAIT: Duration = Duration::from_secs(45);
@@ -144,9 +145,14 @@ impl Reader {
         let mut item_started = false;
         let mut delay = Duration::from_millis(100);
         loop {
-            let page = chat_streams::read(&self.state.pool, scope, id, Some(after))
+            let batch = read_capacity::stream_batch(&self.state.pool, &self.runtime.stream_batch_reads,
+                async |connection| chat_streams::read(connection, scope, id, Some(after)).await)
                 .await
                 .map_err(ApiError::from)?;
+            let Some(page) = batch else {
+                wait_for_change(&mut delay).await;
+                continue;
+            };
             self.read.confirm(&self.state).await?;
             let page = page.ok_or_else(|| ApiError::NotFound("request not found".into()))?;
             if page.content_removed_at.is_some() {
@@ -243,8 +249,7 @@ impl Reader {
             }
             match page.status {
                 RequestStatus::Queued | RequestStatus::Running => {
-                    tokio::time::sleep(delay).await;
-                    delay = (delay * 2).min(Duration::from_millis(400));
+                    wait_for_change(&mut delay).await;
                 }
                 RequestStatus::Succeeded => {
                     let result =
@@ -435,6 +440,11 @@ impl<'a> Delivery<'a> {
 
 fn choice(delta: Value, finish_reason: Value) -> Value {
     json!({"index": 0, "delta": delta, "finish_reason": finish_reason})
+}
+
+async fn wait_for_change(delay: &mut Duration) {
+    tokio::time::sleep(*delay).await;
+    *delay = (*delay * 2).min(Duration::from_millis(400));
 }
 
 fn stream_unavailable() -> ChatError {

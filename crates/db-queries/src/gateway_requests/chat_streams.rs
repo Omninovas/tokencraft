@@ -1,6 +1,6 @@
 use chrono::{DateTime, Utc};
 use ids::GatewayRequestId;
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 
 use super::{RequestScope, RequestStatus};
 
@@ -98,8 +98,8 @@ pub async fn append(
     Ok(changed.rows_affected() == 1)
 }
 
-pub async fn read(
-    pool: &PgPool,
+pub async fn read<'e, E: PgExecutor<'e>>(
+    exec: E,
     scope: RequestScope<'_>,
     request: &GatewayRequestId,
     after: Option<i16>,
@@ -157,12 +157,12 @@ pub async fn read(
             "ORDER BY d.ordinal",
             after,
             PAGE_SIZE as i64
-        ).fetch_all(pool).await?,
+        ).fetch_all(exec).await?,
         None => select_progress!(
             r#"NULL::smallint AS "ordinal?", NULL::bytea AS "payload?""#,
             "",
             ""
-        ).fetch_all(pool).await?,
+        ).fetch_all(exec).await?,
     };
     let Some(first) = rows.first() else {
         return Ok(None);

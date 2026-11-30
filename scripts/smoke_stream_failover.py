@@ -14,6 +14,7 @@ from socketserver import BaseRequestHandler, ThreadingUDPServer
 import struct
 from tempfile import TemporaryDirectory
 from threading import Event, Lock
+from time import monotonic
 from urllib.parse import urlsplit
 
 from postgres_tools import hold_database_locks, postgres_bin
@@ -414,6 +415,45 @@ def run(gateway, directory, settings, session, account, project):
             ]
             assert events[-1]["type"] == "response.completed"
             assert events[-1]["response"]["usage"]["total_tokens"] == 4
+
+        with ExitStack() as readers_in_replay:
+            with hold_database_locks(psql, directory, pg_env, "LOCK TABLE gateway_chat_deltas IN ACCESS EXCLUSIVE MODE;"):
+                replays = [readers_in_replay.enter_context(stream(peer, submission, body)) for _ in range(10)]
+                assert all(response.headers["TokenCraft-Request-Id"] == request_id for response in replays)
+
+                def waiting_for_deltas():
+                    return set(command(*psql, "-c", """
+                        SELECT pid || '/' || waitstart FROM pg_locks WHERE relation = 'gateway_chat_deltas'::regclass
+                          AND mode = 'AccessShareLock' AND NOT granted AND waitstart IS NOT NULL;
+                    """, cwd=directory, env=pg_env).splitlines())
+
+                waiters = set()
+
+                def readers_waiting():
+                    nonlocal waiters
+                    waiters = waiting_for_deltas()
+                    return len(waiters) >= 2
+
+                eventually(readers_waiting, "replay readers to reach the held lock", timeout=3)
+                print(f"Observed {len(waiters)} blocked delta reads for {len(replays)} stream replays", flush=True)
+                started = monotonic()
+                assert call(peer, path, 200, headers=auth, timeout=2)[0]["id"] == request_id
+                print(f"The independent receipt took {(monotonic() - started) * 1000:.1f} ms", flush=True)
+                assert len(waiters) == 2, waiters
+
+                def reads_retried():
+                    current = waiting_for_deltas()
+                    return len(current) == 2 and current.isdisjoint(waiters)
+
+                eventually(reads_retried, "timed-out delta reads to be replaced within capacity", timeout=4)
+                assert call(peer, path, 200, headers=auth, timeout=2)[0]["id"] == request_id
+            for replay in replays:
+                received = list(frames(replay))
+                assert received[-1] == "[DONE]"
+                assert [frame["choices"][0]["delta"]["content"] for frame in received[:-1]
+                        if frame.get("choices") and "content" in frame["choices"][0]["delta"]] == ["first", "second"]
+        assert supplier.submissions == 1
+        print("PASS blocked delta reads left receipt capacity available and all ten streams resumed the same result")
 
         dns.publish(PEER)
         eventually(lambda: api_states(stats_path) == {peer: "UP"}, "obsolete SRV entry removed from the proxy")

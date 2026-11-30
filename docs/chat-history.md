@@ -76,6 +76,8 @@ Chat Completions and Responses return a TokenCraft request ID and a `Location` f
 
 Each API process admits up to 32 active stream readers. A reader fetches up to 32 stored deltas at a time and uses an eight-event output buffer. It checks the caller's access on each read. The response pump has a 45-second deadline, after which the client can follow `Location`.
 
+At most two stored-delta queries run at a time on each API process. Each has a one-second statement deadline. Readers retry busy or timed-out batches within the existing stream deadline, keeping connections available for status and receipt reads when delta storage is slow.
+
 Chat delivery rechecks current retention after loading a batch or complete result. A frame that waited for queue space gets another check. Frames queued before removal or expiry may still arrive. The receipt and usage remain available after the output becomes inaccessible.
 
 ## Use an SDK
