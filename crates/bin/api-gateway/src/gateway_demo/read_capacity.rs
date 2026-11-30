@@ -95,9 +95,10 @@ impl ReadCapacity {
     pub(super) async fn history<T>(
         &self,
         pool: &db::PgPool,
+        exact_trace: bool,
         query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
     ) -> ApiResult<T> {
-        self.read(pool, ReadKind::History, query).await
+        self.read(pool, ReadKind::History { exact_trace }, query).await
     }
 
     async fn read<T>(
@@ -108,13 +109,13 @@ impl ReadCapacity {
     ) -> ApiResult<T> {
         let (lane, deadline, timed_out) = match kind {
             ReadKind::Usage => (&self.0.usage, REPORT_DEADLINE_MS, ApiError::UsageReportTimeout),
-            ReadKind::History => (&self.0.history, HISTORY_DEADLINE_MS, ApiError::RequestHistoryTimeout),
+            ReadKind::History { .. } => (&self.0.history, HISTORY_DEADLINE_MS, ApiError::RequestHistoryTimeout),
         };
         let reject = || {
             lane.rejected.fetch_add(1, Ordering::Relaxed);
             match kind {
                 ReadKind::Usage => ApiError::UsageCapacity,
-                ReadKind::History => ApiError::RequestHistoryCapacity,
+                ReadKind::History { .. } => ApiError::RequestHistoryCapacity,
             }
         };
         let lane_permit = Arc::clone(&lane.permits).try_acquire_owned().map_err(|_| reject())?;
@@ -126,7 +127,8 @@ impl ReadCapacity {
             permits: Some((lane_permit, shared_permit)),
         };
         let transaction = active.transaction.as_mut().expect("read transaction");
-        // Report windows and filter selectivity vary across calls using the same prepared query.
+        // Report windows vary, and an exact trace can match one request or a large caller batch.
+        let custom_plan = matches!(kind, ReadKind::Usage | ReadKind::History { exact_trace: true });
         sqlx::query(
             "SELECT set_config('statement_timeout',
                        LEAST($1, COALESCE(NULLIF(setting::int, 0), $1))::text, true),
@@ -135,7 +137,7 @@ impl ReadCapacity {
              FROM pg_settings WHERE name = 'statement_timeout'",
         )
         .bind(deadline)
-        .bind(matches!(kind, ReadKind::Usage))
+        .bind(custom_plan)
         .execute(&mut **transaction)
         .await?;
         let result = query(transaction).await;
@@ -159,7 +161,7 @@ impl ReadCapacity {
 #[derive(Clone, Copy)]
 enum ReadKind {
     Usage,
-    History,
+    History { exact_trace: bool },
 }
 
 struct ActiveRead {
@@ -259,5 +261,13 @@ mod tests {
         })
         .await
         .expect("abandoned report released its slot after rollback");
+
+        let default_plan: String = sqlx::query_scalar("SHOW plan_cache_mode").fetch_one(&pool).await.unwrap();
+        for (exact_trace, expected) in [(true, "force_custom_plan"), (false, default_plan.as_str())] {
+            let plan: String = capacity.history(&pool, exact_trace, async |connection| {
+                sqlx::query_scalar("SHOW plan_cache_mode").fetch_one(connection).await
+            }).await.unwrap();
+            assert_eq!(plan, expected);
+        }
     }
 }

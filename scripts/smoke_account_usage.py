@@ -553,20 +553,25 @@ def verify_usage_pages(port, directory, settings):
 
 def verify_key_history_pages(port, directory, settings, owner, scope, request_id, old, rotated):
     sql, _, _ = project_fixture_database(directory, settings)
+    trace = "e" * 32
     sql("""
         INSERT INTO gateway_requests (
             id, account_id, project_id, actor_id, idempotency_digest, intent_digest, client_ref,
-            model, offer_id, provider, quote, adapter, estimated_usd_nanos, created_at, admitting_key_id
+            model, offer_id, provider, quote, adapter, estimated_usd_nanos, created_at, admitting_key_id,
+            trace_id, admission_span_id, caller_trace_id, caller_span_id
         )
         SELECT 'req_' || lpad((7000 + n)::text, 26, '0'), r.account_id, r.project_id, r.actor_id,
                lpad(to_hex(n), 64, '0'), r.intent_digest,
                CASE WHEN n % 5 = 0 THEN 'client-b' ELSE 'client-a' END,
                r.model, r.offer_id, r.provider, r.quote, r.adapter, r.estimated_usd_nanos,
-               now() - n * interval '1 minute', CASE WHEN n <= 40 THEN :'old' ELSE :'rotated' END
+               now() - n * interval '1 minute', CASE WHEN n <= 40 THEN :'old' ELSE :'rotated' END,
+               CASE WHEN n % 3 = 0 THEN :'trace' ELSE lpad(to_hex(n), 32, '0') END, repeat('a', 16),
+               CASE WHEN n % 3 = 1 OR n % 6 = 0 THEN :'trace' END,
+               CASE WHEN n % 3 = 1 OR n % 6 = 0 THEN repeat('b', 16) END
         FROM gateway_requests r CROSS JOIN generate_series(1, 50) n
         WHERE r.id = :'id' AND r.account_id = :'account' AND r.project_id = :'project'
         ORDER BY n
-    """, id=request_id, old=old["id"], rotated=rotated["id"],
+    """, id=request_id, old=old["id"], rotated=rotated["id"], trace=trace,
         account=scope["account_id"], project=scope["project_id"])
 
     def ids(high, low):
@@ -588,7 +593,13 @@ def verify_key_history_pages(port, directory, settings, owner, scope, request_id
             assert read(after=second[-1], **credential) == ([], None)
         assert read(credential_id=rotated["id"]) == (ids(50, 41), None)
         assert read(after=f"req_{7050:026d}") == ([], None)
-    print("PASS request history pages by stable and exact key in SID order within the authorized client")
+        expected = [f"req_{7000 + n:026d}" for n in range(50, 0, -1) if n % 5 != 0 and n % 3 != 2]
+        first, cursor = read(trace_id=trace)
+        assert first == expected[:25] and cursor == first[-1]
+        assert read(trace_id=trace, after=cursor) == (expected[25:], None)
+        assert read(trace_id=trace, after=f"req_{7050:026d}") == ([], None)
+        assert read(trace_id="d" * 32) == ([], None)
+    print("PASS request history pages by stable key, credential, and deduplicated trace within the authorized client")
 
 
 def verify(gateway, admin, directory, settings, owner, account, project):

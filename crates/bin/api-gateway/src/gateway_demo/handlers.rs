@@ -702,7 +702,7 @@ pub(super) async fn history(
         from,
         to,
     };
-    let rows = capacity.history(pool, async |connection| {
+    let rows = capacity.history(pool, trace_id.is_some(), async |connection| {
         list_requests(connection, scope, filter, (PAGE_SIZE + 1) as i64).await
     }).await?;
     let next_after = (rows.len() > PAGE_SIZE).then(|| rows[PAGE_SIZE - 1].id.clone());
