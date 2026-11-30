@@ -81,6 +81,17 @@ export async function readGatewayWithBackoff<T>(
   }
 }
 
+/** Use only for routing previews that never admit a job. */
+export function gatewayRoutingPreview<T>(path: string, init: RequestInit): Promise<T> {
+  const timeout = 8_000;
+  const deadline = AbortSignal.timeout(timeout);
+  const signal = init.signal ? AbortSignal.any([init.signal, deadline]) : deadline;
+  return readGatewayWithBackoff(
+    () => gatewayRequest<T>(path, { ...init, signal }),
+    { backoff: { current: undefined }, expiresAt: performance.now() + timeout, signal },
+  );
+}
+
 export async function lookupGatewayReceipt(path: string, key: string, signal: AbortSignal) {
   const response = await gatewayResponse(path, {
     headers: { "Idempotency-Key": key }, cache: "no-store", redirect: "error", signal,

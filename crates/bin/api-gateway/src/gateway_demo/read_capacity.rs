@@ -10,18 +10,23 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::error::{ApiError, ApiResult};
 
-// The API pool holds ten connections. Slow reads share four slots, and history
-// can use at most two of them.
+// History and reports share four slots. Routing must remain available while
+// those slots are busy, including when a submission first needs a quote.
 const MAX_READS: usize = 4;
 const MAX_HISTORY_READS: usize = 2;
+const MAX_ROUTING_READS: usize = 2;
 pub(super) const MAX_CHAT_READS_PER_STYLE: usize = 2;
 const CONNECTION_WAIT: Duration = Duration::from_secs(1);
 const REPORT_DEADLINE_MS: i32 = 8_000;
 const HISTORY_DEADLINE_MS: i32 = 4_000;
+const ROUTING_WAIT: Duration = Duration::from_secs(2);
+const ROUTING_QUEUE_WAIT: Duration = Duration::from_millis(250);
+const ROUTING_STATEMENT_MS: i32 = 2_500;
 const CHAT_READ_DEADLINE_MS: i32 = 1_000;
 const COMMUNITY_READ_WAIT: Duration = Duration::from_millis(500);
 const COMMUNITY_STATEMENT_MS: i32 = 350;
-// Community display data may occupy one of the connections left by history and chat.
+// Across read paths, leave at least one of the ten API connections available for other work.
+static POOL_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(9)));
 static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
 struct Lane {
@@ -50,6 +55,7 @@ struct Shared {
     permits: Arc<Semaphore>,
     usage: Lane,
     history: Lane,
+    routing: Lane,
 }
 
 #[derive(Serialize)]
@@ -62,6 +68,10 @@ pub(super) struct ReadSignals {
     request_history_capacity: usize,
     request_history_rejected_total: u64,
     request_history_timed_out_total: u64,
+    routing_evidence_active: usize,
+    routing_evidence_capacity: usize,
+    routing_evidence_rejected_total: u64,
+    routing_evidence_timed_out_total: u64,
 }
 
 #[derive(Clone)]
@@ -73,11 +83,12 @@ impl ReadCapacity {
             permits: Arc::new(Semaphore::new(MAX_READS)),
             usage: Lane::new(MAX_READS),
             history: Lane::new(MAX_HISTORY_READS),
+            routing: Lane::new(MAX_ROUTING_READS),
         }))
     }
 
     pub(super) fn signals(&self) -> ReadSignals {
-        let Shared { usage, history, .. } = &*self.0;
+        let Shared { usage, history, routing, .. } = &*self.0;
         ReadSignals {
             usage_reports_active: usage.active(),
             usage_reports_capacity: usage.limit,
@@ -87,6 +98,10 @@ impl ReadCapacity {
             request_history_capacity: history.limit,
             request_history_rejected_total: history.rejected.load(Ordering::Relaxed),
             request_history_timed_out_total: history.timed_out.load(Ordering::Relaxed),
+            routing_evidence_active: routing.active(),
+            routing_evidence_capacity: routing.limit,
+            routing_evidence_rejected_total: routing.rejected.load(Ordering::Relaxed),
+            routing_evidence_timed_out_total: routing.timed_out.load(Ordering::Relaxed),
         }
     }
 
@@ -105,6 +120,39 @@ impl ReadCapacity {
         query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
     ) -> ApiResult<T> {
         self.read(pool, ReadKind::History { exact_trace }, query).await
+    }
+
+    pub(super) async fn routing<T>(
+        &self,
+        pool: &db::PgPool,
+        query: impl AsyncFnOnce(&mut PgConnection) -> ApiResult<T>,
+    ) -> ApiResult<T> {
+        let lane = &self.0.routing;
+        let read = async {
+            let slots = async {
+                let lane_permit = Arc::clone(&lane.permits).acquire_owned().await?;
+                let pool_permit = Arc::clone(&POOL_READS).acquire_owned().await?;
+                Ok::<_, tokio::sync::AcquireError>((lane_permit, pool_permit))
+            };
+            let Ok(Ok((lane_permit, pool_permit))) = tokio::time::timeout(ROUTING_QUEUE_WAIT, slots).await else {
+                lane.rejected.fetch_add(1, Ordering::Relaxed);
+                return Err(ApiError::RoutingEvidenceBusy);
+            };
+            let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
+            let mut active = ActiveRead {
+                transaction: Some(transaction),
+                permits: Some(ReadPermits { _lane: lane_permit, _reports: None, _pool: pool_permit }),
+            };
+            // Allow request cancellation to return before PostgreSQL finishes its bounded cleanup.
+            active.set_policy(ROUTING_STATEMENT_MS, false).await?;
+            let result = query(active.transaction.as_mut().expect("routing read transaction")).await;
+            active.finish().await?;
+            result
+        };
+        tokio::time::timeout(ROUTING_WAIT, read).await.map_err(|_| {
+            lane.timed_out.fetch_add(1, Ordering::Relaxed);
+            ApiError::RoutingEvidenceBusy
+        })?
     }
 
     async fn read<T>(
@@ -126,11 +174,12 @@ impl ReadCapacity {
         };
         let lane_permit = Arc::clone(&lane.permits).try_acquire_owned().map_err(|_| reject())?;
         let shared_permit = Arc::clone(&self.0.permits).try_acquire_owned().map_err(|_| reject())?;
+        let pool_permit = Arc::clone(&POOL_READS).try_acquire_owned().map_err(|_| reject())?;
         let transaction = tokio::time::timeout(CONNECTION_WAIT, pool.begin_with("BEGIN READ ONLY"))
             .await.map_err(|_| reject())??;
         let active = ActiveRead {
             transaction: Some(transaction),
-            permits: Some((lane_permit, Some(shared_permit))),
+            permits: Some(ReadPermits { _lane: lane_permit, _reports: Some(shared_permit), _pool: pool_permit }),
         };
         // Report windows vary, and an exact trace can match one request or a large caller batch.
         let custom_plan = matches!(kind, ReadKind::Usage | ReadKind::History { exact_trace: true });
@@ -150,7 +199,12 @@ pub(super) async fn chat_read<T>(
     slots: &Arc<Semaphore>,
     query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
 ) -> sqlx::Result<Option<T>> {
-    let Ok(Ok(permit)) = tokio::time::timeout(CONNECTION_WAIT, slots.clone().acquire_owned()).await else {
+    let permits = async {
+        let lane = slots.clone().acquire_owned().await?;
+        let pool = Arc::clone(&POOL_READS).acquire_owned().await?;
+        Ok::<_, tokio::sync::AcquireError>(ReadPermits { _lane: lane, _reports: None, _pool: pool })
+    };
+    let Ok(Ok(permits)) = tokio::time::timeout(CONNECTION_WAIT, permits).await else {
         return Ok(None);
     };
     let Ok(transaction) = tokio::time::timeout(CONNECTION_WAIT, pool.begin_with("BEGIN READ ONLY")).await else {
@@ -158,7 +212,7 @@ pub(super) async fn chat_read<T>(
     };
     let active = ActiveRead {
         transaction: Some(transaction?),
-        permits: Some((permit, None)),
+        permits: Some(permits),
     };
     match active.query(CHAT_READ_DEADLINE_MS, false, query).await {
         Ok(batch) => Ok(Some(batch)),
@@ -173,10 +227,11 @@ pub(crate) async fn community_read<T>(
 ) -> sqlx::Result<Option<T>> {
     let result = tokio::time::timeout(COMMUNITY_READ_WAIT, async {
         let permit = Arc::clone(&COMMUNITY_READS).acquire_owned().await.expect("community semaphore is never closed");
+        let pool_permit = Arc::clone(&POOL_READS).acquire_owned().await.expect("read semaphore is never closed");
         let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
         let active = ActiveRead {
             transaction: Some(transaction),
-            permits: Some((permit, None)),
+            permits: Some(ReadPermits { _lane: permit, _reports: None, _pool: pool_permit }),
         };
         active.query(COMMUNITY_STATEMENT_MS, false, query).await
     }).await;
@@ -200,7 +255,13 @@ enum ReadKind {
 
 struct ActiveRead {
     transaction: Option<Transaction<'static, Postgres>>,
-    permits: Option<(OwnedSemaphorePermit, Option<OwnedSemaphorePermit>)>,
+    permits: Option<ReadPermits>,
+}
+
+struct ReadPermits {
+    _lane: OwnedSemaphorePermit,
+    _reports: Option<OwnedSemaphorePermit>,
+    _pool: OwnedSemaphorePermit,
 }
 
 impl ActiveRead {
@@ -210,6 +271,13 @@ impl ActiveRead {
         custom_plan: bool,
         query: impl AsyncFnOnce(&mut PgConnection) -> sqlx::Result<T>,
     ) -> sqlx::Result<T> {
+        self.set_policy(deadline, custom_plan).await?;
+        let result = query(self.transaction.as_mut().expect("read transaction")).await;
+        self.finish().await?;
+        result
+    }
+
+    async fn set_policy(&mut self, deadline: i32, custom_plan: bool) -> sqlx::Result<()> {
         let transaction = self.transaction.as_mut().expect("read transaction");
         sqlx::query(
             "SELECT set_config('statement_timeout',
@@ -222,9 +290,7 @@ impl ActiveRead {
         .bind(custom_plan)
         .execute(&mut **transaction)
         .await?;
-        let result = query(transaction).await;
-        self.finish().await?;
-        result
+        Ok(())
     }
 
     async fn finish(mut self) -> sqlx::Result<()> {

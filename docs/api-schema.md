@@ -51,6 +51,8 @@ Signed quotes bind the resolved account, project, and client reference. With a s
 
 ### Compare and approve offers
 
+Scoped quotes and routing previews return `503 routing_evidence_busy` with `Retry-After` when the live evidence read reaches its budget. Retry with the same inputs and scope. The gateway evaluates the current evidence before issuing a signed quote.
+
 Quotes may include a community `model_rating`. A quote still returns when the optional rating lookup is busy. Public review pages and reads of your own review return `503 model_reviews_busy` with a `Retry-After` header when their database budget is exhausted. Retry the same review cursor after that delay.
 
 Use `selected_offer_id` for the recommendation on a native quote. When present, `other_supported_offers` shows up to three eligible offers for the same model and applied output shape. The model-only response provides an anonymous version of the comparison. When your credential can read project requests, a scoped comparison can include completed and unconfirmed sample counts and median completion time for comparable queued media and direct chat. The observation uses the exact project, client, workload, operation, and applied output. Direct chat also matches declared input roles and measures from the recorded worker-authorized send to successful completion. Its `latency_basis` is `provider_send_to_completion`. Queued media measures from the provider's acknowledgement. Small samples show counts without a comparison median when price controls selection.

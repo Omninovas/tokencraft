@@ -248,6 +248,7 @@ pub(crate) fn media_router(
         quote_seals: Arc::clone(&config.quote_seals),
         providers: config.providers.clone(),
         webhooks: config.webhooks.clone(),
+        read_capacity: config.read_capacity.clone(),
     });
         // Project-key middleware handles admission. The route never falls back to a hosted job.
         async fn project_key_required() -> axum::http::StatusCode {

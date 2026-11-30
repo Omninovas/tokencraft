@@ -339,7 +339,9 @@ const policyOperations = [
   route("post", "/v1/routing-policy/preview", gateway("routing_settings"), "Preview a routing policy change", {
     auth: admin, params: [account, requiredProject],
     body: json(object({ layer: choice("organization", "project"), policy, input: ref("GatewayQuoteInput") })),
-    responses: { 200: reply("Routing comparison using the draft policy.", ref("GatewayQuote")), 400: invalid },
+    responses: { 200: reply("Routing comparison using the draft policy.", ref("GatewayQuote")), 400: invalid,
+      503: { ...error("Routing evidence is busy. Retry the same preview."),
+        headers: { "Retry-After": { schema: integer, description: "Seconds to wait before retrying." } } } },
   }),
   route("get", "/v1/routing-policy/history", gateway("provider_access"), "List recent routing policy revisions", {
     auth: admin, params: routingScope, responses: { 200: reply("Up to 20 revisions, newest first.", array(object({

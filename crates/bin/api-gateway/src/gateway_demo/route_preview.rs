@@ -5,7 +5,7 @@ use axum::{
     Extension, Json,
 };
 use chrono::{DateTime, Utc};
-use db_queries::gateway_requests::{read_snapshot, RequestScope};
+use db_queries::gateway_requests::RequestScope;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -60,6 +60,8 @@ pub(super) struct RoutePreview {
     responses(
         (status = 200, description = "Recorded route and read-only current preview.", body = RoutePreview),
         (status = 404, description = "Saved request is outside scope or unavailable.", body = crate::error::GatewayError),
+        (status = 503, description = "Routing evidence is busy. Retry the same preview.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
@@ -67,6 +69,7 @@ pub(super) async fn preview(
     State(state): State<AppState>,
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
+    Extension(reads): Extension<super::read_capacity::ReadCapacity>,
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
     Path(raw): Path<String>,
@@ -75,7 +78,9 @@ pub(super) async fn preview(
     let access = access::resolve(&state, caller, query, Permission::ReadRequests).await?;
     let id = parse_request_id(&raw)?;
 
-    let request = requests::get(&state.pool, access.scope(), &id).await?;
+    let request = reads.routing(&state.pool, async |connection| {
+        requests::get(connection, access.scope(), &id).await
+    }).await?;
     let scope = RequestScope {
         client_ref: request.client_ref.as_deref(),
         ..access.scope()
@@ -98,57 +103,45 @@ pub(super) async fn preview(
         Err(error) => return Err(error),
     }
 
-    let mut tx = state.pool.begin().await?;
-    read_snapshot(&mut *tx).await?;
     let catalog = catalog.current();
-    let policies = Policies::load(&mut *tx, scope).await?;
-    let availability =
-        RouteAvailability::load(&mut *tx, AvailabilityInput {
+    let (current, unavailable_reason) = reads.routing(&state.pool, async |connection| {
+        let policies = Policies::load(&mut *connection, scope).await?;
+        let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
             scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
         }).await?;
-    let current = match profile {
-        QuoteProfile::QueueMedia => requests::media_quote(
-            &catalog,
-            input,
-            scope,
-            &policies,
-            providers.as_deref(),
-            &availability,
-            recorded.image_edit,
-        ),
-        QuoteProfile::Chat => {
-            catalog.scoped_quote(input, scope, &policies, &availability, QuoteTarget::Chat)
-        }
-        QuoteProfile::Native => {
-            let target = recorded
-                .pinned_offer_id
-                .as_deref()
-                .map_or(QuoteTarget::Any, QuoteTarget::Offer);
-            catalog.scoped_quote(input, scope, &policies, &availability, target)
-        }
-    };
-    let (current, unavailable_reason) = match current {
-        Ok(quote) => {
-            let mut quote =
-                route_performance::rank(&mut *tx, scope, &catalog, providers.as_deref(), quote)
+        let current = match profile {
+            QuoteProfile::QueueMedia => requests::media_quote(
+                &catalog, input, scope, &policies, providers.as_deref(), &availability, recorded.image_edit,
+            ),
+            QuoteProfile::Chat => {
+                catalog.scoped_quote(input, scope, &policies, &availability, QuoteTarget::Chat)
+            }
+            QuoteProfile::Native => {
+                let target = recorded.pinned_offer_id.as_deref().map_or(QuoteTarget::Any, QuoteTarget::Offer);
+                catalog.scoped_quote(input, scope, &policies, &availability, target)
+            }
+        };
+        match current {
+            Ok(quote) => {
+                let mut quote = route_performance::rank(&mut *connection, scope, &catalog, providers.as_deref(), quote)
                     .await?;
-            quote.profile = Some(profile);
-            quote.image_edit = recorded.image_edit;
-            quote.chat_options = recorded.chat_options;
-            quote.include_alternatives();
-            (Some(quote.into_preview()), None)
+                quote.profile = Some(profile);
+                quote.image_edit = recorded.image_edit;
+                quote.chat_options = recorded.chat_options;
+                quote.include_alternatives();
+                Ok((Some(quote.into_preview()), None))
+            }
+            Err(ApiError::NotFound(_)) => Ok((
+                None,
+                Some(if recorded.pinned_offer_id.is_some() {
+                    UnavailableReason::PinnedOfferUnavailable
+                } else {
+                    UnavailableReason::WorkloadUnavailable
+                }),
+            )),
+            Err(error) => Err(error),
         }
-        Err(ApiError::NotFound(_)) => (
-            None,
-            Some(if recorded.pinned_offer_id.is_some() {
-                UnavailableReason::PinnedOfferUnavailable
-            } else {
-                UnavailableReason::WorkloadUnavailable
-            }),
-        ),
-        Err(error) => return Err(error),
-    };
-    tx.commit().await?;
+    }).await?;
     let preview = RoutePreview {
         observed_at: Utc::now(),
         recorded,

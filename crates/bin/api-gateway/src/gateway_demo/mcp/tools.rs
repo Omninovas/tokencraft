@@ -240,18 +240,20 @@ impl Gateway {
     pub async fn quote(&self, settings: &Settings, grant: &Grant, mut input: Generation) -> ApiResult<Estimate> {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let request = input.normalize()?;
-        let policies = Policies::load(&self.state.pool, access.scope()).await?;
         let catalog = self.catalog.current();
-        let availability = super::super::availability::RouteAvailability::for_pool(
-            &self.state.pool, super::super::availability::AvailabilityInput {
+        let mut quote = self.read_capacity.routing(&self.state.pool, async |connection| {
+            let policies = Policies::load(&mut *connection, access.scope()).await?;
+            let availability = super::super::availability::RouteAvailability::load(
+              &mut *connection, super::super::availability::AvailabilityInput {
                 scope: access.scope(), catalog: &catalog, providers: self.providers.as_deref(),
                 quote: &request, policies: &policies,
-            },
-        ).await?;
-        let quote = catalog.scoped_media_quote(request, access.scope(), &policies, &availability, |offer| self.runnable_offer(offer))?;
-        let mut quote = super::super::route_performance::rank(
-            &self.state.pool, access.scope(), &catalog, self.providers.as_deref(), quote,
-        ).await?;
+              },
+            ).await?;
+            let quote = catalog.scoped_media_quote(request, access.scope(), &policies, &availability, |offer| self.runnable_offer(offer))?;
+            super::super::route_performance::rank(
+                &mut *connection, access.scope(), &catalog, self.providers.as_deref(), quote,
+            ).await
+        }).await?;
         self.quote_seals.seal(&mut quote, access.scope())?;
         let selected = quote.selected_candidate().ok_or_else(|| ApiError::BadRequest(
             "no enabled offer matches this intent and estimate ceiling".into(),

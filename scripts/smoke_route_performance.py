@@ -231,12 +231,67 @@ def verify(gateway, directory, settings, session, account, project):
         private = quote(auth, model="private_image")
         assert private["selected_offer_id"] == "private" and "model_rating" not in private
         # An updated public review does not invalidate the original signed dispatch terms.
-        seed_history(directory, settings, submit(auth, initial)["id"])
+        donor = submit(auth, initial)["id"]
+        seed_history(directory, settings, donor)
         floor = {"min_success_rate_bps": 9_000}
+        required = {**initial["input"], "offer_thresholds": floor}
+        with ThreadPoolExecutor(max_workers=10) as quote_clients:
+            with hold_database_locks(psql, directory, pg_env, "LOCK TABLE gateway_provider_runs IN ACCESS EXCLUSIVE MODE;"):
+                quotes = [quote_clients.submit(call, port, "/v1/quotes/scoped", 503, method="POST",
+                          headers=auth, body=required, timeout=4) for _ in range(10)]
+
+                def waiting_for_evidence():
+                    return int(command(*psql, "-c", """
+                        SELECT count(*) FROM pg_locks WHERE relation = 'gateway_provider_runs'::regclass
+                          AND mode = 'AccessShareLock' AND NOT granted;
+                    """, cwd=directory, env=pg_env))
+
+                eventually(waiting_for_evidence, "a quote to reach the held evidence lock", timeout=2)
+                waiters = 0
+                for _ in range(6):
+                    waiters = max(waiters, waiting_for_evidence())
+                    sleep(0.04)
+                print(f"Observed up to {waiters} blocked routing evidence reads", flush=True)
+                started = monotonic()
+                call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
+                print(f"An independent project read took {(monotonic() - started) * 1000:.1f} ms with routing blocked", flush=True)
+                assert waiters == 2
+                dry_run = {"task": "text_to_image", "model": "example_image", "prompt": "Synthetic preview",
+                           "count": 1, "aspect_ratio": "1:1", "dry_run": True}
+                for path, payload in (("/v1/catalog/quotes/scoped", initial["input"]),
+                                      ("/v1/image", dry_run), (f"/v1/requests/{donor}/route-preview", {})):
+                    busy, headers = call(port, path, 503, method="POST", headers=auth, body=payload, timeout=2)
+                    assert busy["error"]["code"] == "routing_evidence_busy" and headers["Retry-After"] == "2"
+                    assert_private_response(headers)
+                for result in quotes:
+                    busy, headers = result.result()
+                    assert busy["error"]["code"] == "routing_evidence_busy" and headers["Retry-After"] == "2"
+                    assert "id" not in busy
+                    assert_private_response(headers)
+                plain, _ = call(port, "/v1/quotes", 200, method="POST", body=initial["input"], timeout=2)
+                assert plain["id"] == public["id"]
+
+        def routing_signals():
+            return call(port, "/internal/capacity", 200,
+                        headers={"Authorization": f"Bearer {settings['TOKENCRAFT_CAPACITY_TOKEN']}"})[0]
+
+        eventually(lambda: routing_signals()["routing_evidence_active"] == 0,
+                   "the routing slots to return after cancellation", timeout=3)
+        signals = routing_signals()
+        assert signals["routing_evidence_capacity"] == 2
+        assert signals["routing_evidence_rejected_total"] >= 8
+        assert signals["routing_evidence_timed_out_total"] == 2
         reliable_only = quote(auth, offer_thresholds=floor, preferred_providers=["self_hosted"])
         assert reliable_only["selected_offer_id"] == "steady"
         assert reliable_only["candidates"][1]["reason"] == "below_offer_success_rate"
         assert reliable_only["input"]["offer_thresholds"] == floor
+        with ThreadPoolExecutor(max_workers=12) as healthy_clients:
+            burst = [healthy_clients.submit(call, port, "/v1/quotes/scoped", 200, method="POST",
+                     headers=auth, body=required, timeout=3) for _ in range(12)]
+            for result in burst:
+                reply, _ = result.result()
+                assert reply["selected_offer_id"] == "steady" and reply["input"]["offer_thresholds"] == floor
+        print("PASS required evidence pressure left other reads available and quotes reapplied the original threshold")
         accepted = submit(auth, reliable_only)
         saved, _ = call(port, accepted["status_url"], 200, headers=auth)
         assert saved["quote"]["selected_offer_id"] == "steady"

@@ -6,7 +6,6 @@ use axum::http::{header::AUTHORIZATION, HeaderMap, Method};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use db_queries::gateway_requests::read_snapshot;
 use serde::Deserialize;
 use utoipa::ToSchema;
 
@@ -36,6 +35,7 @@ pub(super) struct MediaGateway {
     pub(super) quote_seals: Arc<super::quote_seals::QuoteSeals>,
     pub(super) providers: Option<Arc<ProviderRuntime>>,
     pub(super) webhooks: Option<Arc<WebhookConfig>>,
+    pub(super) read_capacity: super::read_capacity::ReadCapacity,
 }
 
 #[derive(Clone, Copy, Deserialize, ToSchema)]
@@ -309,33 +309,32 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
         admission.input.normalize()?;
         super::operation_assets::verify(pool, scope, &access, admission.input.operation.as_mut()).await?;
         let providers = gateway.providers.as_deref();
-        let mut tx = pool.begin().await?;
-        read_snapshot(&mut *tx).await?;
-        let policies = Policies::load(&mut *tx, scope).await?;
-        if let QuoteSelection::Advised(selection) = &admission.selection {
-            selection.validate_policy(&policies)?;
-        }
-        let availability = RouteAvailability::load(&mut *tx, AvailabilityInput {
-            scope, catalog: &catalog, providers, quote: &admission.input, policies: &policies,
-        }).await?;
-        let quote = requests::media_quote(
-            &catalog, admission.input, scope, &policies, providers, &availability, editing,
-        )?;
-        let ranked = super::route_performance::for_comparison(
-            &mut *tx, scope, &catalog, providers, quote, access.can_read_requests,
-        ).await?;
-        let mut quote = match admission.selection {
-            QuoteSelection::Advised(selection) => adaptive::concrete_quote(&mut tx, AdvisorRoute {
-                scope, catalog: &catalog, providers, policies: &policies, availability: &availability,
-            }, ranked, selection.source).await?,
-            QuoteSelection::ImageEdit { source, .. } => {
-                let mut quote = ranked;
-                source.bind_quote(&mut quote);
-                quote
+        let mut quote = gateway.read_capacity.routing(pool, async |connection| {
+            let policies = Policies::load(&mut *connection, scope).await?;
+            if let QuoteSelection::Advised(selection) = &admission.selection {
+                selection.validate_policy(&policies)?;
             }
-            _ => ranked,
-        };
-        tx.commit().await?;
+            let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
+                scope, catalog: &catalog, providers, quote: &admission.input, policies: &policies,
+            }).await?;
+            let quote = requests::media_quote(
+                &catalog, admission.input, scope, &policies, providers, &availability, editing,
+            )?;
+            let ranked = super::route_performance::for_comparison(
+                &mut *connection, scope, &catalog, providers, quote, access.can_read_requests,
+            ).await?;
+            match admission.selection {
+                QuoteSelection::Advised(selection) => adaptive::concrete_quote(connection, AdvisorRoute {
+                    scope, catalog: &catalog, providers, policies: &policies, availability: &availability,
+                }, ranked, selection.source).await,
+                QuoteSelection::ImageEdit { source, .. } => {
+                    let mut quote = ranked;
+                    source.bind_quote(&mut quote);
+                    Ok(quote)
+                }
+                _ => Ok(ranked),
+            }
+        }).await?;
         quote.include_model_rating(pool, &catalog).await;
         gateway.quote_seals.seal(&mut quote, scope)?;
         super::route_performance::apply_visibility(&access, &mut quote);

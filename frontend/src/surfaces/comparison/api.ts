@@ -1,4 +1,4 @@
-import { gatewayRequest as request, gatewayResponse, isGatewayEndpointUnavailable, isProviderId, lookupGatewayReceipt, type ProjectScope, type Provider } from "@/lib/gateway";
+import { gatewayRequest as request, gatewayResponse, gatewayRoutingPreview, isGatewayEndpointUnavailable, isProviderId, lookupGatewayReceipt, type ProjectScope, type Provider } from "@/lib/gateway";
 import { ApiError } from "@/lib/api";
 import { parseRetryAfter } from "@/lib/retryAfter";
 import type { DataHandling, DataRequirements, PolicyResolution, PolicySetting } from "@/lib/routing-policy";
@@ -467,17 +467,17 @@ export const comparisonApi = {
     }
     return request<ModelCatalog>("/v1/catalog/models", { credentials: "omit", signal });
   },
-  modelQuote: (input: QuoteInput, signal: AbortSignal, scope?: ProjectScope, clientRef?: string) => request<ModelQuote>(
+  modelQuote: (input: QuoteInput, signal: AbortSignal, scope?: ProjectScope, clientRef?: string) => gatewayRoutingPreview<ModelQuote>(
     scope ? `/v1/catalog/quotes/scoped?${new URLSearchParams({ ...scope, ...(clientRef ? { client_ref: clientRef } : {}) })}` : "/v1/catalog/quotes", {
     credentials: scope ? "include" : "omit", method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
   }),
   imageEditQuote: (input: QuoteInput, prompt: string, sourceSha256: string, signal: AbortSignal, scope: ProjectScope, clientRef: string) =>
-    request<ModelQuote>(imageEditPath(scope), {
+    gatewayRoutingPreview<ModelQuote>(imageEditPath(scope), {
       method: "POST", redirect: "error", signal,
       headers: { "Content-Type": "application/json", ...(clientRef && { "X-TokenCraft-Client-Ref": clientRef }) },
       body: imageEditPreviewBody(input, prompt, sourceSha256),
     }),
-  quote: (input: QuoteInput, signal: AbortSignal, scope?: ProjectScope) => request<Quote>(
+  quote: (input: QuoteInput, signal: AbortSignal, scope?: ProjectScope) => gatewayRoutingPreview<Quote>(
     scope ? `/v1/quotes/scoped?${new URLSearchParams(scope)}` : "/v1/quotes", {
     credentials: scope ? "include" : "omit", method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input), signal,
   }),
@@ -510,7 +510,7 @@ export const comparisonApi = {
     };
   },
   previewRoute: (scope: ProjectScope, id: string, options: { max_total_usd_nanos?: number; preferred_providers?: Provider[] }, signal: AbortSignal) =>
-    request<RoutePreview>(`/v1/requests/${encodeURIComponent(id)}/route-preview?${new URLSearchParams(scope)}`, {
+    gatewayRoutingPreview<RoutePreview>(`/v1/requests/${encodeURIComponent(id)}/route-preview?${new URLSearchParams(scope)}`, {
       method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),
     }),
   async debugTrace(scope: ProjectScope, id: string, signal: AbortSignal, validator: string | null) {

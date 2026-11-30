@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, ty
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { ChoicePicker } from "@/components/ChoicePicker";
 import { Button, Card, Input, Select } from "@/components/ui";
-import { errorMessage, gatewayRequest, isGatewayEndpointUnavailable, type ProjectScope } from "@/lib/gateway";
+import { errorMessage, gatewayRequest, gatewayRoutingPreview, isGatewayEndpointUnavailable, type ProjectScope } from "@/lib/gateway";
 import { operationLabels, type OperationKind } from "@/lib/operation";
 import {
   dollarText, maxMonthlyBudget, parseActiveRequestLimit, parseDataRequirements, parseDollarCap, parseToleratedPercent,
@@ -278,7 +278,7 @@ function PolicyEditor({ accountId, projectId, layer, offers = [] }: { accountId:
     const scope = new URLSearchParams({ account_id: accountId, project_id: projectId });
     setPreviewBusy(true);
     try {
-      const next = await gatewayRequest<Quote>(`/v1/routing-policy/preview?${scope}`, {
+      const next = await gatewayRoutingPreview<Quote>(`/v1/routing-policy/preview?${scope}`, {
         method: "POST", headers: json, signal, body: JSON.stringify({ layer, policy: draft, input }),
       });
       if (!controller.signal.aborted) setPreview(next);

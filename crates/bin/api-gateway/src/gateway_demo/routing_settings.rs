@@ -25,6 +25,7 @@ use super::{
     providers::ProviderRuntime,
     quote::{Quote, QuoteInput, QuoteTarget},
     quote_seals::QuoteSeals,
+    read_capacity::ReadCapacity,
     route_performance,
     routing_policy::{Policies, Policy, Revision},
 };
@@ -68,6 +69,8 @@ impl QuoteScopeQuery {
     request_body = QuoteInput,
     responses(
         (status = 200, description = "Project quote and routing evidence.", body = Quote),
+        (status = 503, description = "Routing evidence is busy. Retry the same quote.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
@@ -76,6 +79,7 @@ pub async fn scoped_quote(
     Extension(seals): Extension<Arc<QuoteSeals>>,
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
+    Extension(reads): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(query): Query<QuoteScopeQuery>,
     Json(mut input): Json<QuoteInput>,
@@ -87,16 +91,18 @@ pub async fn scoped_quote(
     let scope = access.for_client(query.client_ref.as_deref())?;
     super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await?;
     super::chat_input::validate_scoped_asset_quote(&input)?;
-    let policies = Policies::load(&state.pool, scope).await?;
     let catalog = catalog.current();
-    let availability = RouteAvailability::for_pool(&state.pool, AvailabilityInput {
-        scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
-    }).await?;
     let target = query.pinned_offer_id.as_deref().map_or(QuoteTarget::Any, QuoteTarget::Offer);
-    let quote = catalog.scoped_quote(input, scope, &policies, &availability, target)?;
-    let mut quote = route_performance::for_comparison(
-        &state.pool, scope, &catalog, providers.as_deref(), quote, access.can_read_requests,
-    ).await?;
+    let mut quote = reads.routing(&state.pool, async |connection| {
+        let policies = Policies::load(&mut *connection, scope).await?;
+        let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
+            scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
+        }).await?;
+        let quote = catalog.scoped_quote(input, scope, &policies, &availability, target)?;
+        route_performance::for_comparison(
+            &mut *connection, scope, &catalog, providers.as_deref(), quote, access.can_read_requests,
+        ).await
+    }).await?;
     quote.include_model_rating(&state.pool, &catalog).await;
     seals.seal(&mut quote, scope)?;
     route_performance::apply_visibility(&access, &mut quote);
@@ -157,6 +163,8 @@ async fn view(
     request_body = QuoteInput,
     responses(
         (status = 200, description = "Signed model quote without provider and offer IDs on candidates.", body = ModelQuote),
+        (status = 503, description = "Routing evidence is busy. Retry the same quote.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
@@ -165,6 +173,7 @@ pub(super) async fn scoped_model_quote(
     Extension(seals): Extension<Arc<QuoteSeals>>,
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
+    Extension(reads): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(query): Query<QuoteScopeQuery>,
     Json(mut input): Json<QuoteInput>,
@@ -187,15 +196,17 @@ pub(super) async fn scoped_model_quote(
     let scope = access.for_client(query.client_ref.as_deref())?;
     super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await?;
     super::chat_input::validate_scoped_asset_quote(&input)?;
-    let policies = Policies::load(&state.pool, scope).await?;
     let catalog = catalog.current();
-    let availability = RouteAvailability::for_pool(&state.pool, AvailabilityInput {
-        scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
+    let mut quote = reads.routing(&state.pool, async |connection| {
+        let policies = Policies::load(&mut *connection, scope).await?;
+        let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
+            scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
+        }).await?;
+        let quote = catalog.scoped_quote(input, scope, &policies, &availability, QuoteTarget::Any)?;
+        route_performance::for_comparison(
+            &mut *connection, scope, &catalog, providers.as_deref(), quote, access.can_read_requests,
+        ).await
     }).await?;
-    let quote = catalog.scoped_quote(input, scope, &policies, &availability, QuoteTarget::Any)?;
-    let mut quote = route_performance::for_comparison(
-        &state.pool, scope, &catalog, providers.as_deref(), quote, access.can_read_requests,
-    ).await?;
     quote.include_model_rating(&state.pool, &catalog).await;
     seals.seal(&mut quote, scope)?;
     route_performance::apply_visibility(&access, &mut quote);
@@ -289,6 +300,7 @@ pub async fn preview(
     State(state): State<AppState>,
     Extension(catalog): Extension<Arc<CatalogStore>>,
     Extension(providers): Extension<Option<Arc<ProviderRuntime>>>,
+    Extension(reads): Extension<ReadCapacity>,
     auth: AuthContext,
     Query(query): Query<ScopeQuery>,
     Json(mut draft): Json<DraftPreview>,
@@ -302,20 +314,22 @@ pub async fn preview(
         project: &project,
         client_ref: None,
     };
-    let mut policies = Policies::load(&state.pool, scope).await?;
-    let proposed = match draft.layer {
-        Layer::Organization => &mut policies.organization,
-        Layer::Project => &mut policies.project,
-    };
-    draft.policy.connection_projects.clone_from(&proposed.policy.connection_projects);
-    draft.policy.excluded_connections.clone_from(&proposed.policy.excluded_connections);
-    draft.policy.compute_order.clone_from(&proposed.policy.compute_order);
-    *proposed = proposed.next(draft.policy)?;
-    let availability = RouteAvailability::for_pool(&state.pool, AvailabilityInput {
-        scope, catalog: &catalog, providers: providers.as_deref(), quote: &draft.input, policies: &policies,
+    let mut quote = reads.routing(&state.pool, async |connection| {
+        let mut policies = Policies::load(&mut *connection, scope).await?;
+        let proposed = match draft.layer {
+            Layer::Organization => &mut policies.organization,
+            Layer::Project => &mut policies.project,
+        };
+        draft.policy.connection_projects.clone_from(&proposed.policy.connection_projects);
+        draft.policy.excluded_connections.clone_from(&proposed.policy.excluded_connections);
+        draft.policy.compute_order.clone_from(&proposed.policy.compute_order);
+        *proposed = proposed.next(draft.policy)?;
+        let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
+            scope, catalog: &catalog, providers: providers.as_deref(), quote: &draft.input, policies: &policies,
+        }).await?;
+        let quote = catalog.scoped_quote(draft.input, scope, &policies, &availability, QuoteTarget::Any)?;
+        route_performance::rank(&mut *connection, scope, &catalog, providers.as_deref(), quote).await
     }).await?;
-    let quote = catalog.scoped_quote(draft.input, scope, &policies, &availability, QuoteTarget::Any)?;
-    let mut quote = route_performance::rank(&state.pool, scope, &catalog, providers.as_deref(), quote).await?;
     quote.include_model_rating(&state.pool, &catalog).await;
     access::recheck_browser_account_admin(&state.pool, &auth, &account).await?;
     Ok(Json(quote.into_preview()))
