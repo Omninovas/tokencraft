@@ -1,5 +1,4 @@
-use axum::extract::{Path, Query, State};
-use axum::Json;
+use axum::{extract::{Path, Query, State}, http::HeaderMap, Json};
 use chrono::{DateTime, Utc};
 use db_queries::gateway_requests::{self, RequestScope};
 use db_queries::gateway_webhooks::{self, Delivery, DeliveryAttempt};
@@ -191,10 +190,24 @@ pub(super) async fn get(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<Snapshot>> {
-    let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
-    let id = parse_request_id(&raw)?;
-    Ok(Json(load(&state.pool, access.scope(), id, false).await?))
+    load_authorized(&state, caller, scope, &raw, headers).await.map(Json)
+}
+
+async fn load_authorized(
+    state: &AppState,
+    caller: GatewayCaller,
+    scope: ScopeQuery,
+    raw: &str,
+    headers: HeaderMap,
+) -> ApiResult<Snapshot> {
+    let access = access::resolve(state, caller, scope, Permission::ReadRequests).await?;
+    let id = parse_request_id(raw)?;
+    let (snapshot, client_ref) = load(&state.pool, access.scope(), id, false).await?;
+    let actual = RequestScope { client_ref: client_ref.as_deref(), ..access.scope() };
+    access::ReadRecheck { state, headers }.confirm(actual, Permission::ReadRequests).await?;
+    Ok(snapshot)
 }
 
 pub(super) async fn load(
@@ -202,7 +215,7 @@ pub(super) async fn load(
     scope: RequestScope<'_>,
     id: GatewayRequestId,
     analysis_available: bool,
-) -> ApiResult<Snapshot> {
+) -> ApiResult<(Snapshot, Option<String>)> {
     let mut tx = pool.begin().await?;
     gateway_requests::read_snapshot(&mut *tx).await?;
     let request = requests::get(&mut *tx, scope, &id).await?;
@@ -263,10 +276,11 @@ pub(super) async fn load(
     }
     let encoded = serde_json::to_vec(&(&evidence, &provider_path))
         .map_err(|_| ApiError::Internal("could not encode request trace".into()))?;
-    Ok(Snapshot {
+    let snapshot = Snapshot {
         revision: digest(encoded), observed_at, analysis_available, evidence, provider_path,
         correlation: request.correlation,
-    })
+    };
+    Ok((snapshot, request.client_ref))
 }
 
 #[derive(serde::Deserialize)]

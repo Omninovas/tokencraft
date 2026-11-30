@@ -143,7 +143,7 @@ impl Access {
             || visible.project != expected.project
             || visible.client_ref != expected.client_ref
         {
-            return Err(ApiError::NotFound("request history scope is unavailable".into()));
+            return Err(ApiError::NotFound("request scope is unavailable".into()));
         }
         Ok(())
     }
@@ -173,6 +173,10 @@ impl ReadRecheck<'_> {
             project_id: Some(initial.project.as_str().to_owned()),
         };
         resolve(self.state, caller, scope, permission).await
+    }
+
+    pub(super) async fn confirm(self, scope: RequestScope<'_>, permission: Permission) -> ApiResult<()> {
+        self.authorize(scope, permission).await?.confirm_read_scope(scope)
     }
 }
 

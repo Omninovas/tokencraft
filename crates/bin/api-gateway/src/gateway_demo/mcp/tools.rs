@@ -173,6 +173,21 @@ pub(super) struct History {
     app_ref: Option<String>,
 }
 
+pub(super) struct ScopedRead<T> {
+    output: T,
+    initial: Access,
+    client_ref: Option<String>,
+}
+
+impl<T> ScopedRead<T> {
+    pub(super) fn confirm(self, current: &Access) -> ApiResult<T> {
+        let mut scope = self.initial.scope();
+        scope.client_ref = self.client_ref.as_deref();
+        current.confirm_read_scope(scope)?;
+        Ok(self.output)
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct RequestPage {
     requests: Vec<Status>,
@@ -300,20 +315,24 @@ impl Gateway {
         })
     }
 
-    pub async fn status(&self, grant: &Grant, input: RequestInput) -> ApiResult<Status> {
+    pub(super) async fn load_status(&self, grant: &Grant, input: RequestInput) -> ApiResult<ScopedRead<Status>> {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let request = requests::get(&self.state.pool, access.scope(), &input.request_id).await?;
-        self.status_view(&access, request)
+        let client_ref = request.client_ref.clone();
+        let output = self.status_view(&access, request)?;
+        Ok(ScopedRead { output, initial: access, client_ref })
     }
 
-    pub(super) async fn load_history(&self, grant: &Grant, input: History) -> ApiResult<(RequestPage, Access)> {
+    pub(super) async fn load_history(&self, grant: &Grant, input: History) -> ApiResult<ScopedRead<RequestPage>> {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let mut query = handlers::HistoryQuery::default();
         query.after = input.after;
         query.app_ref = input.app_ref;
         let page = handlers::history(&self.state.pool, access.scope(), &query).await?;
         let requests = page.requests.into_iter().map(|request| self.status_view(&access, request)).collect::<ApiResult<_>>()?;
-        Ok((RequestPage { requests, next_after: page.next_after }, access))
+        let output = RequestPage { requests, next_after: page.next_after };
+        let client_ref = access.scope().client_ref.map(str::to_owned);
+        Ok(ScopedRead { output, initial: access, client_ref })
     }
 
     pub async fn cancel(&self, grant: &Grant, input: RequestInput) -> ApiResult<Status> {
@@ -343,16 +362,18 @@ impl Gateway {
         })
     }
 
-    pub async fn trace(&self, grant: &Grant, input: RequestInput) -> ApiResult<Trace> {
+    pub(super) async fn load_trace(&self, grant: &Grant, input: RequestInput) -> ApiResult<ScopedRead<Trace>> {
         let access = self.access(grant, Permission::ReadRequests).await?;
         let dashboard_url = self.dashboard(&access, &input.request_id)?;
-        let snapshot = debug_trace::load(&self.state.pool, access.scope(), input.request_id, false).await?;
-        Ok(Trace {
+        let (snapshot, client_ref) =
+            debug_trace::load(&self.state.pool, access.scope(), input.request_id, false).await?;
+        let output = Trace {
             dashboard_url,
             revision: snapshot.revision,
             observed_at: snapshot.observed_at,
             evidence: snapshot.evidence,
-        })
+        };
+        Ok(ScopedRead { output, initial: access, client_ref })
     }
 
     pub async fn usage(&self, grant: &Grant, input: usage::UsageQuery) -> ApiResult<usage::UsageReport> {

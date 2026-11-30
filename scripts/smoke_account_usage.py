@@ -51,6 +51,36 @@ def project_fixture_database(directory, settings):
     return sql, lock, waiting
 
 
+def verify_scoped_request_reads(port, reader, visible, other):
+    auth = bearer(reader)
+    request = f"/v1/requests/{visible}"
+    outside = f"/v1/requests/{other}"
+    for route in (request, f"/v1/model-requests/{visible}"):
+        status, headers = call(port, route, 200, headers=auth)
+        assert status["id"] == visible
+        assert_private_response(headers)
+        unchanged, conditional = call(port, route, 304, headers={**auth, "If-None-Match": headers["ETag"]})
+        assert unchanged == b"" and conditional["ETag"] == headers["ETag"]
+        assert_private_response(conditional)
+        _, denied = call(port, route.replace(visible, other), 404, headers=auth)
+        assert_private_response(denied)
+
+    for suffix in ("/events", "/trace", "/trace/otlp", "/trace/baseline"):
+        result, headers = call(port, request + suffix, 200, headers=auth)
+        assert_private_response(headers)
+        _, denied = call(port, outside + suffix, 404, headers=auth)
+        assert_private_response(denied)
+        if suffix == "/events":
+            assert result["id"] == visible and result["events"]
+        elif suffix == "/trace":
+            assert result["evidence"]["request_id"] == visible
+        elif suffix == "/trace/otlp":
+            assert result["resourceSpans"] and visible in str(result)
+        else:
+            assert result["timings"] and other not in result["request_ids"]
+    print("PASS scoped request reads preserve conditional polling, event timelines, traces, and export isolation")
+
+
 def verify_project_credential_authority(port, peer, owner, account, directory, settings):
     sql, lock, waiting = project_fixture_database(directory, settings)
     scope = "?" + urlencode({"account_id": account})
@@ -542,6 +572,7 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         single = get("/v1/usage", owner, **scope, group_by="client",
                      api_key_ref=worker["principal_id"], client_ref="client-a")
         assert single["totals"]["requests"] == 1 and single["groups"][0]["key"] == "client-a"
+        verify_scoped_request_reads(port, separate, first["id"], second["id"])
         scoped = get("/v1/usage", bearer(separate), client_ref="client-a", group_by="api_key")
         assert scoped["totals"]["requests"] == 2
         get("/v1/usage", bearer(separate), 404, client_ref="client-b", group_by="api_key")

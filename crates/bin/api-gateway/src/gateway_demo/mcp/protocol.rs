@@ -254,12 +254,24 @@ impl Tool {
         self, id: ValueId, gateway: &Gateway, settings: &super::Settings, grant: &Grant,
         headers: &HeaderMap, args: &Value,
     ) -> Response {
-        macro_rules! call {
-            ($operation:ident) => {{
+        macro_rules! scoped_read {
+            ($load:ident) => {{
                 let Ok(args) = decode(args) else {
                     return error(Some(id), -32602, "Invalid tool arguments");
                 };
-                tool_result(id, gateway.$operation(grant, args).await)
+                let loaded = match gateway.$load(grant, args).await {
+                    Ok(loaded) => loaded,
+                    Err(error) => return tool_result::<()>(id, Err(error)),
+                };
+                let current = match oauth::reauthenticate(
+                    &gateway.state, settings, headers, grant, Permission::ReadRequests.as_str(),
+                ).await {
+                    Ok(current) => current,
+                    Err(error) => return error,
+                };
+                let result = gateway.access(&current, Permission::ReadRequests).await
+                    .and_then(|access| loaded.confirm(&access));
+                tool_result(id, result)
             }};
         }
         match self {
@@ -289,26 +301,8 @@ impl Tool {
                 let Ok(args) = decode(args) else { return error(Some(id), -32602, "Invalid submission arguments") };
                 mutation_result(id, settings, gateway.submit(settings, grant, args).await)
             }
-            Self::ListRequests => {
-                let Ok(args) = decode(args) else {
-                    return error(Some(id), -32602, "Invalid tool arguments");
-                };
-                let (page, initial) = match gateway.load_history(grant, args).await {
-                    Ok(loaded) => loaded,
-                    Err(error) => return tool_result::<()>(id, Err(error)),
-                };
-                let current = match oauth::reauthenticate(
-                    &gateway.state, settings, headers, grant, Permission::ReadRequests.as_str(),
-                ).await {
-                    Ok(current) => current,
-                    Err(error) => return error,
-                };
-                let result = gateway.access(&current, Permission::ReadRequests).await
-                    .and_then(|access| access.confirm_read_scope(initial.scope()))
-                    .map(|()| page);
-                tool_result(id, result)
-            }
-            Self::GetRequest => call!(status),
+            Self::ListRequests => scoped_read!(load_history),
+            Self::GetRequest => scoped_read!(load_status),
             Self::GetResult => {
                 let Ok(args) = decode(args) else {
                     return error(Some(id), -32602, "Invalid tool arguments");
@@ -326,7 +320,7 @@ impl Tool {
                 };
                 tool_result(id, result)
             }
-            Self::GetTrace => call!(trace),
+            Self::GetTrace => scoped_read!(load_trace),
             Self::Cancel => {
                 let Ok(args) = decode(args) else {
                     return error(Some(id), -32602, "Invalid tool arguments");

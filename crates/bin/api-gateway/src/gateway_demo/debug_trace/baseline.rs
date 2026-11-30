@@ -1,6 +1,6 @@
 use axum::{
     extract::{Path, Query, State},
-    http::header,
+    http::{header, HeaderMap},
     response::IntoResponse,
     Json,
 };
@@ -63,12 +63,14 @@ pub(in crate::gateway_demo) async fn get(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let id = parse_request_id(&raw)?;
     let row = gateway_requests::trace_baseline(&state.pool, access.scope(), &id)
         .await?
         .ok_or_else(|| ApiError::NotFound("request not found".into()))?;
+    access::ReadRecheck { state: &state, headers }.confirm(access.scope(), Permission::ReadRequests).await?;
     let timing = |metric, request_ms, median_ms, samples| TimingComparison {
         metric,
         request_ms,

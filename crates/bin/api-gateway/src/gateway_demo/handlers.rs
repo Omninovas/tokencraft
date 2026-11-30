@@ -5,7 +5,7 @@ use axum::http::{header::LOCATION, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
-use db_queries::gateway_requests::{list_requests, RequestDiagnostic, RequestFilter};
+use db_queries::gateway_requests::{list_requests, RequestDiagnostic, RequestFilter, RequestScope};
 use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
 
@@ -374,7 +374,7 @@ pub async fn detail(
     Path(raw): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let request = scoped_detail(&state, caller, scope, &raw).await?;
+    let request = scoped_detail(&state, caller, scope, &raw, headers.clone()).await?;
     super::polling::status_response(&headers, request.status, &request)
 }
 
@@ -383,9 +383,16 @@ async fn scoped_detail(
     caller: GatewayCaller,
     scope: ScopeQuery,
     raw: &str,
+    headers: HeaderMap,
 ) -> ApiResult<RequestView> {
     let access = access::resolve(state, caller, scope, Permission::ReadRequests).await?;
-    requests::get(&state.pool, access.scope(), &parse_request_id(raw)?).await
+    let request = requests::get(&state.pool, access.scope(), &parse_request_id(raw)?).await?;
+    let actual = RequestScope {
+        client_ref: request.client_ref.as_deref(),
+        ..access.scope()
+    };
+    access::ReadRecheck { state, headers }.confirm(actual, Permission::ReadRequests).await?;
+    Ok(request)
 }
 
 #[utoipa::path(
@@ -403,14 +410,10 @@ pub async fn events(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult<Json<RequestEvents>> {
-    let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
-    let id = parse_request_id(&raw)?;
-    Ok(Json(
-        requests::get(&state.pool, access.scope(), &id)
-            .await?
-            .into_events(),
-    ))
+    let request = scoped_detail(&state, caller, scope, &raw, headers).await?;
+    Ok(Json(request.into_events()))
 }
 
 pub(super) async fn model_detail(
@@ -420,7 +423,7 @@ pub(super) async fn model_detail(
     Path(raw): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
-    let request = scoped_detail(&state, caller, scope, &raw).await?;
+    let request = scoped_detail(&state, caller, scope, &raw, headers.clone()).await?;
     super::polling::status_response(&headers, request.status, &ModelRequestView::from(request))
 }
 
@@ -605,10 +608,7 @@ pub async fn list(
     let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
     let scope = access.for_client(query.client_ref.as_deref())?;
     let page = history(&state.pool, scope, &query).await?;
-    let current = access::ReadRecheck { state: &state, headers }
-        .authorize(scope, Permission::ReadRequests)
-        .await?;
-    current.confirm_read_scope(scope)?;
+    access::ReadRecheck { state: &state, headers }.confirm(scope, Permission::ReadRequests).await?;
     Ok(Json(page))
 }
 

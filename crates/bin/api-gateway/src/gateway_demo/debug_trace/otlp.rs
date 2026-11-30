@@ -2,15 +2,15 @@ use std::collections::HashSet;
 
 use axum::{
     extract::{Path, Query, State},
-    http::header,
+    http::{header, HeaderMap},
     response::IntoResponse,
     Json,
 };
 use serde_json::{json, Value};
 
 use super::{
-    access::{self, GatewayCaller, Permission, ScopeQuery},
-    load, parse_request_id, Snapshot, Timing, Tone,
+    access::{GatewayCaller, ScopeQuery},
+    load_authorized, Snapshot, Timing, Tone,
 };
 use crate::{
     error::{ApiError, ApiResult},
@@ -34,11 +34,11 @@ pub(in crate::gateway_demo) async fn download(
     caller: GatewayCaller,
     Query(scope): Query<ScopeQuery>,
     Path(raw): Path<String>,
+    headers: HeaderMap,
 ) -> ApiResult<impl IntoResponse> {
-    let access = access::resolve(&state, caller, scope, Permission::ReadRequests).await?;
-    let id = parse_request_id(&raw)?;
+    let snapshot = load_authorized(&state, caller, scope, &raw, headers).await?;
+    let id = &snapshot.evidence.request_id;
     let filename = format!("attachment; filename=\"tokencraft-{id}-otel.json\"");
-    let snapshot = load(&state.pool, access.scope(), id, false).await?;
     let payload = encode(&snapshot)?;
     Ok((
         [
