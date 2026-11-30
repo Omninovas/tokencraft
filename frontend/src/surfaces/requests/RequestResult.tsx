@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { ArtifactButton } from "@/components/ArtifactButton";
+import { ArtifactImagePreview } from "@/components/ArtifactImagePreview";
 import { Button } from "@/components/ui";
-import { API_BASE_URL, ApiError } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { parseRetentionDeadline, scheduleDeadline } from "@/lib/deadline";
 import { withProject, type ProjectScope } from "@/lib/gateway";
 import { comparisonApi, errorMessage, type ProviderAudio, type ProviderResult, type ProviderVideo } from "@/surfaces/comparison/api";
@@ -77,14 +78,17 @@ export function RequestResult({ scope, id, expiresAt, autoLoad = false }: {
       {result && ("images" in result ? (
         <ul className={autoLoad ? "grid gap-3 sm:grid-cols-2" : "space-y-1 border border-border p-3 text-xs"}>
           {result.images.map((image, index) => {
-            const path = image.artifact && artifactPath(id, image.artifact.slot, scope);
-            const url = path ? API_BASE_URL + path : image.url;
+            const artifact = image.artifact;
+            const path = artifact && artifactPath(id, artifact.slot, scope);
+            const alt = `Generated image ${index + 1}`;
             return <li key={path ?? index} className={autoLoad ? "min-w-0 overflow-hidden rounded-lg border border-border bg-surface2/50" : ""}>
-              {autoLoad && <img className="max-h-80 w-full bg-surface2 object-contain" src={url} alt={`Generated image ${index + 1}`} loading="lazy" />}
+              {autoLoad && (artifact && path ? <ArtifactImagePreview key={artifact.sha256} path={path}
+                reference={artifact} contentType={image.content_type} alt={alt} />
+                : <img className="max-h-80 w-full bg-surface2 object-contain" src={image.url} alt={alt} loading="lazy" />)}
               <div className={autoLoad ? "flex flex-wrap items-center justify-between gap-2 p-3 text-xs" : "flex flex-wrap gap-2"}>
-                {image.artifact && path ? <ArtifactButton path={path} label={`Download image ${index + 1}`}
-                  filename="tokencraft-image" reference={image.artifact} contentType={image.content_type} />
-                  : <a href={url} target="_blank" rel="noopener noreferrer" className="font-medium text-brand hover:underline">
+                {artifact && path ? <ArtifactButton path={path} label={`Download image ${index + 1}`}
+                  filename="tokencraft-image" reference={artifact} contentType={image.content_type} />
+                  : <a href={image.url} target="_blank" rel="noopener noreferrer" className="font-medium text-brand hover:underline">
                     Open image {index + 1}
                   </a>}
                 <span className="text-muted">{image.width} × {image.height} · {image.content_type}</span>

@@ -160,6 +160,17 @@ try {
     await page.getByRole('button', { name: 'Run model', exact: true }).click();
     const recover = page.getByRole('button', { name: 'Recover receipt', exact: true });
     await recover.waitFor();
+    const artifactReads = [];
+    let retryAt;
+    await page.route((url) => url.pathname === `/v1/model-requests/${requestId}/artifacts/0`, (route) => {
+      const request = route.request();
+      artifactReads.push({ url: request.url(), method: request.method(), time: Date.now() });
+      if (artifactReads.length === 1) {
+        retryAt = Date.now() + 1_000;
+        return route.fulfill({ status: 503, headers: { 'Retry-After': '1', 'Cache-Control': 'no-store' } });
+      }
+      return route.continue();
+    });
     const pendingReceipts = () => page.evaluate(() => Object.entries(sessionStorage)
       .filter(([name]) => name.startsWith('tokencraft:model-submission:'))
       .map(([, value]) => JSON.parse(value)));
@@ -187,7 +198,14 @@ try {
       assert.equal(checkedScope.get('project_id'), scope.get('project_id'));
       assert.equal(checked.headers()['tokencraft-request-id'], requestId);
     }
-    await page.getByRole('img', { name: 'Generated image 1' }).waitFor();
+    await page.getByRole('status').filter({ hasText: 'Preview is busy.' }).waitFor();
+    const preview = page.getByRole('img', { name: 'Generated image 1' });
+    await preview.evaluate((image) => image.decode());
+    assert.match(await preview.getAttribute('src'), /^blob:/);
+    assert.equal(artifactReads.length, 2);
+    assert.equal(artifactReads[0].url, artifactReads[1].url);
+    assert.ok(artifactReads[1].time >= retryAt - 25);
+    assert.ok(artifactReads.every((read) => read.method === 'GET'));
     assert.equal(wires.length, replayInPlace ? 2 : 1);
     if (replayInPlace) assert.deepEqual(wires[0], wires[1]);
     assert.deepEqual(await pendingReceipts(), []);
@@ -195,6 +213,8 @@ try {
       page.waitForEvent('download'), page.getByRole('button', { name: 'Download image 1' }).click(),
     ]);
     assert.deepEqual(await readFile(await download.path()), await readFile('fixture.png'));
+    assert.equal(artifactReads.length, 3);
+    assert.equal(artifactReads[2].url, artifactReads[0].url);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
     await page.getByRole('link', { name: 'Open in Requests' }).click();
     const trace = page.getByRole('region', { name: 'Request trace' });
@@ -206,7 +226,7 @@ try {
     const supplier = await fetch(`http://127.0.0.1:${supplierPort}/stats`).then((response) => response.json());
     assert.deepEqual(supplier.submissions.filter((item) => item.prompt === prompt), [{ account: 'customer', prompt }]);
     const recovery = replayInPlace ? 'same-key replay' : 'read-only recovery after reload';
-    console.log(`PASS ${viewport.width}px connected offer, ${recovery}, image download, and funded request history`);
+    console.log(`PASS ${viewport.width}px connected offer, ${recovery}, busy image preview recovery, image download, and funded request history`);
     if (viewport.width === 1440) {
       await page.goto(`${origin}/playground?${scope}&model=personal_chat`);
       const payment = page.getByLabel('Payment');
