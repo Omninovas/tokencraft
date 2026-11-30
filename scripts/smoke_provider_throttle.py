@@ -476,7 +476,7 @@ def verify_claim_contention(gateway, directory, settings, session, account, proj
             with connector.lock:
                 connector.jobs.update([held["id"], healthy["id"]])
             if lane == "saturated polling":
-                # The scheduler's bounded prefix includes these due rows, then its full search excludes their terminal requests.
+                # Only the full search reaches the two live requests behind the terminal rows.
                 query("""
                     WITH fillers AS (
                         INSERT INTO gateway_requests (id, account_id, project_id, actor_id, idempotency_digest,
@@ -485,14 +485,14 @@ def verify_claim_contention(gateway, directory, settings, session, account, proj
                         SELECT 'req_' || lpad(n::text, 26, '0'), r.account_id, r.project_id, 'claim-filler',
                             encode(sha256(convert_to(n::text, 'UTF8')), 'hex'),
                             r.intent_digest, r.model, r.offer_id, r.provider, r.adapter, r.quote, 0,
-                            statement_timestamp() - interval '4 seconds', statement_timestamp() - interval '2 seconds'
-                        FROM gateway_requests r CROSS JOIN generate_series(1, 63) n WHERE r.id = :'healthy'
+                            statement_timestamp() - interval '12 seconds', statement_timestamp() - interval '2 seconds'
+                        FROM gateway_requests r CROSS JOIN generate_series(1, 1024) n WHERE r.id = :'healthy'
                         RETURNING id
                     )
                     INSERT INTO gateway_provider_runs (request_id, binding_digest, upstream_model, upstream_handle,
                         accepted_at, poll_after, poll_deadline, queue_state)
                     SELECT f.id, p.binding_digest, p.upstream_model, f.id,
-                        statement_timestamp() - interval '4 seconds', statement_timestamp() - interval '1 second',
+                        statement_timestamp() - interval '11 seconds', statement_timestamp() - interval '10 seconds',
                         statement_timestamp() + interval '1 minute', 'in_queue'
                     FROM fillers f CROSS JOIN gateway_provider_runs p WHERE p.request_id = :'healthy'
                 """, healthy=healthy["id"])

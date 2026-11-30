@@ -35,10 +35,9 @@ pub async fn claim_queue_poll(
     let Some(mut tx) = lane.begin(pool).await? else {
         return Ok(None);
     };
-    // A small ordered probe lets PostgreSQL use the schedule index even
-    // when it overestimates the number of due rows. If the probe fills,
-    // use the full eligible set to preserve fairness across projects. Lock both
-    // rows before updating the lease so one busy provider run cannot hold the lane.
+    // A bounded index probe covers short bursts without scanning all active requests.
+    // When it fills, rank the full eligible set to preserve fairness across projects.
+    // Lock both rows so one busy provider run cannot hold the lane.
     let poll = sqlx::query_as!(
         ClaimedQueuePoll,
         r#"WITH prefix AS MATERIALIZED (
@@ -48,10 +47,10 @@ pub async fn claim_queue_poll(
                AND greatest(p.poll_after, p.poll_retry_after, p.lease_until) <= statement_timestamp()
                AND p.poll_deadline > statement_timestamp()
              ORDER BY p.binding_digest, greatest(p.poll_after, p.poll_retry_after, p.lease_until), p.request_id
-             LIMIT 65
+             LIMIT 1024
            ), saturated AS MATERIALIZED (
-             SELECT count(*) = 65 AS full_queue FROM prefix
-           ), ranked_prefix AS MATERIALIZED (
+             SELECT count(*) = 1024 AS full_queue FROM prefix
+           ), ranked_prefix AS (
              SELECT p.request_id, p.poll_after, r.sid,
                     coalesce(q.turn, 0) AS turn
              FROM prefix p
