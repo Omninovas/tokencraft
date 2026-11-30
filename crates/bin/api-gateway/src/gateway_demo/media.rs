@@ -307,9 +307,9 @@ async fn run(gateway: &MediaGateway, request: Request) -> ApiResult<Response> {
         admission.validate_prompts()?;
         let scope = access.for_client(admission.client_ref.as_deref())?;
         admission.input.normalize()?;
-        super::operation_assets::verify(pool, scope, &access, admission.input.operation.as_mut()).await?;
         let providers = gateway.providers.as_deref();
         let mut quote = gateway.read_capacity.routing(pool, async |connection| {
+            super::operation_assets::verify_in(&mut *connection, scope, &access, admission.input.operation.as_mut()).await?;
             let policies = Policies::load(&mut *connection, scope).await?;
             if let QuoteSelection::Advised(selection) = &admission.selection {
                 selection.validate_policy(&policies)?;

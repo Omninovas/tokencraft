@@ -80,37 +80,29 @@ pub(super) async fn preview(
     let access = access::resolve(&state, caller, query, Permission::ReadRequests).await?;
     let id = parse_request_id(&raw)?;
 
-    let request = reads.routing(&state.pool, async |connection| {
-        requests::get(connection, access.scope(), &id).await
-    }).await?;
-    let scope = RequestScope {
-        client_ref: request.client_ref.as_deref(),
-        ..access.scope()
-    };
-    let recorded = request.quote;
-    let profile = recorded.profile.unwrap_or_default();
-    let mut input = recorded.input.clone();
-    if let Some(cap) = options.max_total_usd_nanos {
-        input.max_total_usd_nanos = Some(cap);
-    }
-    if let Some(order) = options.preferred_providers {
-        input.preferred_providers = Some(order);
-    }
-    let recheck = ReadRecheck { state: &state, headers };
-    match super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await {
-        Ok(()) => {}
-        Err(ApiError::NotFound(_)) => {
-            recheck.confirm(scope, Permission::ReadRequests).await?;
-            return Ok(Json(RoutePreview {
+    let catalog = catalog.current();
+    let (client_ref, preview) = reads.routing(&state.pool, async |connection| {
+        let request = requests::get(&mut *connection, access.scope(), &id).await?;
+        let client_ref = request.client_ref;
+        let scope = RequestScope { client_ref: client_ref.as_deref(), ..access.scope() };
+        let recorded = request.quote;
+        let profile = recorded.profile.unwrap_or_default();
+        let mut input = recorded.input.clone();
+        if let Some(cap) = options.max_total_usd_nanos {
+            input.max_total_usd_nanos = Some(cap);
+        }
+        if let Some(order) = options.preferred_providers {
+            input.preferred_providers = Some(order);
+        }
+        match super::operation_assets::verify_in(&mut *connection, scope, &access, input.operation.as_mut()).await {
+            Ok(()) => {}
+            Err(ApiError::NotFound(_)) => return Ok((client_ref, RoutePreview {
                 observed_at: Utc::now(), recorded, current: None,
                 unavailable_reason: Some(UnavailableReason::WorkloadUnavailable),
-            }));
+            })),
+            Err(error) => return Err(error),
         }
-        Err(error) => return Err(error),
-    }
 
-    let catalog = catalog.current();
-    let (current, unavailable_reason) = reads.routing(&state.pool, async |connection| {
         let policies = Policies::load(&mut *connection, scope).await?;
         let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
             scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
@@ -127,7 +119,7 @@ pub(super) async fn preview(
                 catalog.scoped_quote(input, scope, &policies, &availability, target)
             }
         };
-        match current {
+        let (current, unavailable_reason) = match current {
             Ok(quote) => {
                 let mut quote = route_performance::rank(&mut *connection, scope, &catalog, providers.as_deref(), quote)
                     .await?;
@@ -135,25 +127,22 @@ pub(super) async fn preview(
                 quote.image_edit = recorded.image_edit;
                 quote.chat_options = recorded.chat_options;
                 quote.include_alternatives();
-                Ok((Some(quote.into_preview()), None))
+                (Some(quote.into_preview()), None)
             }
-            Err(ApiError::NotFound(_)) => Ok((
+            Err(ApiError::NotFound(_)) => (
                 None,
                 Some(if recorded.pinned_offer_id.is_some() {
                     UnavailableReason::PinnedOfferUnavailable
                 } else {
                     UnavailableReason::WorkloadUnavailable
                 }),
-            )),
-            Err(error) => Err(error),
-        }
+            ),
+            Err(error) => return Err(error),
+        };
+        let preview = RoutePreview { observed_at: Utc::now(), recorded, current, unavailable_reason };
+        Ok((client_ref, preview))
     }).await?;
-    recheck.confirm(scope, Permission::ReadRequests).await?;
-    let preview = RoutePreview {
-        observed_at: Utc::now(),
-        recorded,
-        current,
-        unavailable_reason,
-    };
+    let scope = RequestScope { client_ref: client_ref.as_deref(), ..access.scope() };
+    ReadRecheck { state: &state, headers }.confirm(scope, Permission::ReadRequests).await?;
     Ok(Json(preview))
 }

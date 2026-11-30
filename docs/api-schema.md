@@ -51,7 +51,7 @@ Signed quotes bind the resolved account, project, and client reference. With a s
 
 ### Compare and approve offers
 
-Scoped quotes and routing previews return `503 routing_evidence_busy` with `Retry-After` when the live evidence read reaches its budget. Retry with the same inputs and scope. The gateway evaluates the current evidence before issuing a signed quote.
+Scoped quotes, routing previews, and asset metadata endpoints return `503 routing_evidence_busy` with `Retry-After` when their read reaches its budget. Retry with the same inputs and scope. For asset-backed quotes, the gateway reads asset metadata and routing evidence in the same snapshot before issuing a signed quote.
 
 Quotes may include a community `model_rating`. A quote still returns when the optional rating lookup is busy. Public review pages and reads of your own review return `503 model_reviews_busy` with a `Retry-After` header when their database budget is exhausted. Retry the same review cursor after that delay.
 

@@ -6,12 +6,13 @@ use serde::Serialize;
 use std::{sync::Arc, time::Duration};
 use utoipa::ToSchema;
 
-use super::access::{self, parse_id, Access, GatewayCaller, Permission, ScopeQuery};
+use super::access::{self, parse_id, Access, GatewayCaller, Permission, ReadRecheck, ScopeQuery};
 use super::artifacts::{self, ScopedDownload};
 use super::capabilities::{AssetReference, AssetSource, Dimensions, InputKind, InputMetadata, OperationInput, OperationKind};
 use super::catalog::digest;
 use super::handlers::single_header;
 use super::providers::{connector::ConnectorAsset, ProviderRuntime};
+use super::read_capacity::ReadCapacity;
 use super::CLIENT_REF;
 use crate::{error::{ApiError, ApiResult}, state::AppState};
 
@@ -107,18 +108,25 @@ pub(super) async fn upload(
         (status = 200, description = "Private asset metadata.", body = UploadReceipt,
             headers(("Cache-Control" = String, description = "Private, no-store."))),
         (status = 404, description = "Asset unavailable or expired in this scope.", body = crate::error::GatewayError),
+        (status = 503, description = "Asset metadata is busy. Retry the same read.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse))
 )]
 pub(super) async fn metadata(
     State(state): State<AppState>,
+    Extension(reads): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
     Path(asset_id): Path<String>,
     headers: HeaderMap,
 ) -> ApiResult<Json<UploadReceipt>> {
     let access = access::resolve(&state, caller, query, Permission::SubmitRequests).await?;
-    let scope = access.for_client(single_header(&headers, CLIENT_REF)?)?;
-    let (id, asset) = scoped_upload(&state.pool, scope, &asset_id, false).await?;
+    let client_ref = single_header(&headers, CLIENT_REF)?.map(str::to_owned);
+    let scope = access.for_client(client_ref.as_deref())?;
+    let (id, asset) = reads.routing(&state.pool, async |connection| {
+        scoped_upload(connection, scope, &asset_id, false).await
+    }).await?;
+    ReadRecheck { state: &state, headers }.confirm(scope, Permission::SubmitRequests).await?;
     Ok(Json(UploadReceipt {
         id,
         content_type: asset.content_type,
@@ -179,19 +187,26 @@ pub(super) struct ArtifactInputMetadata {
         ("slot" = i16, Path, description = "Artifact slot."),
         ("X-TokenCraft-Client-Ref" = Option<String>, Header, description = "Authorized client reference.")),
     responses((status = 200, description = "Reusable artifact metadata.", body = ArtifactInputMetadata),
+        (status = 503, description = "Artifact metadata is busy. Retry the same read.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
         (status = "default", response = super::RequestErrorResponse))
 )]
 pub(super) async fn artifact_metadata(
     State(state): State<AppState>,
+    Extension(reads): Extension<ReadCapacity>,
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
     Path((raw, slot)): Path<(String, i16)>,
     headers: HeaderMap,
 ) -> ApiResult<Json<ArtifactInputMetadata>> {
     let access = access::resolve(&state, caller, query, Permission::ReadRequests).await?;
-    let scope = access.for_client(single_header(&headers, CLIENT_REF)?)?;
+    let client_ref = single_header(&headers, CLIENT_REF)?.map(str::to_owned);
+    let scope = access.for_client(client_ref.as_deref())?;
     let id = parse_id(&raw, "asset request_id")?;
-    let record = input_artifact(&state.pool, scope, &id, slot).await?;
+    let record = reads.routing(&state.pool, async |connection| {
+        input_artifact(connection, scope, &id, slot).await
+    }).await?;
+    ReadRecheck { state: &state, headers }.confirm(scope, Permission::ReadRequests).await?;
     Ok(Json(ArtifactInputMetadata {
         content_type: record.content_type,
         byte_length: record.byte_length,
@@ -201,18 +216,18 @@ pub(super) async fn artifact_metadata(
     }))
 }
 
-async fn input_artifact(
-    pool: &db::PgPool, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16,
+async fn input_artifact<'db>(
+    executor: impl sqlx::PgExecutor<'db>, scope: RequestScope<'_>, request: &GatewayRequestId, slot: i16,
 ) -> ApiResult<stored_artifacts::InputArtifactMetadata> {
-    stored_artifacts::input_metadata(pool, scope, request, slot).await?
+    stored_artifacts::input_metadata(executor, scope, request, slot).await?
         .ok_or_else(|| ApiError::NotFound("request artifact is unavailable or expired".into()))
 }
 
-async fn scoped_upload(
-    pool: &db::PgPool, scope: RequestScope<'_>, id: &str, with_payload: bool,
+async fn scoped_upload<'db>(
+    executor: impl sqlx::PgExecutor<'db>, scope: RequestScope<'_>, id: &str, with_payload: bool,
 ) -> ApiResult<(GatewayAssetId, stored_uploads::Asset)> {
     let id = parse_id(id, "asset id")?;
-    let record = stored_uploads::read(pool, scope, &id, with_payload).await?
+    let record = stored_uploads::read(executor, scope, &id, with_payload).await?
         .ok_or_else(|| ApiError::NotFound("asset is unavailable or expired".into()))?;
     Ok((id, record))
 }
@@ -227,18 +242,41 @@ pub(super) async fn verify(
         return Ok(());
     };
     operation.validate()?;
+    let mut connection = pool.acquire().await?;
+    verify_inputs(&mut connection, scope, access, operation).await
+}
+
+pub(super) async fn verify_in(
+    connection: &mut sqlx::PgConnection,
+    scope: RequestScope<'_>,
+    access: &Access,
+    operation: Option<&mut OperationInput>,
+) -> ApiResult<()> {
+    let Some(operation) = operation.filter(|operation| !operation.assets.is_empty()) else {
+        return Ok(());
+    };
+    operation.validate()?;
+    verify_inputs(connection, scope, access, operation).await
+}
+
+async fn verify_inputs(
+    connection: &mut sqlx::PgConnection,
+    scope: RequestScope<'_>,
+    access: &Access,
+    operation: &mut OperationInput,
+) -> ApiResult<()> {
     let mut verified = Vec::new();
     let mut total = 0usize;
     for asset in &operation.assets {
         let (media_type, byte_length, dimensions) = match &asset.source {
             AssetSource::Upload { id } => {
-                let (_, upload) = scoped_upload(pool, scope, id, false).await?;
+                let (_, upload) = scoped_upload(&mut *connection, scope, id, false).await?;
                 (upload.content_type, upload.byte_length, dimensions(upload.image_width, upload.image_height))
             }
             AssetSource::Artifact { request_id, slot } => {
                 require_asset_read(access)?;
                 let id = parse_id(request_id, "asset request_id")?;
-                let artifact = input_artifact(pool, scope, &id, *slot).await?;
+                let artifact = input_artifact(&mut *connection, scope, &id, *slot).await?;
                 (artifact.content_type, artifact.byte_length, dimensions(artifact.image_width, artifact.image_height))
             }
         };

@@ -91,11 +91,11 @@ pub async fn scoped_quote(
         route_performance::require_evidence_access(access.can_read_requests)?;
     }
     let scope = access.for_client(query.client_ref.as_deref())?;
-    super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await?;
-    super::chat_input::validate_scoped_asset_quote(&input)?;
     let catalog = catalog.current();
     let target = query.pinned_offer_id.as_deref().map_or(QuoteTarget::Any, QuoteTarget::Offer);
     let mut quote = reads.routing(&state.pool, async |connection| {
+        super::operation_assets::verify_in(&mut *connection, scope, &access, input.operation.as_mut()).await?;
+        super::chat_input::validate_scoped_asset_quote(&input)?;
         let policies = Policies::load(&mut *connection, scope).await?;
         let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
             scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,
@@ -198,10 +198,10 @@ pub(super) async fn scoped_model_quote(
     input.model = public_model_id(&input.model).to_owned();
     let access = query.resolve(&state, caller).await?;
     let scope = access.for_client(query.client_ref.as_deref())?;
-    super::operation_assets::verify(&state.pool, scope, &access, input.operation.as_mut()).await?;
-    super::chat_input::validate_scoped_asset_quote(&input)?;
     let catalog = catalog.current();
     let mut quote = reads.routing(&state.pool, async |connection| {
+        super::operation_assets::verify_in(&mut *connection, scope, &access, input.operation.as_mut()).await?;
+        super::chat_input::validate_scoped_asset_quote(&input)?;
         let policies = Policies::load(&mut *connection, scope).await?;
         let availability = RouteAvailability::load(&mut *connection, AvailabilityInput {
             scope, catalog: &catalog, providers: providers.as_deref(), quote: &input, policies: &policies,

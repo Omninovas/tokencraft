@@ -1430,6 +1430,26 @@
               }
             }
           },
+          "503": {
+            "description": "Asset metadata is busy. Retry the same read.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
+          },
           "default": {
             "$ref": "#/components/responses/RequestErrorResponse"
           }
@@ -7191,6 +7211,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ArtifactInputMetadata"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Artifact metadata is busy. Retry the same read.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
                 }
               }
             }

@@ -2,6 +2,7 @@
 
 import argparse
 from base64 import b64encode
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from datetime import datetime
 from hashlib import sha256
@@ -17,11 +18,13 @@ from urllib.parse import unquote, urlsplit
 import wave
 from zlib import crc32
 
+from smoke_cell_faults import eventually
 from smoke_connector_recovery import fixture_png, wait_for_status
 from smoke_multimodal_chat import post_stream
+from smoke_provider_credentials import credential_denial_while_waiting, credential_fixture_database
 from postgres_tools import postgres_bin
 from smoke_workflow_contract import (
-    CALLER_CONTEXT, ROOT, call, command, loopback_port, ready, rehearse, service, wait_for_run,
+    CALLER_CONTEXT, ROOT, assert_private_response, call, command, loopback_port, ready, rehearse, service, wait_for_run,
 )
 
 
@@ -366,7 +369,56 @@ def verify_image_edit(port, directory, shared, other_client, session, account, s
     print("PASS maximum-size PNG and escaped prompt survive worker restart, scoped replay, and source cleanup")
 
 
-def verify_asset_chain(port, directory, shared, client_b, session, account, settings):
+def verify_input_read_budget(port, account, session, db, hold, table, reads):
+    def waiting():
+        return int(db("""
+            SELECT count(*) FROM pg_locks WHERE relation = :'table'::regclass
+              AND mode = 'AccessShareLock' AND NOT granted
+        """, table=table))
+
+    def request(read, expected):
+        method, path, payload, headers = read
+        return call(port, path, expected, method=method, body=payload, headers=headers, timeout=4)
+
+    with ThreadPoolExecutor(max_workers=10) as clients:
+        with hold(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"):
+            pending = [clients.submit(request, read, 503) for read in reads[:2]]
+            eventually(lambda: waiting() >= 2, "both routing slots to reach the asset table", timeout=2)
+            pending.extend(clients.submit(request, reads[index % len(reads)], 503) for index in range(2, 10))
+            for _ in range(5):
+                assert waiting() == 2
+                sleep(0.03)
+            call(port, f"/v1/projects?account_id={account}", 200, headers=session, timeout=2)
+            for response in pending:
+                body, headers = response.result(timeout=4)
+                assert body["error"]["code"] == "routing_evidence_busy"
+                assert not {"id", "recorded", "current", "candidates", "sha256"} & body.keys()
+                assert headers["Retry-After"] == "2"
+                assert_private_response(headers)
+
+    for read in reads:
+        request(read, 200)
+
+
+def verify_input_metadata_permissions(port, account, project, session, db, hold, sources):
+    keys = f"/v1/projects/{project}"
+    query = f"?account_id={account}"
+    for table, marker, path in sources:
+        key, _ = call(port, keys + "/service-principals" + query, 201, method="POST", headers=session,
+                      body={"name": "Metadata reader", "client_ref": "studio_a",
+                            "scopes": ["requests:read", "requests:submit"]})
+        caller = {"Authorization": "Bearer " + key["token"]}
+        call(port, path, 200, headers=caller)
+        revoked = credential_denial_while_waiting(
+            db, hold(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"), marker,
+            lambda: call(port, path, 401, headers=caller, timeout=4),
+            lambda: call(port, keys + f"/keys/{key['id']}" + query, 204, method="DELETE", headers=session),
+            "unauthorized",
+        )
+        assert "sha256" not in revoked and "byte_length" not in revoked
+
+
+def verify_asset_chain(port, directory, shared, client_b, session, account, project, settings):
     source = (directory / "edit-source.png").read_bytes()
     checksum = sha256(source).hexdigest()
     upload_headers = {
@@ -422,6 +474,22 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, sett
     assert image_quote["candidates"][0]["applied_output"] == {
         "format": "png", "dimensions": {"width": 1024, "height": 1024}}
     image = submit(image_quote, "Edit the uploaded reference", "asset-chain-image", "image_prompt")
+    db, hold = credential_fixture_database(directory, settings)
+    preview_path = f"/v1/requests/{image['id']}/route-preview"
+    media_dry_run = {
+        "task": "image_edit", "model": edit["model"], "prompt": "Preview the edit", "dry_run": True,
+        "count": 1, "aspect_ratio": "1:1", "operation": edit["operation"],
+    }
+    verify_input_read_budget(port, account, session, db, hold, "gateway_assets", (
+        ("POST", "/v1/quotes/scoped?client_ref=studio_a", edit, shared),
+        ("POST", "/v1/catalog/quotes/scoped?client_ref=studio_a", edit, shared),
+        ("POST", "/v1/image", media_dry_run, scoped_headers),
+        ("POST", preview_path, {}, shared),
+        ("GET", metadata_path, None, scoped_headers),
+    ))
+    verify_input_metadata_permissions(port, account, project, session, db, hold, (
+        ("gateway_assets", "FROM gateway_assets", metadata_path),
+    ))
     receipt_url = "/v1/requests/receipt"
     receipt_headers = {**shared, "Idempotency-Key": "asset-chain-image"}
     recovered, recovered_headers = call(port, receipt_url, 200, headers=receipt_headers)
@@ -450,6 +518,9 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, sett
     quote(edit, status=404)
     expired, expired_headers = call(port, metadata_path, 404, headers=scoped_headers)
     assert expired == wrong_client and expired_headers["Cache-Control"] == "private, no-store"
+    preview, _ = call(port, preview_path, 200, method="POST", body={}, headers=shared)
+    assert preview["current"] is None and preview["unavailable_reason"] == "workload_unavailable"
+    assert preview["recorded"]["selected_offer_id"] == image_quote["selected_offer_id"]
     print("PASS scoped upload metadata verifies image dimensions, repairs an existing receipt and denies other scopes")
     wait_for_status(port, image, shared, "succeeded", 20)
     assert image == submit(image_quote, "Edit the uploaded reference", "asset-chain-image", "image_prompt", status=200)
@@ -462,6 +533,17 @@ def verify_asset_chain(port, directory, shared, client_b, session, account, sett
                  {"kind": "first_frame", "source": {"type": "artifact", "request_id": image["id"], "slot": 0}}],
                  "output": {"style": "anime", "format": "mp4"}}}
     quote(video, "studio_b", status=404)
+    artifact_metadata_path = f"/v1/requests/{image['id']}/artifacts/0/metadata"
+    verify_input_read_budget(port, account, session, db, hold, "gateway_artifacts", (
+        ("POST", "/v1/quotes/scoped?client_ref=studio_a", video, shared),
+        ("POST", "/v1/catalog/quotes/scoped?client_ref=studio_a", video, shared),
+        ("GET", artifact_metadata_path, None, scoped_headers),
+    ))
+    verify_input_metadata_permissions(port, account, project, session, db, hold, (
+        ("gateway_artifacts", "FROM gateway_artifacts a JOIN gateway_requests r", artifact_metadata_path),
+    ))
+    print("PASS upload and artifact metadata reads rechecked project keys before delivery")
+    print("PASS asset-backed quotes, saved previews, and metadata stayed within two slots and recovered after both table stalls")
     video_quote = quote(video)
     assert video_quote["selected_offer_id"] == "fal_pixverse_v6_image_to_video"
     selected = video_quote["candidates"][0]
@@ -1163,7 +1245,9 @@ def verify(gateway, directory, settings, session, account, project, *, asset_cha
         workers.close()
         verify_image_edit(port, directory, shared, client_b, session, account, settings, start_worker)
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 8, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
-        primary_source, image_source = verify_asset_chain(port, directory, shared, client_b, session, account, settings)
+        primary_source, image_source = verify_asset_chain(
+            port, directory, shared, client_b, session, account, project, settings,
+        )
         assert call(supplier_port, "/counts", 200)[0] == {"fal": 10, "kinovi": 1, "openrouter": 3, "kinovi_throttles": 2}
         if asset_chain_sdk is not None:
             command(
