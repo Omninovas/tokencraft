@@ -76,6 +76,7 @@ pub struct DueArchive {
     pub media: bool,
     pub input: Vec<u8>,
     pub output: Option<Vec<u8>>,
+    pub claim_until: DateTime<Utc>,
 }
 
 pub async fn claim_archive(
@@ -98,24 +99,57 @@ pub async fn claim_archive(
     .await?;
     let Some(request) = request else { return Ok(None) };
 
-    // A prior worker may have sealed or deferred this job before we got the request lock.
-    // Read it by primary key before checking the current schedule.
+    // Recheck the schedule after taking the request lock. Persist the claim before
+    // fetching storage objects so removal and expiry can proceed during reads.
     sqlx::query_as!(
         DueArchive,
-        r#"SELECT c.request_id, c.input AS "input!", p.response_payload AS "output?",
-                  (r.adapter = 'connector_queue') AS "media!"
-           FROM (SELECT * FROM gateway_content_history WHERE request_id = $1 LIMIT 1) c
-           JOIN gateway_requests r ON r.id = c.request_id
-           JOIN gateway_provider_runs p ON p.request_id = c.request_id
-           WHERE c.target = $2 AND c.archive_at IS NOT NULL
-             AND c.input IS NOT NULL AND c.digest IS NULL AND c.purged_at IS NULL
-             AND c.purge_requested_at IS NULL AND r.content_removed_at IS NULL
-             AND greatest(c.archive_at, c.retry_at) <= statement_timestamp() AND c.expires_at > statement_timestamp()"#,
+        r#"UPDATE gateway_content_history c
+           SET retry_at = statement_timestamp() + interval '5 minutes'
+           FROM gateway_requests r, gateway_provider_runs p
+           WHERE c.request_id = $1 AND r.id = c.request_id AND p.request_id = c.request_id
+             AND c.target = $2 AND c.archive_at IS NOT NULL
+             AND c.input IS NOT NULL AND c.digest IS NULL
+             AND c.purged_at IS NULL AND c.purge_requested_at IS NULL AND r.content_removed_at IS NULL
+             AND greatest(c.archive_at, c.retry_at) <= statement_timestamp() AND c.expires_at > statement_timestamp()
+           RETURNING c.request_id, c.input AS "input!", p.response_payload AS "output?",
+                     (r.adapter = 'connector_queue') AS "media!", c.retry_at AS "claim_until!""#,
         request,
         target,
     )
     .fetch_optional(&mut **tx)
     .await
+}
+
+/// Fence an object write or archive commit against removal, expiry, and other seal workers.
+pub async fn lock_archive_claim(
+    tx: &mut Transaction<'_, Postgres>,
+    target: &str,
+    job: &DueArchive,
+) -> sqlx::Result<bool> {
+    let locked = sqlx::query_scalar!(
+        "SELECT id FROM gateway_requests WHERE id = $1 AND content_removed_at IS NULL FOR UPDATE SKIP LOCKED",
+        job.request_id,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    if locked.is_none() {
+        return Ok(false);
+    }
+
+    // Use a fresh snapshot after locking the request, as a previous owner or an
+    // administrator may have changed the history row before the lock was acquired.
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM gateway_content_history
+               WHERE request_id = $1 AND target = $2 AND retry_at = $3
+                 AND archive_at <= clock_timestamp() AND expires_at > clock_timestamp()
+                 AND retry_at > clock_timestamp() AND input IS NOT NULL AND digest IS NULL
+                 AND purged_at IS NULL AND purge_requested_at IS NULL
+           ) AS "owned!""#,
+        job.request_id,
+        target,
+        job.claim_until,
+    ).fetch_one(&mut **tx).await
 }
 
 pub async fn archived(
@@ -137,11 +171,16 @@ pub async fn archived(
     Ok(())
 }
 
-pub async fn defer(tx: &mut Transaction<'_, Postgres>, id: &str) -> sqlx::Result<()> {
-    sqlx::query!(
-        "UPDATE gateway_content_history SET retry_at = statement_timestamp() + interval '1 minute' WHERE request_id = $1", id,
-    ).execute(&mut **tx).await?;
-    Ok(())
+pub async fn defer_archive(pool: &PgPool, target: &str, job: &DueArchive) -> sqlx::Result<bool> {
+    let result = sqlx::query!(
+        "UPDATE gateway_content_history SET retry_at = statement_timestamp() + interval '1 minute'
+         WHERE request_id = $1 AND target = $2 AND retry_at = $3 AND retry_at > statement_timestamp()
+           AND input IS NOT NULL AND digest IS NULL AND purged_at IS NULL AND purge_requested_at IS NULL",
+        job.request_id,
+        target,
+        job.claim_until,
+    ).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn expire(tx: &mut Transaction<'_, Postgres>) -> sqlx::Result<()> {

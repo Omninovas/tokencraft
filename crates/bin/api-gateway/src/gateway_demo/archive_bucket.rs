@@ -169,6 +169,11 @@ impl ArchiveBucket {
     }
 
     pub(super) async fn put(&self, name: &str, bytes: Vec<u8>) -> Result<(), &'static str> {
+        self.create(name, bytes).await?.then_some(()).ok_or(IO_ERROR)
+    }
+
+    /// Returns true for a new object and false when it already exists.
+    pub(super) async fn create(&self, name: &str, bytes: Vec<u8>) -> Result<bool, &'static str> {
         let url = self.signed_url(
             self.signer
                 .presign_create(&self.key(name), SIGNATURE_SECONDS)
@@ -184,7 +189,9 @@ impl ArchiveBucket {
             .await
             .map_err(|_| IO_ERROR)?;
         if result.status().is_success() {
-            Ok(())
+            Ok(true)
+        } else if result.status() == StatusCode::PRECONDITION_FAILED {
+            Ok(false)
         } else {
             Err(IO_ERROR)
         }

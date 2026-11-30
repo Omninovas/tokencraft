@@ -60,9 +60,9 @@ impl Target {
         }
     }
 
-    pub(super) async fn seal(&self, name: String, payload: Vec<u8>, limit: usize) -> Option<String> {
-        let expected = digest(&payload);
-        let verified = match self {
+    /// Returns false if the bucket did not confirm the outcome of the write.
+    pub(super) async fn publish(&self, name: String, payload: Vec<u8>) -> Result<bool, &'static str> {
+        match self {
             Self::Directory { root, .. } => {
                 let root = root.clone();
                 tokio::task::spawn_blocking(move || {
@@ -71,22 +71,17 @@ impl Target {
                         unlink(&root.join(format!("{name}{}", local_files::PENDING_SUFFIX)))?;
                         local_files::publish(&root, &name, &payload)?;
                     }
-                    let bytes = local_files::read_bounded(&path, limit)?;
-                    local_files::sync_directory(&root)?;
-                    Ok::<_, io::Error>(bytes)
+                    local_files::sync_directory(&root)
                 })
                 .await
-                .ok()?
-                .ok()?
+                .map_err(|_| IO_ERROR)?
+                .map_err(|_| IO_ERROR)?;
+                Ok(true)
             }
             Self::Bucket(bucket) => {
-                // A process can stop after PUT and before its database commit. Verify the
-                // deterministic object even when the conditional create reports a conflict.
-                let _ = bucket.put(&name, payload).await;
-                bucket.get(&name, limit).await.ok()?
+                Ok(bucket.create(&name, payload).await.is_ok())
             }
-        };
-        (digest(&verified) == expected).then_some(expected)
+        }
     }
 
     pub(super) async fn read(

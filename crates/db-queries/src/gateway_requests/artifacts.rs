@@ -143,22 +143,22 @@ async fn read_scoped<'e>(
 }
 
 pub async fn archive_slots(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
     request: &str,
 ) -> sqlx::Result<Vec<i16>> {
     sqlx::query_scalar!(
         "SELECT slot FROM gateway_artifacts WHERE request_id = $1 ORDER BY slot",
         request,
     )
-    .fetch_all(&mut **tx)
+    .fetch_all(pool)
     .await
 }
 
 pub async fn archive_source(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    pool: &PgPool,
     request: &str,
     slot: i16,
-) -> sqlx::Result<Artifact> {
+) -> sqlx::Result<Option<Artifact>> {
     sqlx::query_as!(
         Artifact,
         r#"SELECT a.content_type, a.byte_length, a.sha256, a.image_width, a.image_height, a.payload, a.object_key,
@@ -169,7 +169,7 @@ pub async fn archive_source(
         request,
         slot,
     )
-    .fetch_one(&mut **tx)
+    .fetch_optional(pool)
     .await
 }
 

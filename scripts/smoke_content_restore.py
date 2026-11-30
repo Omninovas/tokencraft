@@ -595,6 +595,40 @@ def verify(gateway, directory, settings, session, account, project):
 
         replacement_worker.terminate()
         replacement_worker.wait(timeout=8)
+        for phase in ("warm read", "archive verification"):
+            sealing, sealing_history = submit_audio()
+            next_id, next_history = submit_audio()
+            prefix = f"/fixture-bucket/tokencraft-content/v1/{sealing}"
+            sealed_paths = (prefix + ".tch", prefix + "-0.tcm")
+            held = warm_object(bucket, sealing) if phase == "warm read" else sealed_paths[1]
+            bucket.entered.clear()
+            bucket.release_get.clear()
+            bucket.checked.clear()
+            bucket.hold_get = held
+            make_due(sealing)
+            try:
+                assert bucket.entered.wait(8), f"the archive worker did not reach its {phase}"
+                with bucket.lock:
+                    assert (sealed_paths[1] in bucket.objects) == (phase == "archive verification")
+                removal = f"/v1/projects/{project}/requests/{sealing}/content" + admin_scope
+                call(peer, removal, 200, method="DELETE", headers=session, timeout=2.5)
+                assert call(port, sealing_history, 200, headers=auth)[0]["phase"] == "removed"
+                call(port, sealing_history + "/artifacts/0", 404, headers=auth)
+                eventually(lambda: query(sealing, """
+                    SELECT purged_at IS NOT NULL FROM gateway_content_history WHERE request_id = :'request';
+                """) == "t", f"the purge to finish during the stalled {phase}", timeout=5)
+                assert not bucket.checked.is_set()
+                make_due(next_id)
+            finally:
+                bucket.release_get.set()
+            assert bucket.checked.wait(4)
+            eventually(lambda: call(port, next_history, 200, headers=auth)[0]["phase"] == "archived",
+                       "the sealing worker to resume", timeout=8)
+            with bucket.lock:
+                assert all(path not in bucket.objects for path in sealed_paths)
+            assert call(port, sealing_history, 200, headers=auth)[0]["phase"] == "removed"
+        print("PASS stalled archive reads allowed removal and purge, and the old worker published nothing afterward")
+
         primary_id, primary_history = submit_audio()
         legacy_id, legacy_history = submit_audio()
         bucket.entered.clear()

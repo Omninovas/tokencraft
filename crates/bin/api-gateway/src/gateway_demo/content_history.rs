@@ -1,4 +1,5 @@
 pub(crate) mod restore_job;
+mod seal_job;
 mod storage;
 
 use std::{io, sync::Arc, time::Duration};
@@ -9,11 +10,10 @@ use axum::{
     Json,
 };
 use chrono::{DateTime, Utc};
-use db_queries::gateway_requests::{artifacts as artifact_rows, content_history as records, content_restores};
+use db_queries::gateway_requests::{content_history as records, content_restores};
 use ids::GatewayRequestId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{Postgres, Transaction};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use restore_job::RestoreProgress;
@@ -22,7 +22,7 @@ use storage::Target;
 use super::{
     access::{self, GatewayCaller, Permission, ScopeQuery},
     archive_blobs::{BAD_OBJECT, COLD_OBJECT, IO_ERROR},
-    artifacts::{self, MediaResult},
+    artifacts::MediaResult,
     catalog::digest,
     handlers::parse_request_id,
     providers::{ProviderRuntime, MAX_ENCRYPTED_RESULT_BYTES},
@@ -131,7 +131,7 @@ impl Store {
                     timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     while readiness.work_tick(&mut timer).await {
                         let result = match operation {
-                            ArchiveOperation::Seal => Self::archive_next(&pool, &runtime, &target).await,
+                            ArchiveOperation::Seal => seal_job::work(&pool, &runtime, &target).await,
                             ArchiveOperation::Purge => Self::purge_next(&pool, &target).await,
                         };
                         if let Err(error) = result {
@@ -163,79 +163,6 @@ impl Store {
             tracing::warn!("content archive removal deferred");
         }
         Ok(())
-    }
-
-    async fn archive_next(
-        pool: &db::PgPool,
-        runtime: &ProviderRuntime,
-        target: &Target,
-    ) -> sqlx::Result<()> {
-        let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-        if let Some(job) = records::claim_archive(&mut tx, target.id()).await? {
-            // The request lock serializes sealing with administrator deletion and expiry.
-            if let Some((manifest, files)) = Self::seal(target, pool, runtime, &mut tx, &job).await? {
-                for (slot, checksum) in files {
-                    artifact_rows::mark_archived(&mut tx, &job.request_id, slot, &checksum).await?;
-                }
-                records::archived(&mut tx, &job.request_id, &manifest).await?;
-            } else {
-                records::defer(&mut tx, &job.request_id).await?;
-                tracing::warn!("content archive seal deferred");
-            }
-        }
-        tx.commit().await
-    }
-
-    async fn seal(
-        target: &Target,
-        pool: &db::PgPool,
-        runtime: &ProviderRuntime,
-        tx: &mut Transaction<'_, Postgres>,
-        job: &records::DueArchive,
-    ) -> sqlx::Result<Option<(String, Vec<(i16, String)>)>> {
-        let Ok(id) = request_id(&job.request_id) else {
-            return Ok(None);
-        };
-        let mut checksums = Vec::new();
-        if job.media {
-            for slot in artifact_rows::archive_slots(tx, id.as_str()).await? {
-                let mut row = artifact_rows::archive_source(tx, id.as_str(), slot).await?;
-                let Ok(payload) =
-                    artifacts::warm_payload(pool, &id, runtime.artifact_storage.as_deref(), &mut row)
-                        .await
-                else {
-                    return Ok(None);
-                };
-                if artifacts::verify_payload(
-                    runtime,
-                    &id,
-                    slot,
-                    &row.content_type,
-                    row.byte_length,
-                    &row.sha256,
-                    &payload,
-                )
-                .is_none()
-                {
-                    return Ok(None);
-                }
-                let limit = row.byte_length as usize + 28;
-                let Some(checksum) = target
-                    .seal(artifact_name(&id, slot), payload, limit)
-                    .await
-                else {
-                    return Ok(None);
-                };
-                checksums.push((slot, checksum));
-            }
-        }
-        let Ok(data) = pack(&job.input, job.output.as_deref()) else {
-            return Ok(None);
-        };
-        Ok(target
-            .seal(format!("{id}.tch"), data, MAX_BUNDLE)
-            .await
-            .map(|manifest| (manifest, checksums)))
     }
 
     async fn read(&self, target: &str, name: String, limit: usize) -> Result<Vec<u8>, &'static str> {
