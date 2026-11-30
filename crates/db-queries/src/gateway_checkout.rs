@@ -80,10 +80,53 @@ pub async fn record(conn: &mut PgConnection, intent: NewTopup<'_>) -> sqlx::Resu
     .await
 }
 
-pub async fn store_link(pool: &PgPool, id: &str, order: &str, url: &str) -> sqlx::Result<Topup> {
-    sqlx::query_as("UPDATE gateway_checkout_topups SET order_id = $2, checkout_url = COALESCE(checkout_url, $3)
-                    WHERE id = $1 AND (order_id IS NULL OR order_id = $2) RETURNING *")
-        .bind(id).bind(order).bind(url).fetch_one(pool).await
+#[derive(FromRow)]
+pub struct ClaimedLink {
+    pub return_url: String,
+    pub lease: DateTime<Utc>,
+}
+
+pub async fn claim_link(
+    conn: &mut PgConnection,
+    topup: &Topup,
+    return_url: &str,
+) -> sqlx::Result<Option<ClaimedLink>> {
+    sqlx::query_as(
+        "UPDATE gateway_checkout_topups
+         SET link_return_url = COALESCE(link_return_url, $3),
+             link_lease_until = clock_timestamp() + interval '60 seconds'
+         WHERE id = $1 AND account_id = $2 AND order_id IS NULL
+           AND (link_lease_until IS NULL OR link_lease_until <= clock_timestamp())
+         RETURNING link_return_url AS return_url, link_lease_until AS lease",
+    )
+    .bind(&topup.id)
+    .bind(&topup.account_id)
+    .bind(return_url)
+    .fetch_optional(conn)
+    .await
+}
+
+pub async fn store_link(
+    conn: &mut PgConnection,
+    topup: &Topup,
+    claim: &ClaimedLink,
+    order: &str,
+    url: &str,
+) -> sqlx::Result<Option<Topup>> {
+    sqlx::query_as(
+        "UPDATE gateway_checkout_topups
+         SET order_id = $4, checkout_url = $5, link_lease_until = NULL
+         WHERE id = $1 AND account_id = $2 AND order_id IS NULL
+           AND link_lease_until = $3 AND link_lease_until > clock_timestamp()
+         RETURNING *",
+    )
+    .bind(&topup.id)
+    .bind(&topup.account_id)
+    .bind(claim.lease)
+    .bind(order)
+    .bind(url)
+    .fetch_optional(conn)
+    .await
 }
 
 pub async fn get(pool: &PgPool, account: &str, id: &str) -> sqlx::Result<Option<Topup>> {

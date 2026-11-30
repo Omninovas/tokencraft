@@ -2641,6 +2641,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Checkout creation is in progress or temporarily unavailable. Retry with the same Idempotency-Key.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
           }
         },
         "security": [

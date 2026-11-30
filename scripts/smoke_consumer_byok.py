@@ -143,6 +143,10 @@ def verify_checkout_authority(port, peer, directory, settings, owner):
         INSERT INTO gateway_checkout_topups (id, account_id, intent_key, processor, merchant, amount_cents)
         VALUES (:'id', :'account', :'intent', 'fixture', 'tokencraft-test', 1000)
     """, id=recorded, account=account, intent=sha256(key.encode()).hexdigest())
+    deny(hold("LOCK TABLE gateway_checkout_topups IN SHARE MODE;"),
+         "SET link_return_url = COALESCE", topups, "POST", intent)
+    assert sql("""SELECT link_lease_until IS NULL AND link_return_url IS NULL
+                 FROM gateway_checkout_topups WHERE id = :'id'""", id=recorded) == "t"
     acting = login_owner()
     pending, _ = call(port, topups + query, 200, method="POST", body=intent, headers=acting)
     assert pending["id"] == recorded and pending["checkout_url"]
@@ -181,6 +185,55 @@ def verify_checkout_authority(port, peer, directory, settings, owner):
     )
     assert state() == "1|1|1|1|2|0"
     print("PASS checkout owner rechecks rolled back waiting writes and protected receipts; interrupted intents recovered once")
+
+
+def verify_checkout_link_claim(port, peer, directory, owner):
+    sql, hold = credential_fixture_database(directory, owner)
+    headers, account, _ = provision(port)
+    path = "/v1/billing/topups?" + urlencode({"account_id": account})
+    intent = {"amount_cents": 1000, "processor": "fixture"}
+    headers["Idempotency-Key"] = token_hex(24)
+    sql("""
+        CREATE FUNCTION checkout_fixture_delay_link() RETURNS trigger
+        LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM pg_advisory_xact_lock(8174021);
+            RETURN NEW;
+        END
+        $$;
+        CREATE TRIGGER checkout_fixture_delay_link BEFORE UPDATE OF checkout_url
+        ON gateway_checkout_topups FOR EACH ROW EXECUTE FUNCTION checkout_fixture_delay_link()
+    """)
+    storing = """SELECT pid FROM pg_stat_activity
+        WHERE usename = 'tokencraft_checkout' AND wait_event = 'advisory'
+          AND query LIKE 'UPDATE gateway_checkout_topups%SET order_id = %'"""
+    try:
+        with ThreadPoolExecutor(max_workers=1) as tasks:
+            with hold("SELECT pg_advisory_xact_lock(8174021) AS barrier\n\\gset"):
+                first = tasks.submit(call, port, path, 500, headers=headers, body=intent,
+                                     method="POST", timeout=15)
+                eventually(lambda: sql(storing), "the first replica to wait before saving the link", timeout=5)
+                retry, _ = call(peer, path, 503, headers=headers, body=intent, method="POST", timeout=3)
+                assert retry["error"]["code"] == "service_unavailable" and "checkout_url" not in retry
+                call(peer, path, 409, headers=headers, body={**intent, "amount_cents": 2500}, method="POST")
+                assert sql(f"SELECT pg_cancel_backend(pid) FROM ({storing}) waiting") == "t"
+                assert first.result(timeout=5)[0]["error"]["code"] == "internal_error"
+    finally:
+        sql("""DROP TRIGGER checkout_fixture_delay_link ON gateway_checkout_topups;
+               DROP FUNCTION checkout_fixture_delay_link()""")
+
+    id, original_url, reserved = sql("""
+        SELECT id, link_return_url, order_id IS NULL AND link_lease_until > clock_timestamp()
+        FROM gateway_checkout_topups WHERE account_id = :'account'
+    """, account=account).split("|")
+    assert reserved == "t" and urlsplit(original_url).port != peer
+    sql("UPDATE gateway_checkout_topups SET link_lease_until = clock_timestamp() WHERE id = :'id'", id=id)
+    recovered, _ = call(peer, path, 200, headers=headers, body=intent, method="POST")
+    assert recovered["id"] == id and recovered["checkout_url"] == original_url + "&fixture_checkout=true"
+    assert call(port, path, 200, headers=headers, body=intent, method="POST")[0] == recovered
+    assert sql("""SELECT count(*), count(*) FILTER (WHERE order_id = id AND link_lease_until IS NULL)
+                FROM gateway_checkout_topups WHERE account_id = :'account'""", account=account) == "1|1"
+    print("PASS checkout link creation had one claimant and recovered the original attempt and return URL across replicas")
 
 
 def verify_checkout_inbox(port, directory, owner):
@@ -434,6 +487,7 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
             verify_consumer_credential_authority(port, peer, directory, settings, credentials["FIXTURE_CUSTOMER_KEY"])
             if checkout:
                 verify_checkout_authority(port, peer, directory, settings, owner)
+                verify_checkout_link_claim(port, peer, directory, owner)
                 verify_checkout_inbox(port, directory, owner)
                 verify_checkout_refund_claim(port, peer, directory, owner)
         start_worker()

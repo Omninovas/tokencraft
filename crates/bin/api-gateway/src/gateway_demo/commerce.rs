@@ -9,7 +9,7 @@ use axum::{
     Extension, Json, Router,
 };
 use db_queries::gateway_checkout::{
-    self as store, ClaimedEvent, ClaimedRefund, Event, NewTopup, RefundHold, Topup,
+    self as store, ClaimedEvent, ClaimedLink, ClaimedRefund, Event, NewTopup, RefundHold, Topup,
 };
 use payment_providers::{Attempt, Capture, Processor, RefundRequest};
 use rand::RngCore;
@@ -164,6 +164,31 @@ impl Checkout {
             view.refundable = false;
         }
         view
+    }
+
+    async fn create_link(
+        &self,
+        processor: &dyn Processor,
+        topup: &Topup,
+        claim: &ClaimedLink,
+    ) -> ApiResult<Option<Topup>> {
+        let return_url = Url::parse(&claim.return_url)
+            .context("invalid recorded checkout return URL")
+            .map_err(processor_error)?;
+        tokio::time::timeout(CLAIM_TIMEOUT, async {
+            let link = processor
+                .create(attempt(topup), return_url)
+                .await
+                .map_err(processor_error)?;
+            let mut tx = self.begin_settlement().await?;
+            let stored =
+                store::store_link(&mut tx, topup, claim, &link.order, link.url.as_str()).await?;
+            tx.commit().await?;
+            Ok(stored)
+        })
+        .await
+        .context("checkout link creation timed out")
+        .map_err(processor_error)?
     }
 
     async fn capture(
@@ -519,7 +544,8 @@ pub(super) async fn history(
 #[utoipa::path(post, path = "/v1/billing/topups", tag = "billing", params(ScopeQuery,
     ("Idempotency-Key" = String, Header, description = "Stable key for one checkout intent.")),
     request_body = Purchase, security(("session_cookie" = [])),
-    responses((status = 200, description = "The recorded checkout attempt.", body = TopupView)))]
+    responses((status = 200, description = "The recorded checkout attempt.", body = TopupView),
+              (status = 503, description = "Checkout creation is in progress or temporarily unavailable. Retry with the same Idempotency-Key.", body = crate::error::GatewayError)))]
 pub(super) async fn create(
     State(state): State<AppState>,
     Extension(checkout): Extension<Arc<Checkout>>,
@@ -587,20 +613,30 @@ pub(super) async fn create(
             )
         })?;
     if row.order_id.is_none() {
-        owner.recheck(&checkout).await?;
         let mut url = checkout.console.clone();
         url.path_segments_mut()
             .expect("console has an origin")
             .clear()
             .extend(["dashboard", account, "billing"]);
         url.query_pairs_mut().append_pair("topup", &row.id);
-        let link = processor
-            .create(attempt(&row), url)
-            .await
-            .map_err(processor_error)?;
-        row = store::store_link(&checkout.pool, &row.id, &link.order, link.url.as_str()).await?;
+        let mut tx = owner.begin_write(&checkout).await?;
+        let claim = store::claim_link(&mut tx, &row, url.as_str()).await?;
+        owner.commit_authorized(tx).await?;
+        let stored = match claim {
+            Some(claim) => checkout.create_link(processor, &row, &claim).await?,
+            None => None,
+        };
+        row = match stored {
+            Some(stored) => stored,
+            None => find(&checkout, account, &row.id).await?,
+        };
     }
     owner.recheck(&checkout).await?;
+    if row.checkout_url.is_none() {
+        return Err(ApiError::ServiceUnavailable(
+            "Checkout link creation is in progress. Retry with the same Idempotency-Key.".into(),
+        ));
+    }
     Ok(Json(checkout.view(row)))
 }
 

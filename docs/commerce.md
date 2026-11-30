@@ -6,7 +6,7 @@ With commerce off, configure provider bindings and credentials or point offers a
 
 ## Run the isolated proof of concept
 
-Apply migrations to a disposable PostgreSQL database. The shared migration history adds the credit journal at 132, checkout at 137, payment plugins at 138, and checkout session checks at 139. The earlier isolated prototype used a different migration history and needs a fresh disposable database. Checkout uses test funding in `FOUNDATION_ENV=development` with loopback managed inference bindings. Use a synthetic inference connector. A successful top-up marks the database as test-funded. The gateway rejects that database in a hosted profile or if managed inference is enabled without an isolated test checkout configuration.
+Apply migrations to a disposable PostgreSQL database. The shared migration history adds the credit journal at 132, checkout at 137, payment plugins at 138, checkout session checks at 139, and checkout link claims at 140. The earlier isolated prototype used a different migration history and needs a fresh disposable database. Checkout uses test funding in `FOUNDATION_ENV=development` with loopback managed inference bindings. Use a synthetic inference connector. A successful top-up marks the database as test-funded. The gateway rejects that database in a hosted profile or if managed inference is enabled without an isolated test checkout configuration.
 
 1. Keep the gateway's usual restricted runtime login. Create a separate login for payment ingestion and run `psql -v checkout_role=tokencraft_checkout -f deploy/postgres/grant-checkout.sql` as the migration owner. Reapply these grants after upgrading an existing checkout database. The checkout login can write attempt and inbox records and invoke the settlement and session verification functions. Supply connection strings through the deployment's secret store.
 2. Set `TOKENCRAFT_ENABLE_MANAGED_CREDITS=true` and `TOKENCRAFT_CHECKOUT_PROCESSOR` on the API and workers. Set `TOKENCRAFT_CHECKOUT_DATABASE_URL` and the enabled processors' credentials on the API. Configure paired consumer offers and [managed admission control](consumer-provider-connections.md#managed-credit-rollout-and-rollback).
@@ -15,6 +15,8 @@ Apply migrations to a disposable PostgreSQL database. The shared migration histo
 ### Select payment providers
 
 Set `TOKENCRAFT_CHECKOUT_PROCESSOR` to a single ID or a comma-separated list such as `stripe_test,square_sandbox,paypal_sandbox`. Earlier configurations that select only `fixture` or `square_sandbox` still work. The first processor is the default for new attempts. The console reads the enabled options with `GET /v1/billing/topups` and sends `processor` to `POST /v1/billing/topups`. API callers can omit it to use the default. Replaying an idempotency key keeps the original processor and merchant binding, regardless of provider order.
+
+TokenCraft records the processor return URL before sending the first link request and claims creation for up to one minute. If `POST /v1/billing/topups` returns HTTP 503, retry with the same key, pack, and processor. A replay can recover the original link using the recorded attempt and return URL. In the console, select the same pack and payment processor again. Keep the original console origin and processor settings available while outstanding attempts drain.
 
 | Processor ID | Checkout | Webhook path |
 | --- | --- | --- |
