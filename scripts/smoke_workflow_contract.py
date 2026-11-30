@@ -1629,6 +1629,112 @@ def verify_account_key_reads(port, psql, directory, pg_env, query_db):
           "and preserved first-use provisioning and revocation")
 
 
+def verify_admission_isolation(port, peer, query_db, hold_budget):
+    session, account, project = provision(port)
+    other, other_account, other_project = provision(port)
+    spare, spare_account, spare_project = provision(port)
+    scope = f"?account_id={account}&project_id={project}"
+    for owner, account_id in ((session, account), (other, other_account)):
+        call(port, f"/v1/routing-policy?account_id={account_id}", 200, method="PUT", headers=owner, body={
+            "expected_revision": 0, "policy": {"monthly_estimated_budget_usd_nanos": 20_000_000},
+        })
+
+    def submission(headers, account_id, project_id):
+        quote, _ = call(port, f"/v1/quotes/scoped?account_id={account_id}&project_id={project_id}", 200,
+                        method="POST", headers=headers, body={
+            "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+        })
+        return {"account_id": account_id, "project_id": project_id, "quote_id": quote["id"], "input": quote["input"]}
+
+    body = submission(session, account, project)
+    independent = submission(other, other_account, other_project)
+    spare_body = submission(spare, spare_account, spare_project)
+    workflow_base = f"/v1/projects/{project}/workflows"
+    query = f"?account_id={account}"
+    cap = 5_000_000
+    workflow, _ = call(port, workflow_base + query, 201, method="POST", headers=session, body={
+        "schema": 1, "title": "Admission isolation fixture", "max_usd_nanos": cap, "inputs": {},
+        "nodes": [{"id": "generate", "title": "Generate", "kind": "image", "model": "runtime_image",
+                   "max_usd_nanos": cap, "settings": {"prompt": {"source": "fixed", "value": "Synthetic image"},
+                                                    "aspect_ratio": {"source": "fixed", "value": "4:3"}}}],
+        "outputs": {"image": "generate"},
+    })
+    trial_path = f"{workflow_base}/{workflow['id']}/test-runs"
+    trial = {"inputs": {}, "revision": workflow["revision"]}
+    submit_path = "/v1/requests"
+    native_headers = [{**session, "Idempotency-Key": token_hex(16)} for _ in range(2)]
+    trial_headers = {**session, "Idempotency-Key": token_hex(16)}
+    independent_headers = {**other, "Idempotency-Key": token_hex(16)}
+    spare_headers = {**spare, "Idempotency-Key": token_hex(16)}
+
+    def state():
+        return query_db("""
+            SELECT (SELECT count(*) FROM gateway_requests WHERE account_id = :'account'),
+              (SELECT count(*) FROM workflow_runs WHERE account_id = :'account'),
+              (SELECT credit FROM gateway_submission_limits WHERE account_id = :'account')
+        """, account=account)
+
+    def waiters():
+        return int(query_db("SELECT count(*) FROM pg_stat_activity WHERE wait_event = 'advisory' "
+                            "AND query LIKE '%gateway_monthly_budget:%'"))
+
+    def submit(target, path, headers, payload, status, timeout=26):
+        return call(target, path, status, method="POST", headers=headers, body=payload, timeout=timeout)
+
+    def assert_busy(response):
+        payload, headers = response
+        assert payload["error"]["code"] == "database_busy", payload
+        assert headers.get_all("Retry-After") == ["2"] and "Location" not in headers
+        assert_private_response(headers)
+
+    initial = state()
+    with ThreadPoolExecutor(max_workers=7) as tasks, hold_budget(account):
+        waiting = [tasks.submit(submit, port, submit_path, headers, body, 503) for headers in native_headers]
+        waiting.append(tasks.submit(submit, port, trial_path + query, trial_headers, trial, 503))
+        until = monotonic() + 3
+        while waiters() < 3 and monotonic() < until:
+            sleep(0.04)
+        observed = waiters()
+        assert observed == 3, (observed, [task.exception() for task in waiting if task.done()])
+
+        extra = {**session, "Idempotency-Key": token_hex(16)}
+        queued = tasks.submit(submit, port, submit_path, extra, body, 503, 3)
+        for _ in range(5):
+            sleep(0.04)
+            count = waiters()
+            assert count == 3, f"Observed {count} submission transactions waiting for one organization"
+        assert_busy(queued.result(timeout=3))
+        submit(port, submit_path, independent_headers, independent, 202, 2)
+        with hold_budget(other_account):
+            waiting.extend(
+                tasks.submit(submit, port, submit_path, {**other, "Idempotency-Key": token_hex(16)}, independent, 503)
+                for _ in range(3)
+            )
+            until = monotonic() + 3
+            while waiters() < 6 and monotonic() < until:
+                sleep(0.04)
+            assert waiters() == 6
+            assert_busy(submit(port, submit_path, spare_headers, spare_body, 503, 3))
+            assert waiters() == 6
+            call(port, "/v1/projects" + query, 200, headers=session, timeout=2)
+            for pending in waiting:
+                assert_busy(pending.result(timeout=24))
+        assert state() == initial
+
+    submit(port, submit_path, spare_headers, spare_body, 202)
+    _, native_miss = call(peer, submit_path + "/receipt" + scope, 404, headers=native_headers[0])
+    _, draft_miss = call(peer, trial_path + "/receipt" + query, 404, headers=trial_headers)
+    for headers in (native_miss, draft_miss):
+        assert "TokenCraft-Receipt-Checked-At" in headers
+    accepted, _ = submit(port, submit_path, native_headers[0], body, 202)
+    assert submit(peer, submit_path, native_headers[0], body, 200)[0] == accepted
+    run, _ = submit(port, trial_path + query, trial_headers, trial, 202)
+    assert submit(peer, trial_path + query, trial_headers, trial, 200)[0] == {**run, "replayed": True}
+    assert state().split("|")[:2] == ["1", "1"]
+    print("PASS request and draft admissions respected organization and replica capacity, "
+          "preserved another tenant's admission, and recovered each retry exactly once")
+
+
 def verify_admission_credentials(port, peer, psql, directory, pg_env, query_db, hold_budget):
     session, account, project = provision(port)
     scope = f"?account_id={account}"
@@ -3513,6 +3619,7 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
             assert denied.returncode and "permission denied for table gateway_admission_control" in denied.stderr
             verify_policy_administration(api_port, peer_port, query_db, hold_rows, hold_policy_reads)
             verify_account_key_reads(api_port, psql, directory, pg_env, query_db)
+            verify_admission_isolation(api_port, peer_port, query_db, hold_budget)
             verify_admission_credentials(api_port, peer_port, psql, directory, pg_env, query_db, hold_budget)
             verify_cancellation_authority(api_port, peer_port, query_db, hold_rows)
             mcp_port = loopback_port()

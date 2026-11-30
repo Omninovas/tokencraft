@@ -284,7 +284,8 @@ pub(super) async fn submit(
     idempotency_key: &str,
     request: AdmissionInput,
 ) -> ApiResult<(AcceptedRequest, bool)> {
-    submit_inner(pool, catalog, webhooks, providers, seals, access, idempotency_key, request, None, Vec::new()).await
+    submit_inner(pool, catalog, webhooks, providers, seals, access, idempotency_key, request, None, Vec::new())
+        .await.map_err(super::admission_capacity::backpressure)
 }
 
 pub(super) struct WorkflowAdmission<'a> {
@@ -305,7 +306,7 @@ pub(super) async fn submit_workflow(
 ) -> ApiResult<(AcceptedRequest, bool)> {
     let WorkflowAdmission { pool, catalog, providers, access, idempotency_key, run, lease, first_frame, assets } = context;
     submit_inner(pool, catalog, None, providers, None, access, idempotency_key, request,
-        Some((run, lease, first_frame)), assets).await
+        Some((run, lease, first_frame)), assets).await.map_err(super::admission_capacity::backpressure)
 }
 
 async fn submit_inner(
@@ -623,44 +624,43 @@ async fn submit_inner(
         None => Ok(None),
     };
     // Admission limits use fresh reads after acquiring their locks.
-    let mut tx = pool
-        .begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")
-        .await?;
+    let mut admission = super::admission_capacity::Admission::begin(pool, key.scope.account).await?;
+    let tx = admission.transaction();
     // Resolve concurrent retries before checking mutable quotes and routing state.
     // Workflow children already serialize on their parent run's lease below.
     if workflow.is_none() {
-        gateway_requests::lock_admission_key(&mut tx, key).await?;
-        access.lock_mutation_subject(&mut tx).await?;
+        gateway_requests::lock_admission_key(tx, key).await?;
+        access.lock_mutation_subject(tx).await?;
     } else {
         // The parent's accepted run and current worker lease authorize its children.
-        gateway_routing_policies::lock_for_admission(&mut *tx, key.scope.account).await?;
+        gateway_routing_policies::lock_for_admission(&mut **tx, key.scope.account).await?;
     }
     let workflow_lease = workflow.as_ref().map(|(run, lease, _)| (*run, *lease));
     let lease_ended = || ApiError::Conflict("workflow execution is no longer active".into());
     let (workflow_budget, workflow_app) = if let Some((run, lease)) = workflow_lease {
-        let locked = db_queries::workflows::lock_active_run(&mut *tx, run, lease).await?
+        let locked = db_queries::workflows::lock_active_run(&mut **tx, run, lease).await?
             .ok_or_else(lease_ended)?;
         (locked.budget_month_start.map(|month| (run, month)), locked.application_id)
     } else {
         (None, None)
     };
-    if let Some(accepted) = replay(&mut tx, access, key, &intent).await? {
+    if let Some(accepted) = replay(tx, access, key, &intent).await? {
         return Ok((accepted, true));
     }
     let attachments = attachments?;
     let frame_dimensions = frame_dimensions?;
     let chat_asset_archive = chat_asset_archive?;
     let infer_with_scope = inferred_payload?;
-    if workflow.is_none() && db::admission_control::lock_and_read_pause(&mut tx).await? {
+    if workflow.is_none() && db::admission_control::lock_and_read_pause(tx).await? {
         // The pause can wait behind an earlier admission of this same intent.
-        return replay(&mut tx, access, key, &intent).await?
+        return replay(tx, access, key, &intent).await?
             .map(|accepted| (accepted, true))
             .ok_or(ApiError::AdmissionsPaused);
     }
 
     let snapshot = catalog_store.current();
     let catalog = snapshot.as_ref();
-    let policies = Policies::load(&mut *tx, key.scope).await?;
+    let policies = Policies::load(&mut **tx, key.scope).await?;
     if let QuoteSelection::Advised(selection) = &request.selection {
         selection.validate_policy(&policies)?;
     }
@@ -673,12 +673,12 @@ async fn submit_inner(
     };
     let chat = profile == QuoteProfile::Chat;
     let evidence_scope = RequestScope { client_ref: client, ..key.scope };
-    let availability = RouteAvailability::load(&mut *tx, AvailabilityInput {
+    let availability = RouteAvailability::load(&mut **tx, AvailabilityInput {
         scope: evidence_scope, catalog, providers, quote: &request.input, policies: &policies,
     }).await?;
     let quote = if let QuoteSelection::Consumer { funding, .. } = &request.selection {
         super::consumer_funding::quote(
-            &mut tx, catalog, providers, access, evidence_scope, &policies, &availability, request.input, funding,
+            tx, catalog, providers, access, evidence_scope, &policies, &availability, request.input, funding,
         ).await?
     } else if matches!(request.selection, QuoteSelection::WorkflowFrame) {
         let mut input = request.input;
@@ -720,10 +720,10 @@ async fn submit_inner(
         catalog.scoped_quote(request.input, key.scope, &policies, &availability, target)?
     };
     let ranked =
-        super::route_performance::rank(&mut *tx, evidence_scope, catalog, providers, quote).await?;
+        super::route_performance::rank(&mut **tx, evidence_scope, catalog, providers, quote).await?;
     let mut quote = match &request.selection {
         QuoteSelection::Advised(selection) => super::adaptive::concrete_quote(
-            &mut tx,
+            tx,
             super::adaptive::AdvisorRoute { scope: evidence_scope, catalog, providers,
                 policies: &policies, availability: &availability },
             ranked,
@@ -986,7 +986,7 @@ async fn submit_inner(
             Some((binding, model, encrypted))
         }
     };
-    let limits = super::client_budgets::admission_limits(&mut tx, evidence_scope, workflow_app.as_deref()).await?;
+    let limits = super::client_budgets::admission_limits(tx, evidence_scope, workflow_app.as_deref()).await?;
     let trace = TraceContext::admission();
     let new_request = NewGatewayRequest {
         id: &id,
@@ -1018,7 +1018,7 @@ async fn submit_inner(
         let config =
             webhooks.ok_or_else(|| ApiError::BadRequest("webhook delivery is disabled".into()))?;
         let (destination_id, url) =
-            gateway_webhooks::authorize_destination(&mut *tx, access.scope(), subscription, client)
+            gateway_webhooks::authorize_destination(&mut **tx, access.scope(), subscription, client)
                 .await?
                 .ok_or_else(|| ApiError::NotFound("webhook subscription not found".into()))?;
         if config.matches_destination(&destination_id, &url).is_none() {
@@ -1027,16 +1027,16 @@ async fn submit_inner(
             ));
         }
     }
-    let inserted = gateway_requests::insert_request(&mut *tx, new_request).await?;
+    let inserted = gateway_requests::insert_request(&mut **tx, new_request).await?;
     if inserted {
-        super::request_capacity::enforce(&mut tx, key.scope, &policies, &offer.provider).await?;
+        super::request_capacity::enforce(tx, key.scope, &policies, &offer.provider).await?;
         if let Some((run, _)) = workflow_budget.filter(|_| estimate > 0) {
-            if !db_queries::workflows::consume_budget(&mut *tx, run, estimate).await? {
+            if !db_queries::workflows::consume_budget(&mut **tx, run, estimate).await? {
                 return Err(ApiError::BudgetExceeded);
             }
         }
         if !gateway_requests::monthly_budget::within_limits(
-            &mut tx,
+            tx,
             evidence_scope,
             policies.organization.policy.monthly_estimated_budget_usd_nanos,
             policies.project.policy.monthly_estimated_budget_usd_nanos,
@@ -1049,7 +1049,7 @@ async fn submit_inner(
         }
         if matches!(quote.funding, Some(super::consumer_funding::Funding::ManagedCredits { .. })) {
             use db_queries::gateway_credits::{Reservation, reserve};
-            match reserve(&mut tx, &id).await? {
+            match reserve(tx, &id).await? {
                 Reservation::Reserved => {}
                 Reservation::Paused => return Err(ApiError::ManagedCreditsPaused),
                 Reservation::Insufficient => return Err(ApiError::InsufficientCredits),
@@ -1062,7 +1062,7 @@ async fn submit_inner(
         let approved_fallback_targets =
             super::providers::approved_targets(catalog, providers, &quote.input.fallback_offer_ids)?;
         gateway_requests::create_provider_run(
-            &mut *tx,
+            &mut **tx,
             NewProviderRun {
                 request: &id,
                 binding_digest,
@@ -1073,7 +1073,7 @@ async fn submit_inner(
         )
         .await?;
         if let Some(assets) = staged_assets.as_deref() {
-            gateway_requests::workflow_frames::insert(&mut *tx, &id, assets).await?;
+            gateway_requests::workflow_frames::insert(&mut **tx, &id, assets).await?;
         }
         if let Some(store) = providers.and_then(|runtime| runtime.content_archive.as_ref()) {
             if offer.adapter == Adapter::OpenAiCompatibleChat
@@ -1083,18 +1083,18 @@ async fn submit_inner(
                 if retained.len() > super::content_history::MAX_INPUT || (staged_assets.is_some() && archived_input.is_none()) {
                     return Err(ApiError::BadRequest("input exceeds the configured content retention limit".into()));
                 }
-                gateway_requests::content_history::enroll(&mut tx, &id, store.target(), retained).await?;
+                gateway_requests::content_history::enroll(tx, &id, store.target(), retained).await?;
             }
         }
     }
     if inserted {
-        let retry_after = gateway_requests::submission_limits::consume(&mut tx, key.scope.account).await?;
+        let retry_after = gateway_requests::submission_limits::consume(tx, key.scope.account).await?;
         // Quote, capacity, and budget checks can take a lease past its deadline.
         if let Some((run, lease)) = workflow_lease {
-            db_queries::workflows::lock_active_run(&mut *tx, run, lease).await?
+            db_queries::workflows::lock_active_run(&mut **tx, run, lease).await?
                 .ok_or_else(lease_ended)?;
         }
-        access.lock_submission_authority(&mut tx).await?;
+        access.lock_submission_authority(tx).await?;
         // Admission waits can outlast the quote deadline or the loaded revision.
         if admission_deadline.is_some_and(|deadline| Utc::now() >= deadline)
             || catalog_store.current().revision != catalog.revision
@@ -1106,12 +1106,12 @@ async fn submit_inner(
         }
     }
     if !inserted {
-        let existing = replay(&mut tx, access, key, &intent)
+        let existing = replay(tx, access, key, &intent)
             .await?
             .ok_or_else(|| ApiError::Internal("idempotency admission disappeared".into()))?;
         return Ok((existing, true));
     }
-    tx.commit().await?;
+    admission.commit().await?;
     tracing::debug!(request_id = %id, trace_id = %trace.trace_id, span_id = %trace.span_id, "request admitted");
     Ok((accepted(id, key.scope.project, Some(trace.trace_id)), false))
 }
@@ -1161,12 +1161,13 @@ async fn replay_before_asset_resolution(
     key: AdmissionKey<'_>,
     intent: &str,
 ) -> ApiResult<Option<AcceptedRequest>> {
-    let Some(existing) = gateway_requests::find_admission(pool, key).await? else {
+    let mut admission = super::admission_capacity::Admission::begin(pool, key.scope.account).await?;
+    let tx = admission.transaction();
+    let Some(existing) = gateway_requests::find_admission(&mut **tx, key).await? else {
         return Ok(None);
     };
-    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    access.lock_mutation_subject(&mut tx).await?;
-    access.lock_submission_authority(&mut tx).await?;
+    access.lock_mutation_subject(tx).await?;
+    access.lock_submission_authority(tx).await?;
     replay_receipt(existing, key, intent).map(Some)
 }
 

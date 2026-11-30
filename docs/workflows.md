@@ -33,6 +33,8 @@ Only published application keys with `runs:submit` can invoke that endpoint. Use
 
 An application can have two active runs across all its keys and API replicas. A workflow can have ten active runs across all applications and draft tests. Queued, running, and reconciling runs count toward capacity. On `429` with `active_request_limit`, wait for the `Retry-After` delay and retry with the same body and idempotency key. An identical replay of an already admitted run still returns its receipt.
 
+Draft tests and published runs can return `503 database_busy` when admission reaches its database limit. Wait for `Retry-After` and retry with the same body and idempotency key.
+
 Fetch an output's download URL while its content is available. On `503 artifact_download_capacity`, wait for `Retry-After` and retry the same download.
 
 Before returning a download, the gateway rechecks the workflow key or session, run ownership, and the retained checkpoint. The workflow's output links and downloads expire seven days after its terminal checkpoint. The underlying artifact can expire sooner under its own retention policy.

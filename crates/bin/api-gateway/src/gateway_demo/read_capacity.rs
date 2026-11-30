@@ -9,6 +9,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, Postgres, Transaction};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use super::capacity::POOL_SLOTS;
 use crate::error::{ApiError, ApiResult};
 
 // History and reports share four slots. Routing must remain available while
@@ -26,8 +27,6 @@ const SCOPED_STATEMENT_MS: i32 = 2_500;
 const CHAT_READ_DEADLINE_MS: i32 = 1_000;
 const SHORT_READ_WAIT: Duration = Duration::from_millis(500);
 const SHORT_STATEMENT_MS: i32 = 350;
-// Across read paths, leave at least one of the ten API connections available for other work.
-static POOL_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(9)));
 static COMMUNITY_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static CATALOG_RATE_READS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(1)));
 static INPUT_ASSET_READS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2));
@@ -169,7 +168,7 @@ impl ReadCapacity {
         };
         let lane_permit = Arc::clone(&lane.permits).try_acquire_owned().map_err(|_| reject())?;
         let shared_permit = Arc::clone(&self.0.permits).try_acquire_owned().map_err(|_| reject())?;
-        let pool_permit = Arc::clone(&POOL_READS).try_acquire_owned().map_err(|_| reject())?;
+        let pool_permit = Arc::clone(&POOL_SLOTS).try_acquire_owned().map_err(|_| reject())?;
         let transaction = tokio::time::timeout(CONNECTION_WAIT, pool.begin_with("BEGIN READ ONLY"))
             .await.map_err(|_| reject())??;
         let active = ActiveRead {
@@ -236,7 +235,7 @@ async fn begin_scoped_read(
 ) -> ApiResult<ActiveRead> {
     let slots = async {
         let lane_permit = Arc::clone(&lane.permits).acquire_owned().await?;
-        let pool_permit = Arc::clone(&POOL_READS).acquire_owned().await?;
+        let pool_permit = Arc::clone(&POOL_SLOTS).acquire_owned().await?;
         Ok::<_, tokio::sync::AcquireError>((lane_permit, pool_permit))
     };
     let Ok(Ok((lane_permit, pool_permit))) = tokio::time::timeout(SCOPED_QUEUE_WAIT, slots).await else {
@@ -260,7 +259,7 @@ pub(super) async fn chat_read<T>(
 ) -> sqlx::Result<Option<T>> {
     let permits = async {
         let lane = slots.clone().acquire_owned().await?;
-        let pool = Arc::clone(&POOL_READS).acquire_owned().await?;
+        let pool = Arc::clone(&POOL_SLOTS).acquire_owned().await?;
         Ok::<_, tokio::sync::AcquireError>(ReadPermits { _lane: lane, _reports: None, _pool: pool })
     };
     let Ok(Ok(permits)) = tokio::time::timeout(CONNECTION_WAIT, permits).await else {
@@ -301,7 +300,7 @@ async fn short_read<T>(
 ) -> sqlx::Result<Option<T>> {
     let result = tokio::time::timeout(SHORT_READ_WAIT, async {
         let permit = Arc::clone(slots).acquire_owned().await.expect("read semaphore is never closed");
-        let pool_permit = Arc::clone(&POOL_READS).acquire_owned().await.expect("read semaphore is never closed");
+        let pool_permit = Arc::clone(&POOL_SLOTS).acquire_owned().await.expect("read semaphore is never closed");
         let transaction = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY").await?;
         let active = ActiveRead {
             transaction: Some(transaction),

@@ -163,14 +163,15 @@ pub(super) async fn advance(runtime: &Runtime, row: db::Run) -> ApiResult<()> {
                 checkpoint_artifact(runtime, &row, state, &node.id, artifact).await
             }
             Ok(None) => checkpoint(runtime, &row, state, "running", 1).await,
-            Err(ApiError::ServiceUnavailable(_) | ApiError::ArtifactDownloadCapacity | ApiError::InputAssetCapacity) => {
+            Err(ApiError::ServiceUnavailable(_) | ApiError::ArtifactDownloadCapacity | ApiError::InputAssetCapacity
+                | ApiError::DatabaseBusy) => {
                 if let Some(step) = state.tools.get_mut(&node.id) {
                     step.status = "reconciling".into();
                 }
                 checkpoint(runtime, &row, state, "reconciling", 3).await
             }
             Err(ApiError::Conflict(_)) => Ok(()),
-            Err(error @ ApiError::Internal(_)) => Err(error),
+            Err(error @ (ApiError::DatabaseWait(_) | ApiError::Internal(_))) => Err(error),
             Err(_) => fail(runtime, &row, state, &node.id, "tool_step_failed").await,
         };
     }
@@ -217,7 +218,8 @@ pub(super) async fn advance(runtime: &Runtime, row: db::Run) -> ApiResult<()> {
             checkpoint(runtime, &row, state, "running", 1).await
         }
         Err(ApiError::ActiveRequestLimit { .. } | ApiError::ServiceUnavailable(_) | ApiError::QuoteStale
-            | ApiError::ImageCapacity | ApiError::ArtifactDownloadCapacity | ApiError::InputAssetCapacity) => {
+            | ApiError::ImageCapacity | ApiError::ArtifactDownloadCapacity | ApiError::InputAssetCapacity
+            | ApiError::DatabaseBusy) => {
             checkpoint(runtime, &row, state, "queued", 3).await
         }
         Err(ApiError::SubmissionRateLimit(seconds)) => {
@@ -226,7 +228,7 @@ pub(super) async fn advance(runtime: &Runtime, row: db::Run) -> ApiResult<()> {
         Err(ApiError::BudgetExceeded) => {
             fail(runtime, &row, state, &node.id, "project_budget_exceeded").await
         }
-        Err(ApiError::Internal(message)) => Err(ApiError::Internal(message)),
+        Err(error @ (ApiError::DatabaseWait(_) | ApiError::Internal(_))) => Err(error),
         Err(_) => {
             fail(
                 runtime,

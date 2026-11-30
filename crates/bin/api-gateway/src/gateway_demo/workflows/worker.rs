@@ -27,7 +27,7 @@ async fn run(runtime: Arc<Runtime>) {
         while let Some(result) = tasks.try_join_next() {
             let category = match result {
                 Ok(Ok(())) => continue,
-                Ok(Err(ApiError::Internal(_))) => "storage",
+                Ok(Err(ApiError::DatabaseWait(_) | ApiError::Internal(_))) => "storage",
                 Ok(Err(_)) => "workflow",
                 Err(_) => "task",
             };

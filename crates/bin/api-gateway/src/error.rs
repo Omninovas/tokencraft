@@ -61,8 +61,10 @@ pub enum ApiError {
   ReceiptRecoveryBusy,
   PasswordCapacity,
   ImageCapacity,
+  DatabaseBusy,
   NotImplemented(String),
   ServiceUnavailable(String),
+  DatabaseWait(String),
   Internal(String),
 }
 
@@ -86,8 +88,8 @@ impl ApiError {
       | Self::ReceiptRecoveryBusy
       | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
       | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy
-      | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-      Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
+      | Self::DatabaseBusy | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+      Self::DatabaseWait(_) | Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
   }
 
@@ -120,9 +122,10 @@ impl ApiError {
       Self::ReceiptRecoveryBusy => "receipt_recovery_busy",
       Self::PasswordCapacity => "password_capacity",
       Self::ImageCapacity => "image_processing_capacity",
+      Self::DatabaseBusy => "database_busy",
       Self::NotImplemented(_) => "not_implemented",
       Self::ServiceUnavailable(_) => "service_unavailable",
-      Self::Internal(_) => "internal_error",
+      Self::DatabaseWait(_) | Self::Internal(_) => "internal_error",
     }
   }
 
@@ -149,6 +152,7 @@ impl ApiError {
       Self::ReceiptRecoveryBusy => "Receipt recovery is busy. Retry the lookup with the same idempotency key.",
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
+      Self::DatabaseBusy => "Database work is busy. Retry after 2 seconds.",
       Self::BadRequest(m)
       | Self::Unauthorized(m)
       | Self::Forbidden(m)
@@ -157,6 +161,7 @@ impl ApiError {
       | Self::ArchiveRetrievalRequired(m)
       | Self::NotImplemented(m)
       | Self::ServiceUnavailable(m)
+      | Self::DatabaseWait(m)
       | Self::Internal(m) => m,
     }
   }
@@ -172,7 +177,7 @@ impl ApiError {
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
       Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity | Self::PasswordCapacity
       | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity
-      | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy | Self::ReceiptRecoveryBusy => {
+      | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy | Self::ReceiptRecoveryBusy | Self::DatabaseBusy => {
         Some(HeaderValue::from_static("2"))
       }
       _ => None,
@@ -184,7 +189,7 @@ impl IntoResponse for ApiError {
   fn into_response(self) -> Response {
     // Never leak internal details to the client; log them instead.
     let public_message = match &self {
-      ApiError::Internal(m) => {
+      ApiError::DatabaseWait(m) | ApiError::Internal(m) => {
         tracing::error!("internal error: {m}");
         "internal server error".to_string()
       }
@@ -201,7 +206,12 @@ impl IntoResponse for ApiError {
 
 impl From<sqlx::Error> for ApiError {
   fn from(e: sqlx::Error) -> Self {
-    ApiError::Internal(format!("db error: {e}"))
+    let code = e.as_database_error().and_then(|error| error.code());
+    let message = format!("db error: {e}");
+    if matches!(code.as_deref(), Some("55P03" | "57014")) {
+      return ApiError::DatabaseWait(message);
+    }
+    ApiError::Internal(message)
   }
 }
 

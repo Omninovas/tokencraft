@@ -185,7 +185,7 @@ impl From<ApiError> for ChatError {
             ApiError::UsageCapacity | ApiError::UsageReportTimeout
             | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout
             | ApiError::RoutingEvidenceBusy | ApiError::ModelReviewsBusy | ApiError::InputAssetCapacity
-            | ApiError::ReceiptRecoveryBusy => (
+            | ApiError::ReceiptRecoveryBusy | ApiError::DatabaseBusy => (
                 error.status(), error.code(), error.message().into(),
             ),
             ApiError::ExportCapacity => (
@@ -208,7 +208,7 @@ impl From<ApiError> for ChatError {
                 "image_processing_capacity",
                 crate::error::IMAGE_CAPACITY_MESSAGE.into(),
             ),
-            ApiError::Internal(message) => {
+            ApiError::DatabaseWait(message) | ApiError::Internal(message) => {
                 tracing::error!(detail = %message, "chat compatibility handler failed");
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,

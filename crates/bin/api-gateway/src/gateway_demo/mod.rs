@@ -63,6 +63,7 @@ mod read_capacity;
 pub(crate) use read_capacity::community_read;
 pub(crate) use readiness::Shutdown;
 mod capacity;
+mod admission_capacity;
 mod request_capacity;
 mod submission_limits;
 mod request_location;

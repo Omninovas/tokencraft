@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::{
     http::{header::AUTHORIZATION, HeaderMap, StatusCode},
@@ -7,6 +7,7 @@ use axum::{
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use sha2::Sha256;
+use tokio::sync::Semaphore;
 
 use super::{
     process::ProcessRole,
@@ -16,6 +17,9 @@ use super::{
 };
 
 type ProbeMac = Hmac<Sha256>;
+
+// Leave a connection for other work when admission and bounded reads are stalled.
+pub(super) static POOL_SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(9)));
 
 pub(super) struct Access {
     expected: [u8; 32],
@@ -74,6 +78,8 @@ pub(super) struct Signals {
     provider_capacity: Option<usize>,
     #[serde(flatten)]
     reads: Option<ReadSignals>,
+    #[serde(flatten)]
+    admissions: super::admission_capacity::Signals,
     local_bindings: Vec<String>,
     connector_bindings: Vec<String>,
     poll_bindings: Vec<String>,
@@ -109,6 +115,7 @@ pub(super) async fn inspect(
         provider_tasks: worker.map(|_| readiness.provider_tasks()),
         provider_capacity: worker.map(|_| MAX_PROVIDER_TASKS),
         reads: role.serves_api().then(|| read_capacity.signals()),
+        admissions: super::admission_capacity::signals(),
         local_bindings: worker
             .map(|runtime| runtime.local_binding_digests().map(str::to_owned).collect())
             .unwrap_or_default(),

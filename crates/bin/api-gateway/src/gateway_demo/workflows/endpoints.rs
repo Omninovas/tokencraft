@@ -408,9 +408,10 @@ async fn admit(
     let intent_digest = args.security.digest(&intent);
     let authority = args.origin.authority();
     let actor = authority.actor();
-    let mut tx = args.pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    authority.lock_subject(&mut tx, args.scope, management::missing).await?;
-    let row = db::lock_workflow(&mut *tx, args.scope)
+    let mut admission = super::super::admission_capacity::Admission::begin(args.pool, args.scope.account).await?;
+    let tx = admission.transaction();
+    authority.lock_subject(tx, args.scope, management::missing).await?;
+    let row = db::lock_workflow(&mut **tx, args.scope)
         .await?
         .ok_or_else(management::missing)?;
     let mut requires_output_access = reuse_run_id.is_some();
@@ -432,7 +433,7 @@ async fn admit(
         None
     };
     if let Some(replay) = db::find_replay(
-        &mut *tx,
+        &mut **tx,
         db::ReplayLookup {
             scope: args.scope,
             actor,
@@ -441,7 +442,7 @@ async fn admit(
     )
     .await?
     {
-        authority.lock_write(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
+        authority.lock_write(tx, args.scope, Permission::Submit, requires_output_access).await?;
         if replay.intent_digest != intent_digest {
             return Err(ApiError::Conflict(
                 "the idempotency key belongs to a different invocation".into(),
@@ -449,7 +450,7 @@ async fn admit(
         }
         return receipt(args.scope, replay.id, replay.version, true);
     }
-    if ::db::admission_control::lock_and_read_pause(&mut tx).await? {
+    if ::db::admission_control::lock_and_read_pause(tx).await? {
         return Err(ApiError::AdmissionsPaused);
     }
 
@@ -467,7 +468,7 @@ async fn admit(
             let version = row
                 .active_version
                 .ok_or_else(|| ApiError::Conflict("publish a workflow version first".into()))?;
-            let release = db::find_version(&mut *tx, args.scope, version)
+            let release = db::find_version(&mut **tx, args.scope, version)
                 .await?
                 .ok_or_else(management::missing)?;
             (Some(version), release.draft_revision, release.graph)
@@ -480,7 +481,7 @@ async fn admit(
     let mut progress = runner::State::new(inputs, args.security)?;
     let mut budget_reserved = plan.budget_reserved_usd_nanos;
     let required_uploads = if let Some(source) = reuse_run_id {
-        let row = db::find_run(&mut *tx, args.scope, &source).await?
+        let row = db::find_run(&mut **tx, args.scope, &source).await?
             .filter(|prior| prior.actor_id == actor && prior.client_ref.as_deref() == client_ref)
             .ok_or_else(management::missing)?;
         if row.status != "succeeded" || row.version != version || row.draft_revision != revision {
@@ -502,9 +503,9 @@ async fn admit(
     } else {
         None
     };
-    uploads::validate(&mut tx, args.scope, actor, &graph, &progress.inputs, required_uploads.as_ref()).await?;
+    uploads::validate(tx, args.scope, actor, &graph, &progress.inputs, required_uploads.as_ref()).await?;
     input_assets::validate(
-        &mut tx, args.security,
+        tx, args.security,
         input_assets::Authority { scope: args.scope, actor, client_ref, published: application.is_some() },
         &graph, &progress.inputs, required_uploads.as_ref(),
     ).await?;
@@ -514,10 +515,10 @@ async fn admit(
         project: args.scope.project,
         client_ref: client_ref.or(application_ref),
     };
-    let policies = Policies::load(&mut *tx, request_scope).await?;
+    let policies = Policies::load(&mut **tx, request_scope).await?;
     planner::validate_models(&graph, &args.catalog.current(), args.providers, request_scope, &policies)
         .map_err(ApiError::BadRequest)?;
-    let active = db::count_active_runs(&mut *tx, args.scope, application, MAX_ACTIVE_RUNS_PER_WORKFLOW)
+    let active = db::count_active_runs(&mut **tx, args.scope, application, MAX_ACTIVE_RUNS_PER_WORKFLOW)
         .await?;
     if active.workflow >= MAX_ACTIVE_RUNS_PER_WORKFLOW || active.application >= MAX_ACTIVE_RUNS_PER_APP {
         return Err(ApiError::ActiveRequestLimit { retry_after_seconds: Some(2) });
@@ -525,11 +526,11 @@ async fn admit(
     let id = WorkflowRunId::generate();
     let content = progress.seal(args.security, &id)?;
     let webhook_subscription_id = match application {
-        Some(app) => gateway_webhooks::active_workflow_subscription(&mut *tx, args.scope, app).await?,
+        Some(app) => gateway_webhooks::active_workflow_subscription(&mut **tx, args.scope, app).await?,
         None => None,
     };
     db::create_run(
-        &mut *tx,
+        &mut **tx,
         db::NewRun {
             scope: args.scope,
             id: &id,
@@ -547,14 +548,14 @@ async fn admit(
     )
     .await?;
     if budget_reserved > 0 {
-        budget::verify_reservation(&mut tx, request_scope, &policies, application_ref).await?;
+        budget::verify_reservation(tx, request_scope, &policies, application_ref).await?;
     }
-    let retry_after = submission_limits::consume(&mut tx, args.scope.account).await?;
-    authority.lock_write(&mut tx, args.scope, Permission::Submit, requires_output_access).await?;
+    let retry_after = submission_limits::consume(tx, args.scope.account).await?;
+    authority.lock_write(tx, args.scope, Permission::Submit, requires_output_access).await?;
     if retry_after > 0 {
         return Err(ApiError::SubmissionRateLimit(retry_after));
     }
-    tx.commit().await?;
+    admission.commit().await?;
     receipt(args.scope, id, version, false)
 }
 
@@ -631,6 +632,7 @@ pub(super) async fn invoke(
         input.reuse_run_id,
     )
     .await
+    .map_err(super::super::admission_capacity::backpressure)
 }
 
 pub(super) async fn test(
@@ -687,6 +689,7 @@ pub(super) async fn test(
         input.reuse_run_id,
     )
     .await
+    .map_err(super::super::admission_capacity::backpressure)
 }
 
 pub(super) async fn test_receipt(

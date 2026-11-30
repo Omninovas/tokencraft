@@ -452,6 +452,7 @@ fn tool_result<T: Serialize>(id: ValueId, outcome: ApiResult<T>) -> Response {
                     "{}. Retry after 5s with the same idempotency key.",
                     crate::error::ADMISSIONS_PAUSED_MESSAGE,
                 ),
+                ApiError::DatabaseBusy => "Database work is busy. Retry after 2 seconds with the same idempotency key.".into(),
                 ApiError::ProviderCredentialUnavailable => crate::error::PROVIDER_CREDENTIAL_MESSAGE.into(),
                 ApiError::UsageCapacity | ApiError::UsageReportTimeout
                 | ApiError::RequestHistoryCapacity | ApiError::RequestHistoryTimeout
@@ -462,7 +463,7 @@ fn tool_result<T: Serialize>(id: ValueId, outcome: ApiResult<T>) -> Response {
                 ApiError::PasswordCapacity => crate::error::PASSWORD_CAPACITY_MESSAGE.into(),
                 ApiError::ImageCapacity => crate::error::IMAGE_CAPACITY_MESSAGE.into(),
                 ApiError::Unauthorized(_) => "Reconnect TokenCraft.".into(),
-                ApiError::Internal(_) => "TokenCraft could not complete this operation.".into(),
+                ApiError::DatabaseWait(_) | ApiError::Internal(_) => "TokenCraft could not complete this operation.".into(),
             };
             (None, text)
         }
