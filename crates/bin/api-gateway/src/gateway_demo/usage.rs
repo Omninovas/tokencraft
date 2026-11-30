@@ -1,7 +1,7 @@
 use axum::{
     extract::{Query, State},
     http::HeaderMap,
-    Json,
+    Extension, Json,
 };
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use db_queries::gateway_requests::{report_usage, UsageFilter, UsageRow};
@@ -13,6 +13,9 @@ use super::catalog::{alternate_model_id, valid_identifier, Provider};
 use super::requests::validate_app_ref;
 use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
+
+mod capacity;
+pub(super) use capacity::ReportCapacity;
 
 const DEFAULT_PAGE_SIZE: u16 = 50;
 const MAX_REPORT_DAYS: u16 = 92;
@@ -208,11 +211,14 @@ impl UsageReport {
     params(UsageQuery),
     responses(
         (status = 200, description = "Usage totals, grouped rows, and a cursor for more groups.", body = UsageReport),
+        (status = 503, description = "Report capacity is busy or the query exceeded its deadline.", body = crate::error::GatewayError,
+         headers(("Retry-After" = u8, description = "Seconds to wait when the replica's report slots are busy."))),
         (status = "default", response = super::RequestErrorResponse),
     ),
 )]
 pub async fn report(
     State(state): State<AppState>,
+    Extension(capacity): Extension<ReportCapacity>,
     caller: GatewayCaller,
     Query(mut query): Query<UsageQuery>,
     headers: HeaderMap,
@@ -222,7 +228,7 @@ pub async fn report(
         project_id: query.project_id.take(),
     };
     let access = access::resolve(&state, caller, requested, Permission::ReadUsage).await?;
-    let report = report_for(&state.pool, &access, query).await?;
+    let report = report_for(&state.pool, &capacity, &access, query).await?;
     let current = access::ReadRecheck { state: &state, headers }
         .authorize(access.scope(), Permission::ReadUsage)
         .await?;
@@ -231,7 +237,8 @@ pub async fn report(
 
 pub(super) async fn report_for(
     pool: &db::PgPool,
-    access: &access::Access,
+    capacity: &ReportCapacity,
+    access: &Access,
     query: UsageQuery,
 ) -> ApiResult<UsageReport> {
     let scope = access.for_client(query.client_ref.as_deref())?;
@@ -254,26 +261,25 @@ pub(super) async fn report_for(
         return Err(ApiError::BadRequest("limit must be 1 to 92".into()));
     }
     let as_of = Utc::now();
-    let mut rows = report_usage(
-        pool,
-        scope,
-        UsageFilter {
-            from: window.from.and_time(chrono::NaiveTime::MIN).and_utc(),
-            to: window.to.and_time(chrono::NaiveTime::MIN).and_utc(),
-            provider: query.provider.as_ref().map(Provider::as_str),
-            model,
-            alternate_model: model.and_then(alternate_model_id),
-            app_ref,
-            api_key_ref: query.api_key_ref.as_deref(),
-            credential_id: query.credential_id.as_deref(),
-            group_by: query.group_by.as_str(),
-            after,
-            after_unattributed,
-        },
-        i64::from(page_size) + 2,
-    )
-    .await?
-    .into_iter();
+    let filter = UsageFilter {
+        from: window.from.and_time(chrono::NaiveTime::MIN).and_utc(),
+        to: window.to.and_time(chrono::NaiveTime::MIN).and_utc(),
+        provider: query.provider.as_ref().map(Provider::as_str),
+        model,
+        alternate_model: model.and_then(alternate_model_id),
+        app_ref,
+        api_key_ref: query.api_key_ref.as_deref(),
+        credential_id: query.credential_id.as_deref(),
+        group_by: query.group_by.as_str(),
+        after,
+        after_unattributed,
+    };
+    let mut rows = capacity
+        .read(pool, async |connection| {
+            report_usage(connection, scope, filter, i64::from(page_size) + 2).await
+        })
+        .await?
+        .into_iter();
     let totals = rows
         .next()
         .filter(|row| row.is_total)

@@ -4,9 +4,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Transaction};
 
-use super::super::access;
+use super::super::access::{lock_staff, recheck_staff};
 use super::super::handlers::parse_request_id;
 use crate::error::{ApiError, ApiResult};
 use crate::middleware::AuthContext;
@@ -335,31 +334,4 @@ pub(super) fn require_staff(auth: &AuthContext) -> ApiResult<()> {
     } else {
         Err(ApiError::Forbidden("staff session required".into()))
     }
-}
-
-pub(super) async fn lock_staff(
-    tx: &mut Transaction<'_, Postgres>,
-    auth: &AuthContext,
-) -> ApiResult<()> {
-    let current: Option<(bool, i32)> = sqlx::query_as(
-        "SELECT is_staff, session_version FROM users WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
-    )
-    .bind(auth.user.id.as_str())
-    .fetch_optional(&mut **tx)
-    .await?;
-    let (is_staff, _) = current
-        .filter(|(_, version)| *version == auth.user.session_version)
-        .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
-    access::lock_browser_session(tx, auth).await?;
-    if !is_staff || auth.is_impersonation() {
-        return Err(ApiError::Forbidden("staff session required".into()));
-    }
-    Ok(())
-}
-
-pub(super) async fn recheck_staff(pool: &PgPool, auth: &AuthContext) -> ApiResult<()> {
-    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
-    lock_staff(&mut tx, auth).await?;
-    tx.commit().await?;
-    Ok(())
 }

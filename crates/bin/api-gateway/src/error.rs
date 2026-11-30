@@ -50,6 +50,8 @@ pub enum ApiError {
   AdmissionsPaused,
   ProviderCredentialUnavailable,
   ExportCapacity,
+  UsageCapacity,
+  UsageReportTimeout,
   ArtifactDownloadCapacity,
   PasswordCapacity,
   ImageCapacity,
@@ -75,7 +77,8 @@ impl ApiError {
       Self::ProviderCredentialUnavailable => StatusCode::CONFLICT,
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity
-      | Self::PasswordCapacity | Self::ImageCapacity | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+      | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
+      | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
       Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
   }
@@ -98,6 +101,8 @@ impl ApiError {
       Self::AdmissionsPaused => "admissions_paused",
       Self::ProviderCredentialUnavailable => "provider_credential_unavailable",
       Self::ExportCapacity => "export_capacity",
+      Self::UsageCapacity => "usage_capacity",
+      Self::UsageReportTimeout => "usage_report_timeout",
       Self::ArtifactDownloadCapacity => "artifact_download_capacity",
       Self::PasswordCapacity => "password_capacity",
       Self::ImageCapacity => "image_processing_capacity",
@@ -119,6 +124,8 @@ impl ApiError {
       Self::AdmissionsPaused => ADMISSIONS_PAUSED_MESSAGE,
       Self::ProviderCredentialUnavailable => PROVIDER_CREDENTIAL_MESSAGE,
       Self::ExportCapacity => EXPORT_CAPACITY_MESSAGE,
+      Self::UsageCapacity => "usage reports are busy. Retry after 2 seconds.",
+      Self::UsageReportTimeout => "usage report timed out. Try a shorter UTC date range.",
       Self::ArtifactDownloadCapacity => ARTIFACT_DOWNLOAD_CAPACITY_MESSAGE,
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
@@ -143,7 +150,8 @@ impl ApiError {
         HeaderValue::from_str(&seconds.to_string()).ok()
       }
       Self::AdmissionsPaused => Some(HeaderValue::from_static("5")),
-      Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity | Self::ImageCapacity => {
+      Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::PasswordCapacity
+      | Self::ImageCapacity | Self::UsageCapacity => {
         Some(HeaderValue::from_static("2"))
       }
       _ => None,

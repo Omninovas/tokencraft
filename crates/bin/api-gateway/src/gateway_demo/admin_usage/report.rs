@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use ids::{AccountId, GatewayProjectId};
+use sqlx::PgConnection;
 
 pub struct AdminWindow {
     pub from: DateTime<Utc>,
@@ -40,7 +41,7 @@ pub struct KeyUsage {
 }
 
 pub async fn accounts(
-    pool: &db::PgPool,
+    connection: &mut PgConnection,
     window: AdminWindow,
     after: Option<&str>,
     limit: i64,
@@ -66,12 +67,12 @@ pub async fn accounts(
     .bind(limit)
     .bind(window.from)
     .bind(window.to)
-    .fetch_all(pool)
+    .fetch_all(connection)
     .await
 }
 
 pub async fn projects(
-    pool: &db::PgPool,
+    connection: &mut PgConnection,
     account: &AccountId,
     window: AdminWindow,
     after: Option<&str>,
@@ -104,12 +105,12 @@ pub async fn projects(
     .bind(limit)
     .bind(window.from)
     .bind(window.to)
-    .fetch_all(pool)
+    .fetch_all(connection)
     .await
 }
 
 pub async fn keys(
-    pool: &db::PgPool,
+    connection: &mut PgConnection,
     account: &AccountId,
     project: &GatewayProjectId,
     window: AdminWindow,
@@ -176,6 +177,6 @@ pub async fn keys(
     .bind(limit)
     .bind(window.from)
     .bind(window.to)
-    .fetch_all(pool)
+    .fetch_all(connection)
     .await
 }

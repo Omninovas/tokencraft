@@ -184,6 +184,7 @@ pub(super) struct Gateway {
     pub catalog: Arc<CatalogStore>,
     pub quote_seals: Arc<QuoteSeals>,
     pub providers: Option<Arc<ProviderRuntime>>,
+    pub report_capacity: usage::ReportCapacity,
 }
 
 impl Gateway {
@@ -356,7 +357,7 @@ impl Gateway {
 
     pub async fn usage(&self, grant: &Grant, input: usage::UsageQuery) -> ApiResult<usage::UsageReport> {
         let access = self.access(grant, Permission::ReadUsage).await?;
-        usage::report_for(&self.state.pool, &access, input).await
+        usage::report_for(&self.state.pool, &self.report_capacity, &access, input).await
     }
 
     pub async fn access(&self, grant: &Grant, permission: Permission) -> ApiResult<Access> {

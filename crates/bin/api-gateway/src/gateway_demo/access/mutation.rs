@@ -234,3 +234,30 @@ async fn lock_member_project(
         .await?
         .ok_or_else(|| ApiError::NotFound("project not found".into()))
 }
+
+pub(in crate::gateway_demo) async fn lock_staff(
+    tx: &mut Transaction<'_, Postgres>,
+    auth: &AuthContext,
+) -> ApiResult<()> {
+    let current: Option<(bool, i32)> = sqlx::query_as(
+        "SELECT is_staff, session_version FROM users WHERE id = $1 AND deleted_at IS NULL FOR SHARE",
+    )
+    .bind(auth.user.id.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let (is_staff, _) = current
+        .filter(|(_, version)| *version == auth.user.session_version)
+        .ok_or_else(|| ApiError::Unauthorized("invalid session".into()))?;
+    lock_browser_session(tx, auth).await?;
+    if !is_staff || auth.is_impersonation() {
+        return Err(ApiError::Forbidden("staff session required".into()));
+    }
+    Ok(())
+}
+
+pub(in crate::gateway_demo) async fn recheck_staff(pool: &db::PgPool, auth: &AuthContext) -> ApiResult<()> {
+    let mut tx = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
+    lock_staff(&mut tx, auth).await?;
+    tx.commit().await?;
+    Ok(())
+}

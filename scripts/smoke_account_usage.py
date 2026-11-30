@@ -40,10 +40,10 @@ def project_fixture_database(directory, settings):
         args = [part for name, value in bindings.items() for part in ("-v", f"{name}={value}")]
         return hold_database_locks((*psql, *args), directory, env, statement, commit=commit)
 
-    def waiting(marker):
+    def waiting(marker, *, minimum=1):
         deadline = monotonic() + 5
-        while sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
-                  "AND query LIKE '%' || :'marker' || '%')", marker=marker) != "t":
+        while int(sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                      "AND query LIKE '%' || :'marker' || '%'", marker=marker)) < minimum:
             if monotonic() >= deadline:
                 raise AssertionError(f"Project operation did not wait on {marker}")
             sleep(0.04)
@@ -276,6 +276,46 @@ def verify_project_grant_authority(port, peer, directory, settings):
     print("PASS grants stayed bound to the original membership and removal cleared concurrent grants")
 
 
+def verify_usage_capacity(port, directory, settings, owner, scope, request_id, submit):
+    _, lock, waiting = project_fixture_database(directory, settings)
+    query = "?" + urlencode(scope)
+    usage = "/v1/usage" + query
+    admin = "/v1/admin/accounts"
+    with ThreadPoolExecutor(max_workers=4) as clients:
+        # Only the report's key label lookup needs this table in these session requests.
+        with lock("LOCK TABLE gateway_service_principals IN ACCESS EXCLUSIVE MODE;"):
+            pending = [clients.submit(call, port, usage + "&group_by=api_key", 503,
+                                      headers=owner, timeout=13) for _ in range(4)]
+            waiting("WITH activity AS", minimum=4)
+            for path in (usage, admin):
+                busy, headers = call(port, path, 503, headers=owner, timeout=2)
+                assert busy["error"]["code"] == "usage_capacity" and headers["Retry-After"] == "2"
+                assert_private_response(headers)
+            call(port, "/ready", 200, timeout=2)
+            call(port, f"/v1/requests/{request_id}" + query, 200, headers=owner, timeout=2)
+            assert submit()["id"]
+            for read in pending:
+                timed_out, headers = read.result(timeout=10)
+                assert timed_out["error"]["code"] == "usage_report_timeout" and "totals" not in timed_out
+                assert_private_response(headers)
+    assert call(port, usage, 200, headers=owner)[0]["totals"]["requests"] == 3
+    assert call(port, admin, 200, headers=owner)[0]["rows"]
+    print("PASS report deadlines and shared capacity preserved readiness, status reads and admissions")
+
+
+def verify_staff_usage_authority(port, directory, settings, owner, revoke):
+    _, lock, waiting = project_fixture_database(directory, settings)
+    with ThreadPoolExecutor(max_workers=1) as clients:
+        with lock("LOCK TABLE gateway_supplier_settlements IN ACCESS EXCLUSIVE MODE;"):
+            pending = clients.submit(call, port, "/v1/admin/accounts", 403, headers=owner, timeout=10)
+            waiting("coalesce(business_name, name, placeholder_business_name)")
+            revoke()
+        denied, headers = pending.result(timeout=8)
+    assert denied["error"]["code"] == "forbidden" and "rows" not in denied
+    assert_private_response(headers)
+    print("PASS staff reports confirm the current operator before returning totals")
+
+
 def verify_usage_read_authority(port, peer, directory, settings, owner, scope, project_key, legacy_key):
     _, lock, waiting = project_fixture_database(directory, settings)
     account, project = scope["account_id"], scope["project_id"]
@@ -461,15 +501,16 @@ def verify(gateway, admin, directory, settings, owner, account, project):
             "aspect_ratio": "4:3", "count": 1,
         }, 202)
         sibling_scope = {"account_id": account, "project_id": sibling}
-        scoped_query = urlencode(sibling_scope)
-        session_quote = post(f"/v1/quotes/scoped?{scoped_query}", owner, {
-            "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
-        }, 200)
-        session_request = post("/v1/requests",
-            {**owner, "Idempotency-Key": token_hex(16)}, {
+        def submit_as_owner(prompt):
+            session_quote = post(f"/v1/quotes/scoped?{urlencode(sibling_scope)}", owner, {
+                "model": "runtime_image", "workload": {"kind": "image", "count": 1, "aspect_ratio": "4:3"},
+            }, 200)
+            return post("/v1/requests", {**owner, "Idempotency-Key": token_hex(16)}, {
                 **sibling_scope, "quote_id": session_quote["id"], "input": session_quote["input"],
-                "image_prompt": "Synthetic session request",
+                "image_prompt": prompt,
             }, 202)
+
+        session_request = submit_as_owner("Synthetic session request")
         session_groups = get("/v1/usage", owner, **sibling_scope, group_by="api_key")["groups"]
         assert next(row for row in session_groups if row["key"] is None)["requests"] == 1
         assert set(history(owner, **sibling_scope, api_key_unattributed="true")) == {session_request["id"]}
@@ -577,7 +618,10 @@ def verify(gateway, admin, directory, settings, owner, account, project):
         historical = history(owner, **scope, api_key_ref=separate["principal_id"])[third["id"]]
         assert "credential_id" not in historical and historical["api_key_ref"] == separate["principal_id"]
 
-        command(admin, "staff", "revoke", user_id, cwd=directory, env=settings)
+        verify_usage_capacity(port, directory, settings, owner, scope, first["id"],
+                              lambda: submit_as_owner("Synthetic submission while reports wait"))
+        verify_staff_usage_authority(port, directory, settings, owner,
+                                     lambda: command(admin, "staff", "revoke", user_id, cwd=directory, env=settings))
         get(admin_path, owner, 403)
         print("PASS account/client isolation, project and account keys, rotation, replay, historical attribution, cost corrections and staff access")
         peer = loopback_port()

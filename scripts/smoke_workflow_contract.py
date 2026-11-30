@@ -1231,6 +1231,19 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     result = stored["result"]["structuredContent"]
     assert result["request_id"] == request_id and result["result"]["text"] == "partner"
 
+    def wait_for_reads(table, prefix, minimum=1):
+        until = monotonic() + 4
+        while monotonic() < until:
+            count = command(*psql, "-c", f"""
+                SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
+                WHERE l.relation = '{table}'::regclass AND NOT l.granted
+                  AND l.mode = 'AccessShareLock' AND a.query LIKE '{prefix}%';
+            """, cwd=directory, env=pg_env)
+            if int(count) >= minimum:
+                return
+            sleep(0.04)
+        raise AssertionError(f"Expected {minimum} reads to wait on {table}")
+
     def change_token_during_read(tokens, path, fields, *, name="get_result"):
         table, prefix = {
             "get_result": ("gateway_provider_runs", "SELECT p.response_payload AS "),
@@ -1240,19 +1253,7 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
             with hold_database_locks((*psql, "-q"), directory, pg_env,
                                      f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE;"):
                 pending = clients.submit(tool, tokens, name, 401)
-                until = monotonic() + 4
-                while monotonic() < until:
-                    if command(*psql, "-c", f"""
-                        SELECT EXISTS (
-                            SELECT FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid
-                            WHERE l.relation = '{table}'::regclass AND NOT l.granted
-                              AND l.mode = 'AccessShareLock' AND a.query LIKE '{prefix}%'
-                        );
-                    """, cwd=directory, env=pg_env) == "t":
-                        break
-                    sleep(0.04)
-                else:
-                    raise AssertionError(f"The MCP {name} read did not reach PostgreSQL")
+                wait_for_reads(table, prefix)
                 updated, _ = form(path, {"client_id": MCP_FIXTURE_CLIENT, **fields}, 200)
             denied, headers = pending.result(timeout=8)
         assert denied == {"error": "invalid_token"}
@@ -1277,6 +1278,24 @@ def verify_mcp_read_delivery(directory, psql, pg_env, port, session, account, pr
     after = tool(active, "get_usage", 200)[0]["result"]["structuredContent"]
     assert after["project_id"] == project and after["totals"] == report["totals"]
     print("PASS MCP Usage checks current OAuth access before returning report totals")
+
+    usage_url = "/v1/usage?" + urlencode({"account_id": account, "project_id": project})
+    with ThreadPoolExecutor(max_workers=4) as clients:
+        with hold_database_locks((*psql, "-q"), directory, pg_env,
+                                 "LOCK TABLE gateway_usage_observations IN ACCESS EXCLUSIVE MODE;"):
+            reads = [clients.submit(call, port, usage_url, 200, headers=session, timeout=8) for _ in range(3)]
+            delegated = clients.submit(tool, active, "get_usage", 200)
+            wait_for_reads("gateway_usage_observations", "WITH activity AS", minimum=4)
+            http_busy, busy_headers = call(port, usage_url, 503, headers=session, timeout=2)
+            assert http_busy["error"]["code"] == "usage_capacity" and busy_headers["Retry-After"] == "2"
+            assert_private_response(busy_headers)
+            mcp_busy, mcp_headers = tool(active, "get_usage", 200)
+            assert_private_response(mcp_headers)
+            assert mcp_busy["result"]["isError"] and "structuredContent" not in mcp_busy["result"]
+            assert mcp_busy["result"]["content"][0]["text"] == "usage reports are busy. Retry after 2 seconds."
+        assert all(read.result(timeout=6)[0]["totals"] == report["totals"] for read in reads)
+        assert delegated.result(timeout=6)[0]["result"]["structuredContent"]["totals"] == report["totals"]
+    print("PASS MCP and HTTP Usage share one replica's report capacity and recover together")
 
     expiry = directory / "mcp-result-expiry.sql"
     expiry.write_text("""

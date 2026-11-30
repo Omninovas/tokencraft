@@ -25,7 +25,7 @@ mod mutation;
 use mutation::Authority;
 pub(super) use mutation::{
     lock_browser_account_admin, lock_browser_account_write, lock_browser_project, lock_browser_session, lock_browser_subject,
-    recheck_browser_account_admin,
+    lock_staff, recheck_browser_account_admin, recheck_staff,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
