@@ -117,6 +117,8 @@ The incident log persists confirmed failures and recoveries. Alerts include prob
 
 The authenticated **GET /metrics** serves Prometheus text metrics with bounded dimensions. Rolling database counts and percentiles are gauges. Plugin responses are cumulative counters, and successful response durations are histograms. The exporter continues reporting open incidents while collection is stale. Apply the [scrape example](prometheus.example.yml) and [alert rules](tokencraft-monitor.rules.yml) to route incidents and collector freshness alerts through an existing Prometheus and Alertmanager deployment. The included status page and incident history work independently. **GET /healthz** indicates whether the collector is producing fresh observations.
 
+When the collector's local SQLite state cannot be read, status, history, and metrics reads return HTTP 503. The health response reports `collector_fresh: false`. The console can retry after storage recovers, and the Prometheus rules detect the failed scrape.
+
 `tokencraft_monitor_admissions_paused` reports 1 for paused and 0 for open when the cell state is known. The `tokencraft_monitor_drain_backlog` gauge appears while paused. The `kind` label identifies unresolved requests, active workflows, or pending webhooks. A value of 5,001 is a lower bound.
 
 ## Feed the replica controller

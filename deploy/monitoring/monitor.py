@@ -357,19 +357,28 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             return self.reply(400, b"Invalid monitoring query")
         except sqlite3.Error:
+            if url.path == "/api/history":
+                return self.reply(503, b"Monitoring history unavailable")
             return self.reply(503, b"Investigation audit unavailable")
         if url.path in self.server.assets and not url.query:
             body, content_type = self.server.assets[url.path]
             return self.reply(200, body, content_type)
         if url.path not in {"/api/overview", "/metrics", "/healthz"} or url.query:
             return self.reply(404)
-        snapshot, incidents = self.server.history.overview()
+        history = self.server.history
+        try:
+            snapshot, incidents = history.overview()
+            if url.path == "/metrics":
+                active = history.active_incidents()
+        except sqlite3.Error:
+            if url.path == "/healthz":
+                return self.json_reply(503, {"collector_fresh": False})
+            return self.reply(503, b"Monitoring state unavailable")
         now = int(time.time())
         max_age = self.server.interval * 3
         age = now - snapshot["observed_at"] if snapshot is not None else None
         stale = age is None or not 0 <= age <= max_age
         if url.path == "/metrics":
-            active = self.server.history.active_incidents()
             return self.reply(200, ("\n".join(metrics(snapshot, active, stale)) + "\n").encode(),
                               "text/plain; version=0.0.4; charset=utf-8")
         if url.path == "/healthz":

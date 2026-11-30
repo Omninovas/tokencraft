@@ -7,14 +7,16 @@ import os
 from pathlib import Path
 import sqlite3
 import tempfile
+from threading import Thread
+import time
 import unittest
 from unittest.mock import patch
-from http.client import HTTPMessage
+from http.client import HTTPConnection, HTTPMessage
 from urllib.error import HTTPError
 
 from autoscaling_snapshot import snapshot as scaling_snapshot
 from history import History
-from monitor import Collector, Handler, evaluate, metrics
+from monitor import Collector, Console, Handler, evaluate, metrics
 from sources import gpu_sample, load_config, observe_target, probe_url, replica_sample, sample_database
 
 HERE = Path(__file__).parent
@@ -552,6 +554,47 @@ class IntegrationLogic(unittest.TestCase):
             self.assertIn(incident, scrape(170)[1])
             record(185, False)
             self.assertNotIn(incident, scrape(185)[1])
+
+    def test_console_reports_storage_read_failure_and_recovers(self):
+        storage_error = sqlite3.OperationalError("private state path")
+        with tempfile.TemporaryDirectory() as root:
+            history = History(Path(root, "state.sqlite"), 300)
+            sample = {"observed_at": int(time.time()), "targets": {}, "cells": {}}
+            history.record(sample, {}, 2, 15)
+            with Console(("127.0.0.1", 0), "fixture", history, 15, {}, None) as server:
+                listener = Thread(target=server.serve_forever)
+                listener.start()
+
+                def get(path, expected, *, authorized=True):
+                    with closing(HTTPConnection(*server.server_address, timeout=3)) as client:
+                        headers = {"Authorization": server.auth.decode()} if authorized else {}
+                        client.request("GET", path, headers=headers)
+                        response = client.getresponse()
+                        body = response.read()
+                        self.assertEqual(response.status, expected)
+                        self.assertEqual(response.headers.get_all("Cache-Control"), ["private, no-store"])
+                        self.assertNotIn(b"private state path", body)
+                        return body
+
+                try:
+                    with patch.object(history, "connect", side_effect=storage_error):
+                        get("/healthz", 401, authorized=False)
+                        get("/", 200)
+                        self.assertEqual(json.loads(get("/healthz", 503)), {"collector_fresh": False})
+                        self.assertEqual(get("/api/overview", 503), b"Monitoring state unavailable")
+                        self.assertEqual(get("/metrics", 503), b"Monitoring state unavailable")
+                        self.assertEqual(get("/api/history?metric=probe_latency&id=fixture", 503),
+                                         b"Monitoring history unavailable")
+
+                    with patch.object(history, "active_incidents", side_effect=storage_error):
+                        get("/metrics", 503)
+                        self.assertEqual(json.loads(get("/healthz", 200)), {"collector_fresh": True})
+
+                    self.assertEqual(json.loads(get("/api/overview", 200))["snapshot"], sample)
+                    self.assertIn(b"tokencraft_monitor_up 1", get("/metrics", 200))
+                finally:
+                    server.shutdown()
+                    listener.join()
 
     def test_no_trace_export_requires_auth_and_audits_final_status(self):
         auth = b"Basic " + base64.b64encode(b"operator:fixture")
