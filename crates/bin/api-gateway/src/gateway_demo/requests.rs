@@ -1154,7 +1154,7 @@ pub(super) async fn recover_receipt(
     let mut transaction = pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED").await?;
     gateway_requests::lock_admission_key(&mut transaction, key).await?;
     lock_active_account(&mut transaction, key.scope.account).await?;
-    access.lock_submission_key(&mut transaction).await?;
+    access.lock_receipt_key(&mut transaction).await?;
     let checked_at = Utc::now();
     let admission = gateway_requests::find_admission(&mut *transaction, key).await?;
     transaction.commit().await?;

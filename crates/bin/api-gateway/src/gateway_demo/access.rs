@@ -10,7 +10,7 @@ use db_queries::{
     gateway_requests::RequestScope,
 };
 use enums::MemberRole;
-use ids::{AccountId, GatewayProjectId, UserId};
+use ids::{AccountId, ApiKeyId, GatewayPrincipalId, GatewayProjectId, GatewayProjectKeyId, UserId};
 use serde::{Deserialize, Serialize};
 
 use super::requests::validate_client_ref;

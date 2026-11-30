@@ -23,6 +23,13 @@ impl Access {
         self.lock_api_key(tx, Permission::SubmitRequests).await
     }
 
+    pub(in crate::gateway_demo) async fn lock_receipt_key(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> ApiResult<()> {
+        self.lock_api_key(tx, Permission::ReadRequests).await
+    }
+
     pub(in crate::gateway_demo) async fn lock_cancellation_authority(
         &self,
         tx: &mut Transaction<'_, Postgres>,
