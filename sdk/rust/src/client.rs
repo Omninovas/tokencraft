@@ -10,10 +10,10 @@ use crate::content::verify_download;
 use crate::trace::{submit_traceparent, OtlpTrace, RequestTraceSnapshot, TraceBaseline};
 use crate::{
     valid_id, ArtifactRef, AudioProviderResult, Catalog, ChatMessage, ChatOptions, DiagnosticRequestPage, Error, ImageProviderResult,
-    InferenceOptions, InferenceProviderResult, InferenceRequest, ListOptions, MeshProviderResult, Message, ModelCatalog, PolicySetting, Provider, ProviderPath,
+    FilteredUsageReport, InferenceOptions, InferenceProviderResult, InferenceRequest, ListOptions, MeshProviderResult, Message, ModelCatalog, PolicySetting, Provider, ProviderPath,
     OfferThresholds, OperationInput, ProviderResult, Quote, QuoteInput, QuoteOptions, Receipt, RequestDiagnostic, RequestEvents, RequestFilters,
     RequestPage, RequestStatus, RequestTrace, RoutePreview, RoutePreviewOptions, SubmitOptions,
-    UsageOptions, UsageReport, VerifiedArtifact, VideoProviderResult, WaitOptions,
+    UsageFilters, UsageOptions, UsageReport, VerifiedArtifact, VideoProviderResult, WaitOptions,
 };
 
 #[derive(Clone)]
@@ -707,11 +707,22 @@ impl TokenCraftClient {
         self.usage_report(filters, Some(app_ref)).await
     }
 
-    async fn usage_report(
+    /// Read a Usage page with optional application, client, and key attribution.
+    pub async fn usage_filtered(
         &self,
-        filters: UsageOptions<'_>,
+        filters: UsageFilters<'_>,
+    ) -> Result<FilteredUsageReport, Error> {
+        if filters.limit.is_some_and(|limit| !(1..=92).contains(&limit)) {
+            return Err(Error::InvalidInput("usage limit must be 1 to 92"));
+        }
+        self.usage_report(filters, None).await
+    }
+
+    async fn usage_report<T: DeserializeOwned>(
+        &self,
+        filters: impl Serialize,
         app_ref: Option<&str>,
-    ) -> Result<UsageReport, Error> {
+    ) -> Result<T, Error> {
         let request = self.request(Method::GET, "v1/usage", true)?.query(&filters);
         let request = match app_ref {
             Some(reference) => request.query(&[("app_ref", reference)]),

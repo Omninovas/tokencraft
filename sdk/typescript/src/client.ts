@@ -260,10 +260,15 @@ export class TokenCraft {
     return page;
   }
 
-  usage(options: UsageOptions = {}): Promise<UsageReport> {
+  async usage(options: UsageOptions = {}): Promise<UsageReport> {
+    const { limit } = options;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1 || limit > 92)) {
+      throw new RangeError("Usage limit must be an integer from 1 to 92.");
+    }
     return this.#call("GET", pathWith("v1/usage", {
       client_ref: options.clientRef, after: options.after, from: options.from, to: options.to,
       group_by: options.groupBy, model: options.model, provider: options.provider, app_ref: options.appRef,
+      api_key_ref: options.apiKeyRef, credential_id: options.credentialId, limit: limit?.toString(),
     }), { auth: true, signal: options.signal });
   }
 

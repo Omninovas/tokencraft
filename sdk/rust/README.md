@@ -53,6 +53,35 @@ For a quote that selects an image offer, set `SubmitOptions::image_prompt` and c
 
 The audio, video, and mesh verification examples require `TOKENCRAFT_MODEL` to name a compatible model in the deployment’s catalog. Set `TOKENCRAFT_API_KEY` to a scoped project key and `TOKENCRAFT_BASE_URL` to your gateway when it differs from `http://localhost:4000`.
 
+### Filter and page through Usage
+
+Use a project key with `usage:read`. Group by `UsageGrouping::ApiKey` to see
+stable key identities and their labels. An `api_key_ref` keeps usage from all
+rotations of a service principal together. Add `credential_id` to restrict the
+report to one issued key. Amounts remain decimal strings in nano-USD.
+
+```rust
+use tokencraft_sdk::{UsageFilters, UsageGrouping};
+
+let filters = UsageFilters {
+    client_ref: Some("example-client"),
+    group_by: Some(UsageGrouping::ApiKey),
+    limit: Some(20),
+    ..Default::default()
+};
+let first = client.usage_filtered(filters.clone()).await?;
+if let Some(cursor) = first.next_after.as_deref() {
+    let next = client.usage_filtered(UsageFilters {
+        after: Some(cursor),
+        ..filters
+    }).await?;
+    // Read next.groups here.
+}
+```
+
+Reuse the same filters and pass the cursor unchanged. Each page's totals cover
+the entire filtered window. [Usage API](../../docs/api-schema.md#page-a-usage-report)
+
 ### Chain generation with existing assets
 
 Read `CatalogModel::operation_workloads` from `client.models().await?` for presets

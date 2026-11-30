@@ -37,6 +37,31 @@ For a shared project key, pass the same `clientRef` to `quote(input, { clientRef
 
 To link the active span of your application, pass its trace header to `submit(quote, { idempotencyKey, traceparent })`. Call `trace(receipt.id)` to read the stored correlation, or use `list({ traceId: callerTraceId })` to find the request by the caller's trace ID. [Trace correlation](../../docs/request-diagnostics.md#link-a-caller-trace)
 
+## Filter and page through Usage
+
+Use a project key with `usage:read`. Group by `"api_key"` to see stable key
+identities and their labels. An `apiKeyRef` keeps usage from all rotations of a
+service principal together. Add `credentialId` to restrict the report to one
+issued key. Amounts remain decimal strings in nano-USD.
+
+```ts
+import type { UsageOptions } from "@tokencraft/sdk";
+
+const filters: UsageOptions = {
+  clientRef: "example-client",
+  groupBy: "api_key",
+  limit: 20,
+};
+const first = await client.usage(filters);
+if (first.next_after !== null) {
+  const next = await client.usage({ ...filters, after: first.next_after });
+  // Read next.groups here.
+}
+```
+
+Reuse the same filters and pass the cursor unchanged. Each page's totals cover
+the entire filtered window. [Usage API](../../docs/api-schema.md#page-a-usage-report)
+
 ## Discover asset workload presets
 
 Use `model.operation_workloads` to populate image edit and image-to-video

@@ -15,6 +15,50 @@ const traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 const image = { model: "studio_image_demo", workload: { kind: "image", count: 1, aspect_ratio: "7:5" } };
 const options = { baseUrl: "https://gateway.example/edge/", apiKey: "fixture_key" };
 
+test("usage sends scoped key attribution, page size and opaque cursor", async () => {
+  let request;
+  let authentication;
+  const client = new TokenCraft({ ...options, fetch: async (url, init) => {
+    request = url;
+    authentication = init.headers.get("authorization");
+    return Response.json({
+      project_id: projectId, group_by: "api_key", client_ref: "studio-a", app_ref: "craft:film",
+      api_key_ref: "svc_fixture", credential_id: "gpk_fixture",
+      totals: { requests: 1, estimated_usd_nanos: "9007199254740995" },
+      groups: [{ key: "svc_fixture", key_label: "Rendering", requests: 1 }],
+      next_after: null,
+    });
+  } });
+  const page = await client.usage({
+    clientRef: "studio-a", appRef: "craft:film", apiKeyRef: "svc_fixture", credentialId: "gpk_fixture",
+    groupBy: "api_key", limit: 1, after: "!", from: "2026-11-01", to: "2026-11-10",
+  });
+  assert.equal(request.pathname, "/edge/v1/usage");
+  assert.deepEqual(Object.fromEntries(request.searchParams), {
+    client_ref: "studio-a", app_ref: "craft:film", api_key_ref: "svc_fixture", credential_id: "gpk_fixture",
+    group_by: "api_key", limit: "1", after: "!", from: "2026-11-01", to: "2026-11-10",
+  });
+  assert.equal(authentication, "Bearer fixture_key");
+  assert.equal(page.groups[0].key_label, "Rendering");
+  assert.equal(page.totals.estimated_usd_nanos, "9007199254740995");
+  assert.equal(page.credential_id, "gpk_fixture");
+  assert.equal(page.next_after, null);
+});
+
+test("usage rejects invalid page sizes before fetching", async () => {
+  let reads = 0;
+  const client = new TokenCraft({ ...options, fetch: async () => {
+    reads++;
+    return Response.json({});
+  } });
+  for (const limit of [0, 93, 1.5, Number.NaN]) {
+    await assert.rejects(client.usage({ limit }), RangeError);
+  }
+  assert.equal(reads, 0);
+  await client.usage();
+  assert.equal(reads, 1);
+});
+
 test("unusable error bodies preserve the HTTP status and request ID", async () => {
   const diagnostic = JSON.stringify({ error: { code: "proxy_diagnostic", message: "diagnostic line\n".repeat(5_000) } });
   const headers = { "TokenCraft-Request-Id": requestId };

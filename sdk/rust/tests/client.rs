@@ -855,6 +855,69 @@ async fn usage_sends_the_app_filter_with_grouping_and_client_scope() {
 }
 
 #[tokio::test]
+async fn filtered_usage_preserves_key_attribution_and_the_opaque_cursor() {
+    use tokencraft_sdk::{UsageFilters, UsageGrouping};
+
+    let totals = json!({
+        "requests": 1, "succeeded": 1, "canceled": 0, "failed": 0,
+        "awaiting_reconciliation": 0, "in_progress": 0, "provider_requests": 1,
+        "completed_outputs": 1, "estimated_usd_nanos": "9007199254740995",
+        "in_progress_estimated_usd_nanos": "0", "mock_reported_usd_nanos": "0",
+        "provider_reported_usd_nanos": null, "provider_reports_missing_cost": 0,
+    });
+    let mut group = totals.clone();
+    group["key"] = json!("svc_fixture");
+    group["key_label"] = json!("Rendering");
+    let response = json!({
+        "project_id": PROJECT, "window": {"from": "2026-11-01", "to": "2026-11-10"},
+        "as_of": "2026-11-10T00:00:00Z", "source": "provider", "currency": "USD",
+        "group_by": "api_key", "client_ref": "studio-a", "app_ref": "craft:film",
+        "api_key_ref": "svc_fixture", "credential_id": "gpk_fixture",
+        "totals": totals, "groups": [group], "next_after": null,
+    }).to_string();
+    let (origin, captured) = reply("200 OK", "", &response).await;
+    let client = TokenCraftClient::new(&origin, Some("fixture")).unwrap();
+    let report = client.usage_filtered(UsageFilters {
+        client_ref: Some("studio-a"), app_ref: Some("craft:film"),
+        api_key_ref: Some("svc_fixture"), credential_id: Some("gpk_fixture"),
+        after: Some("!"), from: Some("2026-11-01"), to: Some("2026-11-10"),
+        group_by: Some(UsageGrouping::ApiKey), limit: Some(1),
+        ..Default::default()
+    }).await.unwrap();
+    assert_eq!(report.group_by, UsageGrouping::ApiKey);
+    assert_eq!(report.api_key_ref.as_deref(), Some("svc_fixture"));
+    assert_eq!(report.credential_id.as_deref(), Some("gpk_fixture"));
+    assert_eq!(report.groups[0].key_label.as_deref(), Some("Rendering"));
+    assert_eq!(report.groups[0].metrics.estimated_usd_nanos, "9007199254740995");
+    assert!(report.next_after.is_none());
+
+    let (head, _) = captured.await.unwrap();
+    let target = head.lines().next().unwrap().split_whitespace().nth(1).unwrap();
+    let url = reqwest::Url::parse(&format!("{origin}{target}")).unwrap();
+    assert_eq!(url.path(), "/v1/usage");
+    let query: std::collections::BTreeMap<_, _> = url.query_pairs().into_owned().collect();
+    for (name, value) in [
+        ("client_ref", "studio-a"), ("app_ref", "craft:film"),
+        ("api_key_ref", "svc_fixture"), ("credential_id", "gpk_fixture"),
+        ("group_by", "api_key"), ("limit", "1"), ("after", "!"),
+        ("from", "2026-11-01"), ("to", "2026-11-10"),
+    ] {
+        assert_eq!(query.get(name).map(String::as_str), Some(value), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn filtered_usage_rejects_out_of_range_limits() {
+    use tokencraft_sdk::UsageFilters;
+
+    let client = TokenCraftClient::new("http://127.0.0.1:1", Some("fixture")).unwrap();
+    for limit in [0, 93] {
+        let result = client.usage_filtered(UsageFilters { limit: Some(limit), ..Default::default() }).await;
+        assert!(matches!(result, Err(Error::InvalidInput("usage limit must be 1 to 92"))));
+    }
+}
+
+#[tokio::test]
 async fn history_sends_trace_and_group_filters_with_client_scope() {
     use tokencraft_sdk::RequestFilters;
 

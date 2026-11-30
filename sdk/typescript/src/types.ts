@@ -585,10 +585,16 @@ export interface RequestPage {
   diagnostic?: RequestDiagnostic;
 }
 
-export type UsageGroup = "provider" | "model" | "client" | "app" | "day";
+export type UsageGroup = "provider" | "model" | "client" | "app" | "api_key" | "day";
 
 export interface UsageOptions extends ScopedListOptions {
   appRef?: string;
+  /** Stable service principal or legacy account API key. */
+  apiKeyRef?: string;
+  /** Exact credential that originally admitted a request. */
+  credentialId?: string;
+  /** Maximum groups in a page. The gateway defaults to 50 and accepts 1 to 92. */
+  limit?: number;
   from?: string;
   to?: string;
   groupBy?: UsageGroup;
@@ -634,10 +640,12 @@ export interface UsageReport {
   group_by: UsageGroup;
   client_ref: string | null;
   app_ref?: string;
+  api_key_ref?: string;
+  credential_id?: string;
   provider: Provider | null;
   model: string | null;
   totals: UsageMetrics;
-  groups: (UsageMetrics & { key: string | null })[];
+  groups: (UsageMetrics & { key: string | null; key_label?: string })[];
   next_after: string | null;
 }
 

@@ -1008,6 +1008,39 @@ pub struct UsageOptions<'a> {
     pub provider: Option<Provider>,
 }
 
+/// A dimension supported by the filtered Usage report.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageGrouping {
+    Provider,
+    Model,
+    Client,
+    App,
+    ApiKey,
+    Day,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct UsageFilters<'a> {
+    pub client_ref: Option<&'a str>,
+    pub app_ref: Option<&'a str>,
+    /// Stable service principal or legacy account API key.
+    pub api_key_ref: Option<&'a str>,
+    /// Exact credential that originally admitted a request.
+    pub credential_id: Option<&'a str>,
+    /// Reuse the preceding page's cursor with the same filters.
+    pub after: Option<&'a str>,
+    /// Inclusive UTC date in YYYY-MM-DD format.
+    pub from: Option<&'a str>,
+    /// Exclusive UTC date in YYYY-MM-DD format.
+    pub to: Option<&'a str>,
+    pub group_by: Option<UsageGrouping>,
+    pub model: Option<&'a str>,
+    pub provider: Option<Provider>,
+    /// Maximum groups in a page. The gateway defaults to 50 and accepts 1 to 92.
+    pub limit: Option<u16>,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct UsageMetrics {
     pub requests: u64,
@@ -1068,5 +1101,33 @@ pub struct UsageReport {
     pub model: Option<String>,
     pub totals: UsageMetrics,
     pub groups: Vec<UsageBreakdown>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct UsageBreakdownRow {
+    pub key: Option<String>,
+    pub key_label: Option<String>,
+    #[serde(flatten)]
+    pub metrics: UsageMetrics,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct FilteredUsageReport {
+    pub project_id: String,
+    pub window: UsageWindow,
+    pub as_of: String,
+    pub source: String,
+    pub currency: String,
+    pub group_by: UsageGrouping,
+    pub client_ref: Option<String>,
+    pub app_ref: Option<String>,
+    pub api_key_ref: Option<String>,
+    pub credential_id: Option<String>,
+    pub provider: Option<Provider>,
+    pub model: Option<String>,
+    /// Totals for the entire filtered date window.
+    pub totals: UsageMetrics,
+    pub groups: Vec<UsageBreakdownRow>,
     pub next_after: Option<String>,
 }
