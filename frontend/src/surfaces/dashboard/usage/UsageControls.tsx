@@ -9,8 +9,9 @@ import { customWindow, periods, recentWindow, usageModelName, windowLabel, type 
 
 const fieldClass = "block min-w-0 space-y-1.5 text-sm font-medium";
 
-export function UsageControls({ query, boundClient, models, providers, onChange }: {
+export function UsageControls({ query, boundClient, models, providers, keyAttribution, onChange }: {
   query: UsageSelection; boundClient: string | null; models: string[]; providers: string[];
+  keyAttribution: boolean;
   onChange: (query: UsageSelection) => void;
 }) {
   const [showDates, setShowDates] = useState(false);
@@ -91,7 +92,7 @@ export function UsageControls({ query, boundClient, models, providers, onChange 
             setFilterError("");
             onChange({ ...query, provider, model: String(fields.get("model")).trim(),
               client_ref: boundClient ? "" : String(fields.get("client")).trim(), app_ref: String(fields.get("app")).trim(),
-              api_key_ref: String(fields.get("apiKey")).trim(), credential_id: String(fields.get("credential")).trim() });
+              api_key_ref: String(fields.get("apiKey") ?? "").trim(), credential_id: String(fields.get("credential") ?? "").trim() });
           }}>
             <label className={fieldClass}>Model ID
               <Input name="model" defaultValue={query.model} maxLength={64} placeholder="All models" />
@@ -106,12 +107,14 @@ export function UsageControls({ query, boundClient, models, providers, onChange 
             <label className={fieldClass}>App reference
               <Input name="app" defaultValue={query.app_ref} maxLength={64} placeholder="All apps" />
             </label>
-            <label className={fieldClass}>API key reference
-              <Input name="apiKey" defaultValue={query.api_key_ref} maxLength={64} placeholder="All keys" spellCheck={false} />
-            </label>
-            <label className={fieldClass}>Credential ID
-              <Input name="credential" defaultValue={query.credential_id} maxLength={64} placeholder="All credentials" spellCheck={false} />
-            </label>
+            {keyAttribution && <>
+              <label className={fieldClass}>API key reference
+                <Input name="apiKey" defaultValue={query.api_key_ref} maxLength={64} placeholder="All keys" spellCheck={false} />
+              </label>
+              <label className={fieldClass}>Credential ID
+                <Input name="credential" defaultValue={query.credential_id} maxLength={64} placeholder="All credentials" spellCheck={false} />
+              </label>
+            </>}
             <Button type="submit" variant="outline" className="justify-self-start rounded-lg">Apply filters</Button>
             {filterError && <p role="alert" className="text-sm text-rose-500 sm:col-span-2 xl:col-span-4">{filterError}</p>}
           </form>

@@ -430,7 +430,7 @@ Avatar, file, and workflow image uploads share two decode slots per replica. The
 
 Terminate public TLS at the ingress and keep the gateway's HTTP listener private. Forward streaming responses without buffering. Replace incoming `X-Forwarded-For` with one literal client IP verified by the ingress and restrict worker `/ready` probes to the private network.
 
-Build the console with `npm ci --ignore-scripts` and `npm run build` in `frontend/`. The build uses its own origin. Forward `/v1/` and `/ready` to the gateway, serve the release contract at `/docs/openapi.json` and `/openapi.json`, and use the page fallback for application routes. Serve release assets such as `/release.json` before applying the fallback.
+Build the console with `npm ci --ignore-scripts` and `npm run build` in `frontend/`. The build uses its own origin. Forward `/v1/`, `/ready`, and `/openapi.json` to the running gateway so the console can check its supported filters. Serve the release contract at `/docs/openapi.json` and use the page fallback for application routes. Serve release assets such as `/release.json` before applying the fallback.
 
 Set `VITE_API_BASE_URL` at build time to use a separate HTTPS gateway. Place both origins on the same site, such as `console.example.com` and `api.example.com`. Set `APP_BASE_URL` to the console origin so browser CORS and session writes are scoped to it. The session cookie is bound to the API host.
 

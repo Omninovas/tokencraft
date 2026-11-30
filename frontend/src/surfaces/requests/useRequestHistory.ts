@@ -15,18 +15,19 @@ type HistoryRead = Position & {
   error: string;
 };
 
-export function useRequestHistory(scope: ProjectScope, filters: HistoryFilters) {
+export function useRequestHistory(scope: ProjectScope, filters: HistoryFilters, enabled = true) {
   const [position, setPosition] = useState<Position>();
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<HistoryRead>();
   const refresh = useCallback(() => setRevision((version) => version + 1), []);
   const cursors = position?.scope === scope && position.filters === filters ? position.cursors : FIRST_PAGE;
   const after = cursors.at(-1) ?? null;
-  const current = result?.scope === scope && result.filters === filters ? result : undefined;
+  const current = enabled && result?.scope === scope && result.filters === filters ? result : undefined;
   const latest = current?.cursors === cursors && current.revision === revision ? current : undefined;
-  const loading = latest === undefined;
+  const loading = enabled && latest === undefined;
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     const deadline = AbortSignal.timeout(HISTORY_READ_TIMEOUT_MS);
     const signal = AbortSignal.any([controller.signal, deadline]);
@@ -56,7 +57,7 @@ export function useRequestHistory(scope: ProjectScope, filters: HistoryFilters) 
       }));
     });
     return () => controller.abort();
-  }, [scope, filters, cursors, after, revision]);
+  }, [scope, filters, cursors, after, revision, enabled]);
 
   function navigate(next: readonly string[]) {
     setPosition(next.length ? { scope, filters, cursors: next } : undefined);

@@ -4,6 +4,8 @@ import { Clock, Radio, RefreshCw } from "lucide-react";
 import { Badge, Button, Card, Input, Textarea } from "@/components/ui";
 import { gatewayEnabled, type ProjectScope } from "@/lib/gateway";
 import { outputSettingsSummary } from "@/lib/operation";
+import { historyKeyFilters } from "@/lib/keyAttribution";
+import { useKeyAttribution } from "@/lib/useKeyAttribution";
 import { comparisonApi, errorMessage, formatNanoUsd, providerLabel, usd, type HistoryFilters, type ModelQuote, type PromptMode, type Trace } from "./api";
 import { costStateNames, RequestHistoryFilters, statusNames } from "./RequestHistoryFilters";
 import { ProviderTrace } from "./ProviderTrace";
@@ -55,7 +57,17 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
   }), [search, diagnostic]);
   const [localFilters, setLocalFilters] = useState<HistoryFilters>({});
   const filters = isDashboard ? linkedFilters : localFilters;
-  const requestHistory = useRequestHistory(scope, filters);
+  const attribution = useKeyAttribution();
+  const attributionBlocked = !attribution.history && historyKeyFilters.some((key) => filters[key]);
+  const historyRead = useRequestHistory(scope, filters, !attributionBlocked);
+  const requestHistory = attributionBlocked ? {
+    ...historyRead,
+    loading: attribution.checking,
+    error: attribution.checking ? "" : attribution.failed
+      ? "Could not check API-key filter support. Retry or remove those filters."
+      : "This gateway does not support API-key filters. Remove those filters to continue.",
+    refresh: attribution.retry,
+  } : historyRead;
   const { history, error: historyError, loading: historyLoading, refresh: refreshHistory, newest: newestHistory } = requestHistory;
   const { data: trace, error: traceError, retrying, refresh: refreshTrace, replace: setTrace } = useRequestStatus(scope, requestId);
   const [runError, setRunError] = useState("");
@@ -173,6 +185,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
     return <RequestsWorkspace
       lookup={historyLookup} trace={<>{runError && <p role="alert" className="mb-4 text-sm text-rose-500">{runError}</p>}{traceContent}</>}
       requestId={requestId} filters={filters} boundClient={boundClient} requestHistory={requestHistory}
+      keyAttribution={attribution.history}
       onApply={filterHistory} onOpen={openRequest}
       onClose={() => {
         const next = new URLSearchParams(params);
@@ -238,7 +251,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
           </Button>
         </div>
         <RequestHistoryFilters key={JSON.stringify(filters)} applied={filters} boundClient={boundClient}
-          providers={history?.requests.map((row) => row.provider)} onApply={filterHistory} />
+          providers={history?.requests.map((row) => row.provider)} keyAttribution={attribution.history} onApply={filterHistory} />
         {historyError && <RequestHistoryError error={historyError} showingPrevious={Boolean(history)} onRetry={refreshHistory} />}
         {history && history.requests.length > 0 && (
           <ul className="divide-y divide-border">

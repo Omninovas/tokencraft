@@ -50,10 +50,11 @@ const statusTone = {
 } as const;
 
 export function RequestsWorkspace({
-  lookup, trace, requestId, filters, boundClient, requestHistory, onApply, onOpen, onClose,
+  lookup, trace, requestId, filters, boundClient, requestHistory, keyAttribution, onApply, onOpen, onClose,
 }: {
   lookup: ReactNode; trace: ReactNode; requestId: string | null;
   filters: HistoryFilters; boundClient?: string | null; requestHistory: ReturnType<typeof useRequestHistory>;
+  keyAttribution: boolean;
   onApply: (filters: HistoryFilters) => void;
   onOpen: (id: string) => void; onClose: () => void;
 }) {
@@ -149,7 +150,7 @@ export function RequestsWorkspace({
             </div>
             <div id={filtersId} hidden={panel !== "filters"}>
               <RequestHistoryFilters embedded key={JSON.stringify(filters)} applied={filters} providers={rows.map((row) => row.provider)}
-                boundClient={boundClient} onApply={(next) => {
+                boundClient={boundClient} keyAttribution={keyAttribution} onApply={(next) => {
                   onApply(next);
                   setPanel(null);
                   filterButton.current?.focus();

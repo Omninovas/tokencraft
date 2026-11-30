@@ -225,6 +225,8 @@ jobs:
         run: node --experimental-strip-types --test ../scripts/console_output_default_choices.test.mjs ../scripts/console_workflow_output_choices.test.mjs
       - name: Verify the console model community score
         run: node --experimental-strip-types --test ../scripts/console_quote_model_rating.test.mjs
+      - name: Verify gateway key attribution discovery in the console
+        run: node --experimental-strip-types --test ../scripts/console_key_attribution.test.mjs
       - name: Reject a revision-verified console build without a revision
         env:
           TOKENCRAFT_REQUIRE_SOURCE_REVISION: "1"

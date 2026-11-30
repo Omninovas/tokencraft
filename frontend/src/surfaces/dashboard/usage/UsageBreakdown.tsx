@@ -5,8 +5,9 @@ import { formatNanoUsd, formatProviderCharge, providerLabel, type UsageGroupBy, 
 import { groupLabels, shortDay, usageModelName } from "./usageData";
 import type { UsageResult } from "./useUsageReport";
 
-export function UsageBreakdown({ result, groupBy, page, onGroup, onPrevious, onNext, onRetry, onKeyFilter, requestLink }: {
+export function UsageBreakdown({ result, groupBy, page, keyAttribution, onGroup, onPrevious, onNext, onRetry, onKeyFilter, requestLink }: {
   result?: UsageResult; groupBy: UsageGroupBy; page: number;
+  keyAttribution: boolean;
   onKeyFilter: (key: string) => void;
   onGroup: (group: UsageGroupBy) => void; onPrevious: () => void; onNext: (cursor: string) => void; onRetry: () => void;
   requestLink?: (report: UsageReport, group: UsageReport["groups"][number]) => string;
@@ -18,7 +19,8 @@ export function UsageBreakdown({ result, groupBy, page, onGroup, onPrevious, onN
         <h2 className="flex items-center gap-2 font-display text-lg font-semibold"><Table2 className="h-4 w-4 text-brand" aria-hidden /> Usage breakdown</h2>
         <label className="flex items-center gap-2 text-sm text-muted">Group by
           <Select className="h-9 rounded-lg" value={groupBy} onChange={(event) => onGroup(event.target.value as UsageGroupBy)}>
-            {Object.entries(groupLabels).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+            {Object.entries(groupLabels).filter(([key]) => key !== "api_key" || keyAttribution)
+              .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </Select>
         </label>
       </div>

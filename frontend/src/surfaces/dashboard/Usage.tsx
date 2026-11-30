@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { ArrowUpRight, Download, RefreshCw, Route } from "lucide-react";
 import { Button, Card } from "@/components/ui";
 import { withProject, type ProjectScope } from "@/lib/gateway";
+import { useKeyAttribution } from "@/lib/useKeyAttribution";
 import { ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
 import { comparisonApi, providerChoices, type Catalog, type UsageGroupBy, type UsageReport } from "@/surfaces/comparison/api";
 import { shiftDate } from "@/surfaces/requests/historyDiagnostics";
@@ -42,6 +43,8 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
   const [offers, setOffers] = useState<Catalog["offers"]>([]);
   const after = cursors.at(-1) ?? null;
   const { from, to, provider, client_ref, app_ref, api_key_ref, credential_id } = query;
+  const attribution = useKeyAttribution();
+  const canLinkRequests = canReadRequests && (!(api_key_ref || credential_id) || attribution.history);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -92,6 +95,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
   }
 
   function refresh() {
+    if (attribution.failed) attribution.retry();
     setCursors([]);
     setRevision((value) => value + 1);
   }
@@ -116,7 +120,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canReadRequests && current && <Link className={linkClass} to={usageRequestsLink(scope, current)} aria-label="Matching requests">
+          {canLinkRequests && current && <Link className={linkClass} to={usageRequestsLink(scope, current)} aria-label="Matching requests">
             <span className="sm:hidden">Requests</span><span className="hidden sm:inline">Matching requests</span>
             <ArrowUpRight className="h-4 w-4" aria-hidden />
           </Link>}
@@ -130,13 +134,14 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
         </div>
       </header>
 
-      <UsageControls query={query} boundClient={boundClient} models={[...modelChoices].sort()} providers={providers} onChange={changeFilters} />
+      <UsageControls query={query} boundClient={boundClient} models={[...modelChoices].sort()} providers={providers}
+        keyAttribution={attribution.usage} onChange={changeFilters} />
 
       {current && <UsageSummary report={current} />}
       <div className="grid min-w-0 items-start gap-4 xl:grid-cols-[minmax(0,2.6fr)_minmax(15rem,1fr)]">
         {report && timeline.groups ? (
           <UsageTrend report={report} groups={timeline.groups} metric={metric} interval={interval} onMetric={setMetric} onInterval={setInterval}
-            requestLink={canReadRequests ? (window) => usageRequestsLink(scope, { ...report, window }) : undefined} />
+            requestLink={canLinkRequests ? (window) => usageRequestsLink(scope, { ...report, window }) : undefined} />
         ) : (
           <Card className="grid min-h-64 place-items-center p-5 text-center">
             {chartError ? <div role="alert">
@@ -151,12 +156,13 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
       </div>
 
       {current && <UsageCharges report={current} />}
-      <UsageBreakdown result={breakdown} groupBy={groupBy} page={cursors.length + 1}
+      <UsageBreakdown result={breakdown} groupBy={groupBy} page={cursors.length + 1} keyAttribution={attribution.usage}
         onGroup={(group) => { setGroupBy(group); setCursors([]); }}
         onPrevious={() => setCursors((pages) => pages.slice(0, -1))}
         onNext={(cursor) => setCursors((pages) => [...pages, cursor])}
         onRetry={breakdownRequest.retry} onKeyFilter={(api_key_ref) => changeFilters({ ...query, api_key_ref })}
-        requestLink={canReadRequests ? (entry, group) => usageRequestsLink(scope, entry, group) : undefined} />
+        requestLink={canLinkRequests && (groupBy !== "api_key" || attribution.history)
+          ? (entry, group) => usageRequestsLink(scope, entry, group) : undefined} />
 
       <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-muted">
         {current && <p>Grouped by when requests were accepted. Updated {refreshedAt.format(new Date(current.as_of))} UTC.</p>}
