@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowUpRight, Download, RefreshCw, Route } from "lucide-react";
 import { Button, Card } from "@/components/ui";
-import { withProject, type ProjectScope } from "@/lib/gateway";
+import { withProject, type GatewayReadBackoff, type ProjectScope } from "@/lib/gateway";
 import { useKeyAttribution } from "@/lib/useKeyAttribution";
 import { ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
 import { comparisonApi, providerChoices, type Catalog, type UsageGroupBy, type UsageReport } from "@/surfaces/comparison/api";
@@ -15,7 +15,7 @@ import { UsageModels } from "./usage/UsageModels";
 import { UsageCharges, UsageSummary } from "./usage/UsageSummary";
 import { UsageTrend, type Interval } from "./usage/UsageTrend";
 import { recentWindow, type MetricId, type UsageSelection } from "./usage/usageData";
-import { useUsageReport, type UsageRetryHint } from "./usage/useUsageReport";
+import { useUsageReport } from "./usage/useUsageReport";
 
 const linkClass = "inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-border bg-surface px-3 text-sm font-semibold hover:border-brand/60 focus-visible:outline-brand";
 const refreshedAt = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
@@ -41,7 +41,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
   const [interval, setInterval] = useState<Interval>("auto");
   const [revision, setRevision] = useState(0);
   // Keep the server's retry window across filter changes in this project.
-  const backoff = useRef<UsageRetryHint>(undefined);
+  const backoff = useRef<GatewayReadBackoff["current"]>(undefined);
   const [offers, setOffers] = useState<Catalog["offers"]>([]);
   const after = cursors.at(-1) ?? null;
   const { from, to, provider, client_ref, app_ref, api_key_ref, credential_id } = query;

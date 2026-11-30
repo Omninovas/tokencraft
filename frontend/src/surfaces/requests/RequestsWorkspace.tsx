@@ -182,7 +182,7 @@ export function RequestsWorkspace({
                 onClick={() => onApply({})}>Clear all</button>
             </div>}
           </div>
-          <div className="tc-requests-results" aria-busy={loading && !rows.length}>
+          <div className="tc-requests-results" aria-busy={loading}>
             {error && <div className="px-4 py-4">
               <RequestHistoryError error={error} showingPrevious={Boolean(history)} onRetry={requestHistory.refresh} />
             </div>}
@@ -239,7 +239,7 @@ export function RequestsWorkspace({
           </div>
           <footer className="tc-requests-footer">
             <p className="mr-auto text-xs text-muted" aria-live="polite">
-              {history ? `Page ${page} · ${rows.length} shown` : null}
+              {history ? `Page ${page} · ${rows.length} shown${loading ? " · Updating…" : ""}` : null}
             </p>
             <Button size="sm" type="button" variant="ghost" disabled={!hasNewer} onClick={requestHistory.newer}
               aria-label="Newer requests" title="Newer requests" className="px-2"><ChevronLeft className="h-4 w-4" aria-hidden /></Button>

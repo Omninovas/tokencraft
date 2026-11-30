@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/lib/api";
 import { comparisonApi, errorMessage, type HistoryFilters, type TracePage } from "@/surfaces/comparison/api";
-import type { ProjectScope } from "@/lib/gateway";
+import { readGatewayWithBackoff, type GatewayReadBackoff, type ProjectScope } from "@/lib/gateway";
 
 const HISTORY_READ_TIMEOUT_MS = 10_000;
 const FIRST_PAGE: readonly string[] = [];
@@ -19,6 +19,8 @@ export function useRequestHistory(scope: ProjectScope, filters: HistoryFilters, 
   const [position, setPosition] = useState<Position>();
   const [revision, setRevision] = useState(0);
   const [result, setResult] = useState<HistoryRead>();
+  // Keep retry hints across pagination and filters in the same project.
+  const backoff = useMemo<GatewayReadBackoff>(() => ({ current: undefined }), [scope.account_id, scope.project_id]);
   const refresh = useCallback(() => setRevision((version) => version + 1), []);
   const cursors = position?.scope === scope && position.filters === filters ? position.cursors : FIRST_PAGE;
   const after = cursors.at(-1) ?? null;
@@ -29,10 +31,13 @@ export function useRequestHistory(scope: ProjectScope, filters: HistoryFilters, 
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
+    const expiresAt = performance.now() + HISTORY_READ_TIMEOUT_MS;
     const deadline = AbortSignal.timeout(HISTORY_READ_TIMEOUT_MS);
     const signal = AbortSignal.any([controller.signal, deadline]);
     const read = { scope, filters, cursors, revision };
-    void comparisonApi.history(scope, filters, after, signal).then((page) => {
+    void readGatewayWithBackoff(() => comparisonApi.history(scope, filters, after, signal), {
+      backoff, expiresAt, signal,
+    }).then((page) => {
       if (controller.signal.aborted) return;
       signal.throwIfAborted();
       if (filters.diagnostic && page.diagnostic !== filters.diagnostic) {
@@ -57,7 +62,7 @@ export function useRequestHistory(scope: ProjectScope, filters: HistoryFilters, 
       }));
     });
     return () => controller.abort();
-  }, [scope, filters, cursors, after, revision, enabled]);
+  }, [scope, filters, cursors, after, revision, enabled, backoff]);
 
   function navigate(next: readonly string[]) {
     setPosition(next.length ? { scope, filters, cursors: next } : undefined);

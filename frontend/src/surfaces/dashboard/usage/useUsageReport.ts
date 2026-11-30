@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ApiError } from "@/lib/api";
-import { waitForDelay } from "@/lib/deadline";
-import type { ProjectScope } from "@/lib/gateway";
+import { readGatewayWithBackoff, type GatewayReadBackoff, type ProjectScope } from "@/lib/gateway";
 import { comparisonApi, errorMessage, type UsageFilters, type UsageReport } from "@/surfaces/comparison/api";
 
 const USAGE_READ_TIMEOUT_MS = 10_000;
@@ -9,12 +8,10 @@ const USAGE_READ_TIMEOUT_MS = 10_000;
 export type UsageResult = { report: UsageReport; groups?: UsageReport["groups"]; seriesError?: string; error?: never; denied?: never }
   | { report?: never; groups?: never; seriesError?: never; error: string; denied?: boolean };
 
-export type UsageRetryHint = { until: number; error: ApiError };
-
 export function useUsageReport(
   scope: ProjectScope, filters: UsageFilters, after: string | null, revision: number,
   { backoff, enabled = true, allDays = false, limit }: {
-    backoff: RefObject<UsageRetryHint | undefined>; enabled?: boolean; allDays?: boolean; limit?: number;
+    backoff: GatewayReadBackoff; enabled?: boolean; allDays?: boolean; limit?: number;
   },
 ) {
   const [attempt, setAttempt] = useState(0);
@@ -32,26 +29,9 @@ export function useUsageReport(
     const signal = AbortSignal.any([controller.signal, deadline]);
     let firstPage: UsageReport | undefined;
 
-    async function readPage(cursor: string | null, pageLimit?: number) {
-      for (let reads = 0; ; reads++) {
-        while (backoff.current && backoff.current.until > performance.now()) {
-          const { until, error } = backoff.current;
-          if (until >= expiresAt) throw error;
-          await waitForDelay(until - performance.now(), signal);
-        }
-        signal.throwIfAborted();
-        try {
-          return await comparisonApi.usage(scope, filters, cursor, signal, pageLimit);
-        } catch (failure) {
-          signal.throwIfAborted();
-          if (!(failure instanceof ApiError) || (failure.status !== 429 && failure.status !== 503)
-            || failure.retryAfterMs === undefined) throw failure;
-          const until = Math.min(performance.now() + failure.retryAfterMs, Number.MAX_SAFE_INTEGER);
-          if (!backoff.current || until >= backoff.current.until) backoff.current = { until, error: failure };
-          if (reads > 0) throw failure;
-        }
-      }
-    }
+    const readPage = (cursor: string | null, pageLimit?: number) => readGatewayWithBackoff(
+      () => comparisonApi.usage(scope, filters, cursor, signal, pageLimit), { backoff, expiresAt, signal },
+    );
 
     async function load() {
       const report = await readPage(after, limit).catch((failure) => {

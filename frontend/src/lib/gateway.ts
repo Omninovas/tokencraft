@@ -1,4 +1,5 @@
 import { API_BASE_URL, ApiError } from "./api";
+import { waitForDelay } from "./deadline";
 import { parseRetryAfter } from "./retryAfter";
 
 export const gatewayEnabled = import.meta.env.VITE_TOKENCRAFT_FIXTURES !== "true"
@@ -6,6 +7,7 @@ export const gatewayEnabled = import.meta.env.VITE_TOKENCRAFT_FIXTURES !== "true
 
 export type ProjectScope = { account_id: string; project_id: string };
 export type Provider = string;
+export type GatewayReadBackoff = { current: { until: number; error: ApiError } | undefined };
 
 export function isProviderId(value: unknown): value is Provider {
   return typeof value === "string" && /^[a-z][a-z0-9_-]{0,63}$/.test(value);
@@ -50,6 +52,33 @@ export function isGatewayEndpointUnavailable(error: unknown) {
 export async function gatewayRequest<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await gatewayResponse(path, init);
   return response.status === 204 ? undefined as T : response.json() as Promise<T>;
+}
+
+/** Retry a read once after a server hint, within the caller's original deadline. */
+export async function readGatewayWithBackoff<T>(
+  read: () => Promise<T>,
+  { backoff, expiresAt, signal }: { backoff: GatewayReadBackoff; expiresAt: number; signal: AbortSignal },
+): Promise<T> {
+  for (let reads = 0; ; reads++) {
+    while (backoff.current && backoff.current.until > performance.now()) {
+      const { until, error } = backoff.current;
+      if (until >= expiresAt) throw error;
+      await waitForDelay(until - performance.now(), signal);
+    }
+    signal.throwIfAborted();
+    try {
+      const result = await read();
+      signal.throwIfAborted();
+      return result;
+    } catch (failure) {
+      signal.throwIfAborted();
+      if (!(failure instanceof ApiError) || (failure.status !== 429 && failure.status !== 503)
+        || failure.retryAfterMs === undefined) throw failure;
+      const until = Math.min(performance.now() + failure.retryAfterMs, Number.MAX_SAFE_INTEGER);
+      if (!backoff.current || until >= backoff.current.until) backoff.current = { until, error: failure };
+      if (reads > 0) throw failure;
+    }
+  }
 }
 
 export async function lookupGatewayReceipt(path: string, key: string, signal: AbortSignal) {

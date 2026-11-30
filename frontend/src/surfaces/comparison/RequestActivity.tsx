@@ -254,6 +254,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
         <RequestHistoryFilters key={JSON.stringify(filters)} applied={filters} boundClient={boundClient}
           providers={history?.requests.map((row) => row.provider)} keyAttribution={attribution.history} onApply={filterHistory} />
         {historyError && <RequestHistoryError error={historyError} showingPrevious={Boolean(history)} onRetry={refreshHistory} />}
+        {history && historyLoading && <p className="text-sm text-muted" role="status">Updating history…</p>}
         {history && history.requests.length > 0 && (
           <ul className="divide-y divide-border">
             {history.requests.map((item) => (

@@ -559,7 +559,7 @@ export const comparisonApi = {
     const params = new URLSearchParams(scope);
     for (const [name, value] of Object.entries(filters)) if (value) params.set(name, value);
     if (after) params.set("after", after);
-    return request<TracePage>(`/v1/model-requests?${params}`, { signal });
+    return request<TracePage>(`/v1/model-requests?${params}`, { signal, cache: "no-store" });
   },
   usage: (scope: ProjectScope, filters: UsageFilters, after: string | null, signal: AbortSignal, limit?: number) => {
     const params = new URLSearchParams(scope);
