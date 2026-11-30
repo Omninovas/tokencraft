@@ -7,6 +7,9 @@ export type ArtifactRetryReason = "busy" | "interrupted";
 const maxAttempts = 3;
 const transferTimeoutMs = 60_000;
 const maxRetryDelayMs = 5_000;
+const maxTrackedRetryHints = 128;
+// A cancelled preview and a later download share the hint for the same scoped URL.
+const retryUntilByUrl = new Map<string, number>();
 const sha256Header = "X-TokenCraft-Content-Sha256";
 const ndjsonType = "application/x-ndjson";
 
@@ -31,8 +34,34 @@ export function artifactFilename(stem: string, mime: string): string {
 
 function retryDelay(response: Response): number | undefined {
   if (response.status !== 429 && response.status !== 503) return;
-  const delay = parseRetryAfter(response.headers.get("Retry-After"));
-  return delay !== undefined && delay <= maxRetryDelayMs ? delay : undefined;
+  return parseRetryAfter(response.headers.get("Retry-After"));
+}
+
+function rememberRetryHint(url: string, delay: number) {
+  if (delay === 0) return;
+  const until = Math.min(performance.now() + delay, Number.MAX_SAFE_INTEGER);
+  if (until <= (retryUntilByUrl.get(url) ?? 0)) return;
+  retryUntilByUrl.delete(url);
+  retryUntilByUrl.set(url, until);
+  if (retryUntilByUrl.size > maxTrackedRetryHints) {
+    const oldest = retryUntilByUrl.keys().next().value;
+    if (oldest !== undefined) retryUntilByUrl.delete(oldest);
+  }
+}
+
+function remainingRetryDelay(url: string) {
+  const until = retryUntilByUrl.get(url);
+  if (until === undefined) return 0;
+  const remaining = until - performance.now();
+  if (remaining > 0) return remaining;
+  retryUntilByUrl.delete(url);
+  return 0;
+}
+
+function busyError(delay: number) {
+  return new Error(delay > maxRetryDelayMs
+    ? `Downloads are busy. Try again in ${Math.ceil(delay / 1000)} seconds.`
+    : "Downloads are busy. Try again shortly.");
 }
 
 export async function readArtifact(
@@ -45,8 +74,18 @@ export async function readArtifact(
   const signal = AbortSignal.any([caller, AbortSignal.timeout(transferTimeoutMs)]);
   for (let attempt = 1; ; attempt++) {
     signal.throwIfAborted();
-    let delay: number;
-    let reason: ArtifactRetryReason;
+    let waiting = remainingRetryDelay(url);
+    if (waiting > 0) {
+      if (waiting > maxRetryDelayMs) throw busyError(waiting);
+      onRetry("busy");
+      do {
+        await waitForDelay(Math.ceil(waiting), signal);
+        waiting = remainingRetryDelay(url);
+        if (waiting > maxRetryDelayMs) throw busyError(waiting);
+      } while (waiting > 0);
+      onRetry();
+      signal.throwIfAborted();
+    }
     try {
       const response = await fetch(url, {
         credentials: "include", redirect: "error", cache: "no-store", signal,
@@ -57,21 +96,19 @@ export async function readArtifact(
       });
       signal.throwIfAborted();
       const hint = retryDelay(response);
-      if (attempt === maxAttempts || hint === undefined) {
+      if (hint === undefined) {
         return await verifyArtifact(response, signal, reference, expectedType);
       }
       void response.body?.cancel().catch(() => {});
-      delay = hint;
-      reason = "busy";
+      rememberRetryHint(url, hint);
+      if (attempt === maxAttempts || hint > maxRetryDelayMs) throw busyError(remainingRetryDelay(url));
     } catch (cause) {
       signal.throwIfAborted();
       if (attempt === maxAttempts || !(cause instanceof InterruptedTransfer)) throw cause;
-      delay = 250 * 2 ** (attempt - 1);
-      reason = "interrupted";
+      onRetry("interrupted");
+      await waitForDelay(250 * 2 ** (attempt - 1), signal);
+      onRetry();
     }
-    onRetry(reason);
-    await waitForDelay(delay, signal);
-    onRetry();
   }
 }
 

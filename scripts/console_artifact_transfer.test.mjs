@@ -114,7 +114,7 @@ test("retries short valid HTTP-date and numeric hints within one attempt budget"
   await assert.rejects(readArtifact(fixtureUrl, new AbortController().signal,
     (reason) => notices.push(reason), reference), /Downloads are busy/);
   assert.equal(fetch.mock.callCount(), 3);
-  assert.deepEqual(notices, ["busy", undefined, "busy", undefined]);
+  assert.deepEqual(notices, []);
 });
 
 test("keeps invalid hints, scope failures, and corrupted bytes terminal", async (t) => {
@@ -128,10 +128,10 @@ test("keeps invalid hints, scope failures, and corrupted bytes terminal", async 
   ];
   let reply;
   const fetch = t.mock.method(globalThis, "fetch", async () => reply());
-  for (const [response, problem] of responses) {
+  for (const [index, [response, problem]] of responses.entries()) {
     reply = response;
     const before = fetch.mock.callCount();
-    await assert.rejects(readArtifact(fixtureUrl, new AbortController().signal,
+    await assert.rejects(readArtifact(`${fixtureUrl}&case=${index}`, new AbortController().signal,
       () => assert.fail("terminal responses cannot retry"), reference), problem);
     assert.equal(fetch.mock.callCount(), before + 1);
   }
@@ -149,7 +149,7 @@ test("cancellation and the overall deadline stop capacity waits without another 
     const before = fetch.mock.callCount();
     const caller = new AbortController();
     const failure = callerCancels ? new Error("cancel clicked") : new DOMException("deadline reached", "TimeoutError");
-    const transfer = readArtifact(fixtureUrl, caller.signal, (reason) => {
+    const transfer = readArtifact(`${fixtureUrl}&caller_cancelled=${callerCancels}`, caller.signal, (reason) => {
       assert.equal(reason, "busy");
       if (callerCancels) caller.abort(failure);
       else deadline.abort(failure);
@@ -157,4 +157,71 @@ test("cancellation and the overall deadline stop capacity waits without another 
     await assert.rejects(transfer, (cause) => cause === failure);
     assert.equal(fetch.mock.callCount(), before + 1);
   }
+});
+
+test("keeps a cancelled wait for the same artifact while allowing other project reads", async (t) => {
+  const scopedUrl = fixtureUrl + "&case=restart";
+  const siblingUrl = scopedUrl.replace("proj_fixture", "proj_sibling");
+  let now = 10_000;
+  t.mock.method(performance, "now", () => now);
+  const responses = [busy("2"), new Response(bytes, { headers: contentHeaders }), new Response(bytes, { headers: contentHeaders })];
+  const fetch = t.mock.method(globalThis, "fetch", async () => responses.shift());
+
+  for (const reason of ["cancel preview", "cancel download"]) {
+    const caller = new AbortController();
+    await assert.rejects(readArtifact(scopedUrl, caller.signal, (notice) => {
+      assert.equal(notice, "busy");
+      caller.abort(new Error(reason));
+    }, reference), new RegExp(reason));
+    assert.equal(fetch.mock.callCount(), 1);
+  }
+
+  const read = (url) => readArtifact(url, new AbortController().signal, () => assert.fail("unexpected wait"), reference);
+  assert.equal(await (await read(siblingUrl)).text(), "abc");
+  now += 2_000;
+  assert.equal(await (await read(scopedUrl)).text(), "abc");
+  assert.deepEqual(fetch.mock.calls.map(({ arguments: [url] }) => url), [scopedUrl, siblingUrl, scopedUrl]);
+});
+
+test("retains long hints and the final hint after the attempt limit", async (t) => {
+  let now = 10_000;
+  t.mock.method(performance, "now", () => now);
+  const replies = [busy("7", 429), new Response(bytes, { headers: contentHeaders }), busy("0"), busy("0"), busy("2")];
+  const fetch = t.mock.method(globalThis, "fetch", async () => replies.shift());
+  const longUrl = fixtureUrl + "&case=long";
+  const finalUrl = fixtureUrl + "&case=final";
+  const read = (url, signal = new AbortController().signal, onRetry = () => assert.fail("unexpected wait")) =>
+    readArtifact(url, signal, onRetry, reference);
+  await assert.rejects(read(longUrl), /Try again in 7 seconds/);
+  await assert.rejects(read(longUrl), /Try again in 7 seconds/);
+  assert.equal(fetch.mock.callCount(), 1);
+  now += 7_000;
+  assert.equal(await (await read(longUrl)).text(), "abc");
+
+  await assert.rejects(read(finalUrl), /Downloads are busy/);
+  assert.equal(fetch.mock.callCount(), 5);
+  const caller = new AbortController();
+  await assert.rejects(read(finalUrl, caller.signal, (notice) => {
+    assert.equal(notice, "busy");
+    caller.abort(new Error("still waiting"));
+  }), /still waiting/);
+  assert.equal(fetch.mock.callCount(), 5);
+});
+
+test("keeps a longer hint when an earlier read returns a shorter hint", async (t) => {
+  const url = fixtureUrl + "&case=overlap";
+  t.mock.method(performance, "now", () => 10_000);
+  const earlier = Promise.withResolvers();
+  const later = Promise.withResolvers();
+  const responses = [earlier.promise, later.promise];
+  const fetch = t.mock.method(globalThis, "fetch", () => responses.shift());
+  const read = () => readArtifact(url, new AbortController().signal, () => assert.fail("unexpected wait"), reference);
+  const preview = assert.rejects(read(), /Try again in 8 seconds/);
+  const download = assert.rejects(read(), /Try again in 8 seconds/);
+  later.resolve(busy("8"));
+  await download;
+  earlier.resolve(busy("1"));
+  await preview;
+  await assert.rejects(read(), /Try again in 8 seconds/);
+  assert.equal(fetch.mock.callCount(), 2);
 });
