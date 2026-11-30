@@ -19,6 +19,7 @@ use super::super::{
     projects::audit,
     providers::ProviderRuntime,
     readiness::Readiness,
+    write_capacity::WriteKind,
     RequestErrorResponse,
 };
 use super::{artifact_name, storage::Target, Store, MAX_BUNDLE};
@@ -71,7 +72,12 @@ pub(crate) struct RestoreInput {}
     security(("session_cookie" = [])),
     params(("id" = String, Path, description = "Request ID"), ScopeQuery),
     request_body = RestoreInput,
-    responses((status = 202, body = RestoreProgress), (status = "default", response = RequestErrorResponse)),
+    responses(
+        (status = 202, body = RestoreProgress),
+        (status = 503, description = "Restore scheduling is busy. Retry the same restore.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
+        (status = "default", response = RequestErrorResponse),
+    ),
 )]
 pub(crate) async fn enqueue(
     State(state): State<AppState>,
@@ -92,25 +98,30 @@ pub(crate) async fn enqueue(
     let scope = access.scope();
     let id = parse_request_id(&raw)?;
     let missing = || ApiError::NotFound("archived request content is unavailable".into());
-    let mut tx = state.pool.begin().await?;
-    access.lock_mutation_subject(&mut tx).await?;
-    let target = jobs::lock_archive(&mut tx, scope, &id).await?.ok_or_else(missing)?;
-    if !runtime.as_ref().and_then(|runtime| runtime.content_archive.as_ref())
-        .is_some_and(|store| store.permits_restore(&target))
-    {
-        return Err(ApiError::Conflict("gateway restore is disabled for this archive".into()));
-    }
-    if jobs::enqueue(&mut tx, &id, MAX_BUNDLE as i32).await? {
-        audit(&mut tx, scope.account, &actor, AuditEvent::GatewayRequestContentRestoreQueued,
-              "gateway_request", id.as_str()).await?;
-    }
-    let progress = jobs::progress(&mut *tx, &id).await?.ok_or_else(missing)?;
-    access.lock_content_admin(&mut tx).await?;
-    if jobs::lock_archive(&mut tx, scope, &id).await?.as_deref() != Some(target.as_str()) {
-        return Err(missing());
-    }
-    tx.commit().await?;
-    Ok((StatusCode::ACCEPTED, Json(progress.into())))
+    let capacity = WriteKind::ContentMutation;
+    let queued = async {
+        let mut write = capacity.begin(&state.pool, scope.account).await?;
+        let tx = write.transaction();
+        access.lock_mutation_subject(tx).await?;
+        let target = jobs::lock_archive(tx, scope, &id).await?.ok_or_else(missing)?;
+        if !runtime.as_ref().and_then(|runtime| runtime.content_archive.as_ref())
+            .is_some_and(|store| store.permits_restore(&target))
+        {
+            return Err(ApiError::Conflict("gateway restore is disabled for this archive".into()));
+        }
+        if jobs::enqueue(tx, &id, MAX_BUNDLE as i32).await? {
+            audit(tx, scope.account, &actor, AuditEvent::GatewayRequestContentRestoreQueued,
+                  "gateway_request", id.as_str()).await?;
+        }
+        let progress = jobs::progress(&mut **tx, &id).await?.ok_or_else(missing)?;
+        access.lock_content_admin(tx).await?;
+        if jobs::lock_archive(tx, scope, &id).await?.as_deref() != Some(target.as_str()) {
+            return Err(missing());
+        }
+        write.commit().await?;
+        Ok((StatusCode::ACCEPTED, Json(progress.into())))
+    }.await;
+    queued.map_err(|error| capacity.backpressure(error))
 }
 
 pub(super) fn spawn(pool: db::PgPool, store: Arc<Store>, readiness: Arc<Readiness>) {

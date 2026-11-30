@@ -5015,6 +5015,26 @@
           },
           "409": {
             "description": "Only terminal provider requests are eligible"
+          },
+          "503": {
+            "description": "Content removal is busy. Retry the same removal.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -7703,6 +7723,26 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RestoreProgress"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Restore scheduling is busy. Retry the same restore.",
+            "headers": {
+              "Retry-After": {
+                "schema": {
+                  "type": "integer",
+                  "format": "int32",
+                  "minimum": 0
+                },
+                "description": "Seconds to wait before retrying."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayError"
                 }
               }
             }

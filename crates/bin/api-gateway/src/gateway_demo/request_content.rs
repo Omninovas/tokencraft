@@ -5,7 +5,7 @@ use db_queries::gateway_requests::{remove_content, ContentRemoval, RequestScope}
 use enums::AuditEvent;
 use serde::Serialize;
 
-use super::{access, handlers::parse_request_id};
+use super::{access, handlers::parse_request_id, write_capacity::WriteKind};
 use super::projects::{audit, managed_project, OrganizationQuery};
 use crate::error::{ApiError, ApiResult};
 use crate::middleware::AuthContext;
@@ -30,6 +30,8 @@ pub(crate) struct RemovedContent {
         (status = 403, description = "Administrator role required"),
         (status = 404, description = "Project or request unavailable"),
         (status = 409, description = "Only terminal provider requests are eligible"),
+        (status = 503, description = "Content removal is busy. Retry the same removal.", body = crate::error::GatewayError,
+            headers(("Retry-After" = u32, description = "Seconds to wait before retrying."))),
     ),
 )]
 pub(crate) async fn delete(
@@ -45,39 +47,40 @@ pub(crate) async fn delete(
         project: &project.id,
         client_ref: None,
     };
-    let mut tx = state.pool.begin().await?;
-    access::lock_browser_subject(&mut tx, &auth, &account).await?;
-    let at = match remove_content(&mut tx, scope, &request).await? {
-        ContentRemoval::Missing => {
-            return Err(ApiError::NotFound(
-                "request not found in this project".into(),
-            ));
-        }
-        ContentRemoval::Ineligible => {
-            return Err(ApiError::Conflict(
-                "content removal requires a succeeded, failed, or canceled provider request".into(),
-            ));
-        }
-        ContentRemoval::Removed { at, first } => {
-            if first {
-                audit(
-                    &mut tx,
-                    &account,
-                    &auth.user.id,
-                    AuditEvent::GatewayRequestContentRemoved,
-                    "gateway_request",
-                    request.as_str(),
-                )
-                .await?;
+    let capacity = WriteKind::ContentMutation;
+    let removed = async {
+        let mut write = capacity.begin(&state.pool, &account).await?;
+        let tx = write.transaction();
+        access::lock_browser_subject(tx, &auth, &account).await?;
+        let at = match remove_content(tx, scope, &request).await? {
+            ContentRemoval::Missing => {
+                return Err(ApiError::NotFound("request not found in this project".into()));
             }
-            at
+            ContentRemoval::Ineligible => {
+                return Err(ApiError::Conflict(
+                    "content removal requires a succeeded, failed, or canceled provider request".into(),
+                ));
+            }
+            ContentRemoval::Removed { at, first } => {
+                if first {
+                    audit(
+                        tx,
+                        &account,
+                        &auth.user.id,
+                        AuditEvent::GatewayRequestContentRemoved,
+                        "gateway_request",
+                        request.as_str(),
+                    )
+                    .await?;
+                }
+                at
+            }
+        };
+        if access::lock_browser_project(tx, &auth, scope).await?.role != "admin" {
+            return Err(ApiError::Forbidden("content removal requires a project administrator".into()));
         }
-    };
-    if access::lock_browser_project(&mut tx, &auth, scope).await?.role != "admin" {
-        return Err(ApiError::Forbidden("content removal requires a project administrator".into()));
-    }
-    tx.commit().await?;
-    Ok(Json(RemovedContent {
-        content_removed_at: at,
-    }))
+        write.commit().await?;
+        Ok(Json(RemovedContent { content_removed_at: at }))
+    }.await;
+    removed.map_err(|error| capacity.backpressure(error))
 }

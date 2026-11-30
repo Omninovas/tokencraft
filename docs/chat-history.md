@@ -26,6 +26,8 @@ Keep the same endpoint, bucket, region, and prefix across replicas and restarts 
 
 Each worker commits a two-minute purge claim before contacting storage. Repeating the removal request or sealing a different request on that target can proceed while deletion is pending. After an interrupted claim expires, another worker can resume deletion of the same object names.
 
+If request removal or restore scheduling returns `503 content_mutation_busy`, wait for `Retry-After` and retry the same operation for the same request.
+
 To use a cold storage class, configure a prefix lifecycle transition after a read window that allows sealing and retries to finish. Keep objects available through their saved TokenCraft deadline. When a storage class requires retrieval, the history API returns HTTP `409` with `archive_retrieval_required`. A storage administrator can restore the request's `<request-id>.tch` manifest and, for media, its `<request-id>-<slot>.tcm` objects under the configured prefix. Retry the history read or artifact download once the object is readable. The gateway uses its original deadlines when reading temporary copies. [S3 lifecycle transitions](https://docs.aws.amazon.com/AmazonS3/latest/userguide/lifecycle-transition-general-considerations.html) · [Restoring archived objects](https://docs.aws.amazon.com/AmazonS3/latest/userguide/restoring-objects.html)
 
 ## Rotate the request content encryption key

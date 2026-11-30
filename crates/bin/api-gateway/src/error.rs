@@ -62,6 +62,7 @@ pub enum ApiError {
   StatusReadBusy,
   ResultReadBusy,
   CancellationBusy,
+  ContentMutationBusy,
   PasswordCapacity,
   ImageCapacity,
   DatabaseBusy,
@@ -89,6 +90,7 @@ impl ApiError {
       Self::NotImplemented(_) => StatusCode::NOT_IMPLEMENTED,
       Self::AdmissionsPaused | Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity
       | Self::ReceiptRecoveryBusy | Self::StatusReadBusy | Self::ResultReadBusy | Self::CancellationBusy
+      | Self::ContentMutationBusy
       | Self::PasswordCapacity | Self::ImageCapacity | Self::UsageCapacity | Self::UsageReportTimeout
       | Self::RequestHistoryCapacity | Self::RequestHistoryTimeout | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy
       | Self::DatabaseBusy | Self::ServiceUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
@@ -126,6 +128,7 @@ impl ApiError {
       Self::StatusReadBusy => "status_read_busy",
       Self::ResultReadBusy => "result_read_busy",
       Self::CancellationBusy => "cancellation_busy",
+      Self::ContentMutationBusy => "content_mutation_busy",
       Self::PasswordCapacity => "password_capacity",
       Self::ImageCapacity => "image_processing_capacity",
       Self::DatabaseBusy => "database_busy",
@@ -159,6 +162,7 @@ impl ApiError {
       Self::StatusReadBusy => "Status reads are busy. Retry the same read in 2 seconds.",
       Self::ResultReadBusy => "Result reads are busy. Retry the same read in 2 seconds.",
       Self::CancellationBusy => "Cancellation is busy. Retry the same cancellation in 2 seconds.",
+      Self::ContentMutationBusy => "Content maintenance is busy. Retry the same operation in 2 seconds.",
       Self::PasswordCapacity => PASSWORD_CAPACITY_MESSAGE,
       Self::ImageCapacity => IMAGE_CAPACITY_MESSAGE,
       Self::DatabaseBusy => "Database work is busy. Retry after 2 seconds.",
@@ -187,7 +191,8 @@ impl ApiError {
       Self::ExportCapacity | Self::ArtifactDownloadCapacity | Self::InputAssetCapacity | Self::PasswordCapacity
       | Self::ImageCapacity | Self::UsageCapacity | Self::RequestHistoryCapacity
       | Self::RoutingEvidenceBusy | Self::ModelReviewsBusy | Self::ReceiptRecoveryBusy
-      | Self::StatusReadBusy | Self::ResultReadBusy | Self::CancellationBusy | Self::DatabaseBusy => {
+      | Self::StatusReadBusy | Self::ResultReadBusy | Self::CancellationBusy | Self::ContentMutationBusy
+      | Self::DatabaseBusy => {
         Some(HeaderValue::from_static("2"))
       }
       _ => None,

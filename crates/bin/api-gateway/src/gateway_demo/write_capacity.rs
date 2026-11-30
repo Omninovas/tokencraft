@@ -19,6 +19,7 @@ const QUEUE_WAIT: Duration = Duration::from_millis(250);
 const CONNECTION_WAIT: Duration = Duration::from_secs(1);
 static ADMISSIONS: LazyLock<Lane> = LazyLock::new(|| Lane::new(6, 3));
 static CANCELLATIONS: LazyLock<Lane> = LazyLock::new(|| Lane::new(3, 2));
+static CONTENT_MUTATIONS: LazyLock<Lane> = LazyLock::new(|| Lane::new(2, 1));
 static CANCELLATION_RESERVE: LazyLock<Arc<Semaphore>> =
     LazyLock::new(|| Arc::new(Semaphore::new(1)));
 
@@ -56,6 +57,10 @@ pub(super) struct Signals {
     cancellation_capacity: usize,
     cancellation_account_capacity: usize,
     cancellation_rejected_total: u64,
+    content_mutation_active: usize,
+    content_mutation_capacity: usize,
+    content_mutation_account_capacity: usize,
+    content_mutation_rejected_total: u64,
 }
 
 pub(super) fn signals() -> Signals {
@@ -68,6 +73,10 @@ pub(super) fn signals() -> Signals {
         cancellation_capacity: CANCELLATIONS.process_limit,
         cancellation_account_capacity: CANCELLATIONS.account_limit,
         cancellation_rejected_total: CANCELLATIONS.rejected.load(Ordering::Relaxed),
+        content_mutation_active: CONTENT_MUTATIONS.active(),
+        content_mutation_capacity: CONTENT_MUTATIONS.process_limit,
+        content_mutation_account_capacity: CONTENT_MUTATIONS.account_limit,
+        content_mutation_rejected_total: CONTENT_MUTATIONS.rejected.load(Ordering::Relaxed),
     }
 }
 
@@ -134,6 +143,7 @@ impl Permits {
 pub(super) enum WriteKind {
     Admission,
     Cancellation,
+    ContentMutation,
 }
 
 impl WriteKind {
@@ -141,6 +151,7 @@ impl WriteKind {
         match self {
             Self::Admission => &ADMISSIONS,
             Self::Cancellation => &CANCELLATIONS,
+            Self::ContentMutation => &CONTENT_MUTATIONS,
         }
     }
 
@@ -160,6 +171,7 @@ impl WriteKind {
         match self {
             Self::Admission => ApiError::DatabaseBusy,
             Self::Cancellation => ApiError::CancellationBusy,
+            Self::ContentMutation => ApiError::ContentMutationBusy,
         }
     }
 
@@ -178,7 +190,7 @@ impl WriteKind {
         let permits = Permits::acquire(self, account).await?;
         let (lock_timeout, statement_timeout) = match self {
             Self::Admission => (20_000, 24_000),
-            Self::Cancellation => (3_500, 5_000),
+            Self::Cancellation | Self::ContentMutation => (3_500, 5_000),
         };
         let begin = async {
             let tx = pool

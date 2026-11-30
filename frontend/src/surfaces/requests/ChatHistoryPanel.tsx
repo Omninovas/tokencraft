@@ -254,7 +254,9 @@ export function ChatHistoryPanel({ scope, id, status, fallback }: {
     } catch (error) {
       if (controller.signal.aborted) return;
       if (accessChanged(error)) reload();
-      else if (!isDefiniteClientRejection(error, controller.signal)) {
+      else if (error instanceof ApiError && error.status === 503 && error.code === "content_mutation_busy") {
+        setRevealError(errorMessage(error));
+      } else if (!isDefiniteClientRejection(error, controller.signal)) {
         setRestoreUnconfirmed(true);
       } else setRevealError(errorMessage(error));
     } finally {

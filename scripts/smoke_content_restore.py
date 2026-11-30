@@ -11,6 +11,7 @@ from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
 from threading import Event
+from time import sleep
 from urllib.parse import urlencode, urlsplit
 
 from postgres_tools import hold_database_locks, postgres_bin
@@ -304,21 +305,22 @@ def verify(gateway, directory, settings, session, account, project):
             return command(psql, "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", f"request={request}",
                            *variables, "-f", statement, cwd=directory, env=db_env)
 
-        def auth_for(client):
-            row, _ = call(port, f"/v1/projects/{project}/service-principals" + admin_scope, 201,
-                          method="POST", headers=session, body={"name": client, "client_ref": client,
-                                                               "scopes": ["requests:submit", "requests:read"]})
+        def auth_for(client, browser=session, organization=account, selected_project=project):
+            path = f"/v1/projects/{selected_project}/service-principals?account_id={organization}"
+            row, _ = call(port, path, 201, method="POST", headers=browser, body={
+                "name": client, "client_ref": client, "scopes": ["requests:submit", "requests:read"],
+            })
             return {"Authorization": "Bearer " + row["token"]}
 
         auth = auth_for("client-a")
         sibling = auth_for("client-b")
 
-        def submit_audio():
+        def submit_audio(bearer=auth):
             receipt, _ = call(port, "/v1/audio", 202, method="POST",
-                              headers={**auth, "Idempotency-Key": token_hex(16)},
+                              headers={**bearer, "Idempotency-Key": token_hex(16)},
                               body={"task": "text_to_music", "model": "fixture_audio",
                                     "prompt": "Restore test audio", "duration_seconds": 1})
-            wait_for_status(port, receipt, auth, "succeeded", 18)
+            wait_for_status(port, receipt, bearer, "succeeded", 18)
             rid = receipt["id"]
             return rid, f"/v1/requests/{rid}/content"
 
@@ -383,11 +385,53 @@ def verify(gateway, directory, settings, session, account, project):
                 assert all(path in bucket.objects and bucket.posts[path] == 0 for path in removed_paths)
 
         deletion = f"/v1/projects/{project}/requests/{removed}/content" + admin_scope
+        restoration = history + "/restore" + scope
+        healthy, healthy_account, healthy_project = provision(port)
+        healthy_id, _ = submit_audio(auth_for("healthy", healthy, healthy_account, healthy_project))
+        healthy_removal = f"/v1/projects/{healthy_project}/requests/{healthy_id}/content?account_id={healthy_account}"
+        busy_snapshot = retained_state()
+
+        def waiting_writes():
+            return int(query(removed, """
+                SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
+                  AND (query LIKE 'SELECT content_removed_at, (adapter%'
+                    OR query LIKE 'SELECT c.target FROM gateway_content_history%');
+            """))
+
+        lock = (psql, "-XqAtw", "-v", "ON_ERROR_STOP=1", "-v", f"request={removed}")
+        with ThreadPoolExecutor(max_workers=8) as clients:
+            with hold_database_locks(lock, directory, db_env, r"""
+                SELECT id FROM gateway_requests WHERE id = :'request' FOR UPDATE
+                \gset
+            """):
+                pending = [clients.submit(call, port, deletion, 503, method="DELETE", headers=session, timeout=6)]
+                eventually(lambda: waiting_writes() == 1, "the first content write to wait on its request", timeout=3)
+                operations = [(deletion, "DELETE", None), (restoration, "POST", {})] * 3
+                pending.extend(clients.submit(call, port, path, 503, method=method,
+                                              headers=session, body=body, timeout=6)
+                               for path, method, body in operations)
+                peak = waiting_writes()
+                for _ in range(5):
+                    sleep(0.075)
+                    peak = max(peak, waiting_writes())
+                assert peak == 1, f"{peak} content mutations from one organization waited on the request"
+                call(port, "/v1/projects" + admin_scope, 200, headers=session, timeout=2)
+                call(port, healthy_removal, 200, method="DELETE", headers=healthy, timeout=2)
+                assert not pending[0].done()
+                for future in pending:
+                    error, headers = future.result(timeout=6)
+                    assert error["error"]["code"] == "content_mutation_busy"
+                    assert headers.get_all("Retry-After") == ["2"]
+                    assert_private_response(headers)
+        assert retained_state() == busy_snapshot
+        assert call(port, history, 200, headers=auth)[0]["phase"] == "archived"
+        print("PASS busy removals and restores shared one slot per organization and preserved the original content")
+
         deny_waiting_write("DELETE", deletion, 401, admin, "SELECT content_removed_at, (adapter",
                            lambda: call(peer, "/v1/auth/logout", 200, method="POST", headers=admin))
         _, login = call(peer, "/v1/auth/login", 200, method="POST", body=credentials)
         admin = {"Cookie": login["Set-Cookie"].split(";", 1)[0]}
-        deny_waiting_write("POST", history + "/restore" + scope, 404, admin, "SELECT c.target FROM gateway_content_history",
+        deny_waiting_write("POST", restoration, 404, admin, "SELECT c.target FROM gateway_content_history",
                            lambda: call(peer, f"/v1/accounts/{account}/members/{identity['user']['id']}", 200,
                                         method="DELETE", headers=session), body={})
         print("PASS content deletion and restore rechecked the administrator after waiting and preserved archived bytes")
