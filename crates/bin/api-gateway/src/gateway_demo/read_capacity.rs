@@ -17,6 +17,8 @@ use crate::error::{ApiError, ApiResult};
 // those slots are busy, including when a submission first needs a quote.
 const MAX_READS: usize = 4;
 const MAX_HISTORY_READS: usize = 2;
+const MAX_HISTORY_WAITERS: usize = 2;
+const HISTORY_QUEUE_WAIT: Duration = Duration::from_millis(75);
 const MAX_ROUTING_READS: usize = 2;
 pub(super) const MAX_CHAT_READS_PER_STYLE: usize = 2;
 const CONNECTION_WAIT: Duration = Duration::from_secs(1);
@@ -74,6 +76,7 @@ struct Shared {
     permits: Arc<Semaphore>,
     usage: Lane,
     history: Lane,
+    history_waiters: Semaphore,
     routing: Lane,
 }
 
@@ -137,6 +140,7 @@ impl ReadCapacity {
             permits: Arc::new(Semaphore::new(MAX_READS)),
             usage: Lane::new(MAX_READS),
             history: Lane::new(MAX_HISTORY_READS),
+            history_waiters: Semaphore::new(MAX_HISTORY_WAITERS),
             routing: Lane::new(MAX_ROUTING_READS),
         }))
     }
@@ -219,6 +223,17 @@ impl ReadCapacity {
         scoped_read(pool, &self.0.routing, || ApiError::RoutingEvidenceBusy, query).await
     }
 
+    async fn history_slot(&self) -> Option<OwnedSemaphorePermit> {
+        let slots = &self.0.history.permits;
+        if let Ok(permit) = Arc::clone(slots).try_acquire_owned() {
+            return Some(permit);
+        }
+        // A caller waiting for history does not occupy a connection or a report slot.
+        let _waiting = self.0.history_waiters.try_acquire().ok()?;
+        tokio::time::timeout(HISTORY_QUEUE_WAIT, Arc::clone(slots).acquire_owned())
+            .await.ok()?.ok()
+    }
+
     async fn read<T>(
         &self,
         pool: &db::PgPool,
@@ -236,7 +251,10 @@ impl ReadCapacity {
                 ReadKind::History { .. } => ApiError::RequestHistoryCapacity,
             }
         };
-        let lane_permit = Arc::clone(&lane.permits).try_acquire_owned().map_err(|_| reject())?;
+        let lane_permit = match kind {
+            ReadKind::Usage => Arc::clone(&lane.permits).try_acquire_owned().map_err(|_| reject())?,
+            ReadKind::History { .. } => self.history_slot().await.ok_or_else(reject)?,
+        };
         let shared_permit = Arc::clone(&self.0.permits).try_acquire_owned().map_err(|_| reject())?;
         let pool_permit = Arc::clone(&POOL_SLOTS).try_acquire_owned().map_err(|_| reject())?;
         let permits = ReadPermits { _lane: lane_permit, _group: Some(shared_permit), _pool: pool_permit };
@@ -663,6 +681,35 @@ mod tests {
         drop(transport);
         assert!(reserve_result_buffer().is_ok());
         drop(held);
+    }
+
+    #[tokio::test]
+    async fn history_queues_two_readers_without_reserving_connections() {
+        use std::task::Poll;
+
+        let capacity = ReadCapacity::new();
+        let first = capacity.history_slot().await.unwrap();
+        let second = capacity.history_slot().await.unwrap();
+        let mut waiter = std::pin::pin!(capacity.history_slot());
+        let mut next = std::pin::pin!(capacity.history_slot());
+        let mut excess = std::pin::pin!(capacity.history_slot());
+        std::future::poll_fn(|cx| {
+            assert!(waiter.as_mut().poll(cx).is_pending());
+            assert!(next.as_mut().poll(cx).is_pending());
+            assert!(matches!(excess.as_mut().poll(cx), Poll::Ready(None)));
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(capacity.0.permits.available_permits(), MAX_READS);
+
+        drop(first);
+        let admitted = waiter.await.unwrap();
+        assert_eq!(capacity.signals().request_history_active, MAX_HISTORY_READS);
+        drop(second);
+        let admitted_next = next.await.unwrap();
+        assert_eq!(capacity.0.history_waiters.available_permits(), MAX_HISTORY_WAITERS);
+        drop((admitted, admitted_next));
+        assert_eq!(capacity.signals().request_history_active, 0);
     }
 
     #[tokio::test]
