@@ -50,6 +50,7 @@ def verify(gateway, directory, left, right):
     expected_routes, key_rows, placement_rows, backend_sections = [], [], [], []
     fixture_only_key = "tc_project_" + "a" * 64
     unassigned_key = "tc_project_" + "b" * 64
+    withdrawn_cell_key = "tc_project_" + "d" * 64
 
     with ExitStack() as stack:
         for cell, (cell_dir, settings, session, account, project) in zip(("left", "right"), (left, right)):
@@ -73,6 +74,9 @@ def verify(gateway, directory, left, right):
         # Publish fixture digests without creating their corresponding live project keys.
         key_rows.append(f"{sha256(fixture_only_key.encode()).hexdigest()} {left[3]}\n")
         key_rows.append(f"{sha256(unassigned_key.encode()).hexdigest()} unassigned\n")
+        key_rows.append(f"{sha256(withdrawn_cell_key.encode()).hexdigest()} withdrawn\n")
+        placement_rows.append("withdrawn withdrawn\n")
+        backend_sections.append("backend cell-withdrawn from organization_router_http\n")
         keys.write_text("".join(key_rows))
         placements.write_text("".join(placement_rows))
         backends.write_text("\n".join(backend_sections))
@@ -100,6 +104,10 @@ def verify(gateway, directory, left, right):
         call(port, "/v1/requests", 401, headers=bearer(fixture_only_key))
         _, missing_route = call(port, "/v1/requests", 503, headers=bearer(unassigned_key))
         assert missing_route["Retry-After"] == "5" and missing_route["Cache-Control"] == "no-store"
+        # An empty backend produces HAProxy's own 503 with a default cache policy.
+        _, withdrawn = call(port, "/v1/requests", 503, headers=bearer(withdrawn_cell_key))
+        assert withdrawn.get_all("Retry-After") == ["5"], withdrawn.get_all("Retry-After")
+        assert withdrawn.get_all("Cache-Control") == ["no-store"], withdrawn.get_all("Cache-Control")
         call(port, "/v1/requests", 401, headers={**bearer(left_key), "X-API-Key": "duplicate"})
         call(port, "/v1/requests", 400, headers={"Authorization": f"Bearer {left_key}"})
         call(port, "/internal/capacity", 403, headers=bearer(left_key))
