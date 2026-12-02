@@ -174,11 +174,23 @@ def submit(address, headers, deadline, pacer):
         try:
             receipt, _ = call(address, "/v1/image", body=IMAGE, expected=(202,), headers=headers)
         except HttpError as error:
-            if error.status != 429 or error.code not in ("active_request_limit", "submission_rate_limit"):
+            if error.status == 429 and error.code in ("active_request_limit", "submission_rate_limit"):
+                delay = max(0.1, int(error.retry_after or "1"))
+            elif error.status == 503 and error.code == "database_busy":
+                try:
+                    delay = int(error.retry_after or "")
+                except ValueError:
+                    raise error from None
+                if delay <= 0:
+                    raise
+            else:
                 raise
+            # Keep the original idempotency key and intent when retrying admission.
             retries[error.code] += 1
-            delay = max(0.1, int(error.retry_after or "1")) + uniform(0, 0.25)
-            sleep(min(delay, max(0, deadline - monotonic())))
+            delay += uniform(0, 0.25)
+            if monotonic() + delay >= deadline:
+                break
+            sleep(delay)
         else:
             return receipt, monotonic() - start, retries
     raise RuntimeError(f"load check reached its deadline before admission after {sum(retries.values())} retries")
