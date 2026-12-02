@@ -2,7 +2,9 @@ import { API_BASE_URL, ApiError } from "./api";
 import { waitForDelay } from "./deadline";
 import { parseRetryAfter } from "./retryAfter";
 
-export const gatewayEnabled = import.meta.env.VITE_TOKENCRAFT_FIXTURES !== "true"
+export const staticPreview = import.meta.env.VITE_TOKENCRAFT_STATIC_PREVIEW === "true";
+
+export const gatewayEnabled = !staticPreview && import.meta.env.VITE_TOKENCRAFT_FIXTURES !== "true"
   && import.meta.env.VITE_TOKENCRAFT_DEMO !== "false";
 
 export type ProjectScope = { account_id: string; project_id: string };

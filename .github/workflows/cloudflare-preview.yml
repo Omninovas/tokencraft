@@ -1,0 +1,78 @@
+name: Cloudflare preview
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tokencraft-cloudflare-preview
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'storytold/tokencraft' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 396ddf89dc0e00d773764ac6baa669bd
+      PREVIEW_ORIGIN: https://tokencraft-preview.brandon-396.workers.dev
+      WRANGLER_VERSION: 4.170.0
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build the console from this commit
+        env:
+          VITE_TOKENCRAFT_STATIC_PREVIEW: "true"
+          VITE_API_BASE_URL: ""
+          TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
+          TOKENCRAFT_REQUIRE_SOURCE_REVISION: "1"
+        run: |
+          npm --prefix frontend ci --ignore-scripts
+          npm --prefix frontend run build
+          node scripts/console_security_headers.mjs --cloudflare --noindex > frontend/dist/_headers
+      - name: Validate the Worker package
+        run: npx --yes "wrangler@$WRANGLER_VERSION" deploy --config deploy/cloudflare/wrangler.preview.toml --dry-run
+      - name: Check that this commit is still at the tip of main
+        id: tip
+        shell: bash
+        run: |
+          remote_main=$(git ls-remote --exit-code origin refs/heads/main)
+          read -r revision _ <<< "$remote_main"
+          if [[ "$revision" == "$GITHUB_SHA" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'A newer main commit will deploy the preview.'
+          fi
+      - name: Deploy the Worker
+        if: steps.tip.outputs.current == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [[ -z "$CLOUDFLARE_API_TOKEN" ]]; then
+            echo '::error::Set the CLOUDFLARE_API_TOKEN Actions secret for the Storyteller account.'
+            exit 1
+          fi
+          npx --offline --yes "wrangler@$WRANGLER_VERSION" deploy --config deploy/cloudflare/wrangler.preview.toml
+      - name: Verify the deployed commit and assets
+        if: steps.tip.outputs.current == 'true'
+        shell: bash
+        run: |
+          for attempt in {1..5}; do
+            if bash scripts/smoke_hosted_console.sh --static-preview \
+              "$PREVIEW_ORIGIN" "$GITHUB_SHA" frontend/dist/release.json; then
+              exit 0
+            fi
+            if (( attempt < 5 )); then sleep 5; fi
+          done
+          exit 1

@@ -32,6 +32,7 @@ pub struct SubmitBindings<'a> {
 pub async fn claim_provider_run(
     pool: &PgPool,
     bindings: SubmitBindings<'_>,
+    accepts_work: impl Fn() -> bool,
 ) -> sqlx::Result<Option<ClaimedProviderRun>> {
     let lane = QueueLane::ProviderSubmit;
     let Some(mut tx) = lane.begin(pool).await? else {
@@ -92,6 +93,12 @@ pub async fn claim_provider_run(
         };
         if ready.unblocked {
             if let Some(run) = start(&mut tx, &ready.id, lane, bindings.connector_recovery).await? {
+                // The database claim may have waited while the worker began draining.
+                // Roll it back before dispatch so a replacement can claim the same request.
+                if !accepts_work() {
+                    tx.rollback().await?;
+                    return Ok(None);
+                }
                 tx.commit().await?;
                 return Ok(Some(run));
             }

@@ -3,6 +3,7 @@ import { ArrowUpRight, AudioLines, Box, Check, ChevronDown, Database, GitBranch,
 import { Link } from "react-router-dom";
 import { Container } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
+import { staticPreview } from "@/lib/gateway";
 import { getStartedPath } from "@/lib/onboarding";
 import { useTheme } from "@/lib/theme";
 import "./landing.css";
@@ -136,7 +137,9 @@ export default function Landing() {
             One integration for text, images, video, audio and 3D. Route requests across connected models and providers using your workload and routing policy.
           </p>
           <div className="landing-actions">
-            <Link to={start} className="landing-button landing-button-solid"><KeyRound size={18} aria-hidden /> Get API key</Link>
+            {staticPreview ? (
+              <Link to="/docs" className="landing-button landing-button-solid">Read the docs</Link>
+            ) : <Link to={start} className="landing-button landing-button-solid"><KeyRound size={18} aria-hidden /> Get API key</Link>}
             <Link to="/models" className="landing-button landing-button-outline">Explore models</Link>
           </div>
         </Container>
@@ -243,7 +246,7 @@ export default function Landing() {
               </li>
             ))}
           </ul>
-          <div className="landing-cta landing-reveal">
+          {!staticPreview && <div className="landing-cta landing-reveal">
             <div>
               <h3>Put TokenCraft to work.</h3>
               <p>Get an API key for your app or connect the agent you already use.</p>
@@ -252,7 +255,7 @@ export default function Landing() {
               <Link to={start} className="landing-button landing-button-solid"><KeyRound size={17} aria-hidden /> Get API key</Link>
               <Link to={agent} className="landing-button landing-button-outline"><Terminal size={18} aria-hidden /> Use your agent</Link>
             </div>
-          </div>
+          </div>}
         </Container>
       </section>
     </div>

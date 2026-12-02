@@ -38,15 +38,16 @@ function shellQuote(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-export function buildDocs({ baseUrl, demo, keyPath, sourceRevision }: {
+export function buildDocs({ baseUrl, demo, keyPath, sourceRevision, preview = false }: {
   baseUrl: string;
   demo: boolean;
   keyPath: string;
   sourceRevision: string | null;
+  preview?: boolean;
 }) {
   const connectionPath = "/v1/requests";
   const gatewayContract = baseUrl.replace(/\/$/, "") + "/openapi.json";
-  const contractUrl = import.meta.env.DEV ? gatewayContract : "/docs/openapi.json";
+  const contractUrl = import.meta.env.DEV && !preview ? gatewayContract : "/docs/openapi.json";
   const packaged = import.meta.env.VITE_TOKENCRAFT_PACKAGED === "true";
   const sourceGuide = (label: string, path: string): DocsLink => ({
     label, href: repositorySource + (sourceRevision ?? "main") + "/" + path, external: true,
@@ -68,17 +69,18 @@ export function buildDocs({ baseUrl, demo, keyPath, sourceRevision }: {
         {
           id: "choose-release", title: "Choose a gateway",
           paragraphs: [
-            `This console targets \`${baseUrl}\`.`,
-            sourceRevision
-              ? `${packaged ? "Self-hosted package" : "Console release"} source revision \`${sourceRevision}\`.`
-              : "This console build has no recorded source revision. Use the gateway's OpenAPI to check the available operations.",
+            preview ? "Use your own TokenCraft gateway for these examples. Replace the example hostname with its base URL." : `This console targets \`${baseUrl}\`.`,
+            sourceRevision ? `${packaged ? "Self-hosted package" : "Console release"} source revision \`${sourceRevision}\`.`
+              : preview ? "The bundled OpenAPI describes the TokenCraft gateway used to build this reference."
+                : "This console build has no recorded source revision. Use the gateway's OpenAPI to check the available operations.",
             "To run your first image with a synthetic provider, use the local fixture guide. Use the examples from the same revision as your gateway.",
           ],
           keywords: ["local fixture", "first image", "gateway release", "version", "self-hosted", "main branch"],
           links: [
             sourceGuide(sourceRevision ? "Local fixture guide for this release" : "Local fixture guide on main", "docs/quickstart.md"),
-            { label: "Gateway OpenAPI", href: gatewayContract, external: true },
-            ...(!import.meta.env.DEV && (sourceRevision || packaged) ? [{ label: "Console release manifest", href: "/release.json", external: true }] : []),
+            preview ? { label: "Bundled OpenAPI", href: contractUrl, external: true }
+              : { label: "Gateway OpenAPI", href: gatewayContract, external: true },
+            ...(!import.meta.env.DEV && (sourceRevision || packaged || preview) ? [{ label: "Console release manifest", href: "/release.json", external: true }] : []),
             ...(sourceRevision ? [{ label: "Main branch guide", href: repositorySource + "main/docs/quickstart.md", external: true }] : []),
           ],
         },
@@ -88,7 +90,7 @@ export function buildDocs({ baseUrl, demo, keyPath, sourceRevision }: {
             ? "Create an account with a disposable email or sign in. Choose Create API key to issue a 30-day project key for this demo gateway."
             : "Use a project credential issued by the operator of your TokenCraft gateway."],
           keywords: ["create key", "get a key", "api key", "access token", "sign up", "credentials", "connect"],
-          links: [{ label: "Get an API key", href: keyPath }],
+          links: preview ? [] : [{ label: "Get an API key", href: keyPath }],
         },
         {
           id: "configure-environment", title: "Set your environment",

@@ -221,7 +221,8 @@ async fn claim_work(
                     .await?.map(Work::Poll)
             }
             Lane::Submit if !submit.local_chat.is_empty() || !submit.connectors.is_empty() => {
-                gateway_requests::claim_provider_run(pool, submit).await?.map(Work::Submit)
+                gateway_requests::claim_provider_run(pool, submit, || readiness.accepts_work())
+                    .await?.map(Work::Submit)
             }
             Lane::Lookup if !lookup_connectors.is_empty() => {
                 connector_completions::claim_lookup(pool, lookup_connectors).await?.map(Work::Lookup)

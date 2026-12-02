@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, ApiError, type ApiUser } from "./api";
+import { staticPreview } from "./gateway";
 
 type SignOutStatus = "pending" | "failed" | "unavailable" | null;
 type SignOutAttempt = { sessionId: string; destination?: "/"; request?: AbortController };
@@ -50,7 +51,7 @@ const signedOut: BrowserSession = { id: null, user: null, ssoProviders: [] };
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate();
   const [session, setSession] = useState(signedOut);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(!staticPreview);
   const [signOutStatus, setSignOutStatus] = useState<SignOutStatus>(null);
   const sessionId = useRef<string | null>(null);
   const sessionRead = useRef<AbortController | null>(null);
@@ -87,6 +88,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [cancelSessionRead]);
 
   useEffect(() => {
+    if (staticPreview) return;
     void refresh();
     return () => {
       cancelSessionRead();

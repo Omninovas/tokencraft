@@ -444,6 +444,9 @@ def verify_lookup_isolation(gateway, directory, settings, session, account, proj
 
 
 def verify_worker_shutdown(gateway, directory, settings, session, account, project):
+    from smoke_cell_faults import eventually
+    from smoke_provider_credentials import credential_fixture_database
+
     token = token_hex(32)
     port, worker_port = int(settings["API_GATEWAY_PORT"]), loopback_port()
     with ExitStack() as stack:
@@ -471,27 +474,37 @@ def verify_worker_shutdown(gateway, directory, settings, session, account, proje
 
         first = submit("first")
         assert connector.submission_started.wait(6), "Expected an in-flight provider submission"
-        worker.terminate()
-        deadline = monotonic() + 2
-        while monotonic() < deadline:
-            assert worker.poll() is None, "Worker exited before recording its in-flight provider receipt"
-            # The HTTP listener closes after the shutdown signal stops new claims.
-            try:
-                call(worker_port, "/ready", (200, 503), timeout=0.3)
-            except ConnectionRefusedError:
-                break
-            except OSError:
-                pass
-            sleep(0.04)
-        else:
-            raise AssertionError("The draining worker kept its HTTP listener open")
-        second = submit("second")
-        sleep(0.4)
-        assert worker.poll() is None, "Worker exited while its provider call was still held"
-        with connector.lock:
-            assert connector.submissions == {first["id"]: 1}, connector.submissions
+        sql, hold = credential_fixture_database(directory, settings)
+        # The first claim created this turn row. Holding it stalls the second submission
+        # claim after selection without blocking the worker's poll lane.
+        with hold("SELECT turn FROM gateway_queue_turns WHERE project_id = :'project' "
+                  "AND lane = 'provider_submit' FOR UPDATE \\g /dev/null", project=project):
+            second = submit("second")
+            eventually(
+                lambda: sql("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                            "AND query LIKE 'WITH started AS (%')") == "t",
+                "the second provider claim to wait before committing", timeout=2,
+            )
+            worker.terminate()
+            deadline = monotonic() + 2
+            while monotonic() < deadline:
+                assert worker.poll() is None, "Worker exited before recording its in-flight provider receipt"
+                # The HTTP listener closes after the shutdown signal stops new claims.
+                try:
+                    call(worker_port, "/ready", (200, 503), timeout=0.3)
+                except ConnectionRefusedError:
+                    break
+                except OSError:
+                    pass
+                sleep(0.04)
+            else:
+                raise AssertionError("The draining worker kept its HTTP listener open")
         connector.release_submission.set()
         assert worker.wait(timeout=5) == 0
+        with connector.lock:
+            assert connector.submissions == {first["id"]: 1}, connector.submissions
+        assert sql("SELECT dispatched_at IS NULL FROM gateway_requests WHERE id = :'request'",
+                   request=second["id"]) == "t"
 
         stack.enter_context(service("next-worker", [gateway], directory, worker_settings, lambda: ready(worker_port)))
         for receipt, label in ((first, "first"), (second, "second")):

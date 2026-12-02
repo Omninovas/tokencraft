@@ -44,8 +44,9 @@ class ConsoleFixture(BaseHTTPRequestHandler):
         status = 200
         content_type = "application/json"
         headers = {}
-        if route == "/":
+        if route == "/" or (self.server.static_preview and route in {"/docs/api", "/login"}):
             content_type = self.server.console_type
+            headers.update(self.server.preview_headers)
             headers["Content-Encoding"] = "gzip"
             data = compress(self.server.console_html)
         elif route == "/ready":
@@ -90,7 +91,8 @@ class ConsoleFixture(BaseHTTPRequestHandler):
 def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_session_age=None,
                  console_route_revisions=None, console_html=CONSOLE_HTML, console_type="text/html; charset=utf-8",
                  release_headers=None, asset_responses=None, asset_digests=None, build_manifest=None,
-                 separate_api=False, cross_origin_allowed=True, stamped_api_origin=None):
+                 separate_api=False, cross_origin_allowed=True, stamped_api_origin=None,
+                 static_preview=False, preview_headers=None):
     with ExitStack() as stack:
         servers = []
         for responses in (console_ready, gateway_ready):
@@ -100,7 +102,9 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
             server.session_age = console_session_age if not servers else None
             server.route_revisions = (console_route_revisions or {}) if not servers else {}
             server.gateway_origin = bool(servers)
-            server.static_only = separate_api and not server.gateway_origin
+            server.static_only = (separate_api or static_preview) and not server.gateway_origin
+            server.static_preview = static_preview and not server.gateway_origin
+            server.preview_headers = preview_headers or {}
             server.cors_origin = None
             server.default_revision = revision
             server.console_html = console_html
@@ -120,7 +124,13 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
             if cross_origin_allowed:
                 servers[1].cors_origin = origins[0]
         servers[0].release_manifest = manifest
-        args.extend(origins)
+        if static_preview:
+            args.extend(["--static-preview", origins[0]])
+            manifest["static_preview"] = True
+            if build_manifest is None:
+                build_manifest = manifest
+        else:
+            args.extend(origins)
         if revision is not None:
             args.append(revision)
         if build_manifest is not None:
@@ -135,6 +145,18 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
 
 class HostedConsoleReadinessTest(unittest.TestCase):
     fresh = {"TokenCraft-Source-Revision": REVISION, "Cache-Control": "no-store"}
+
+    def test_static_preview_verifies_navigation_without_calling_the_gateway(self):
+        headers = {"Content-Security-Policy": "default-src 'none'", "X-Robots-Tag": "noindex"}
+        observed, calls = release_gate([], [], static_preview=True, preview_headers=headers)
+        self.assertEqual(observed.returncode, 0, observed.stdout + observed.stderr)
+        self.assertEqual(calls, [0, 0])
+        self.assertIn("PASS preview homepage, docs and sign-in navigation", observed.stdout)
+
+        rejected, _ = release_gate([], [], static_preview=True,
+                                   preview_headers={"Content-Security-Policy": headers["Content-Security-Policy"]})
+        self.assertEqual(rejected.returncode, 1, rejected.stdout + rejected.stderr)
+        self.assertIn("must serve the release HTML with CSP and noindex", rejected.stderr)
 
     def test_fresh_ready_and_revision_are_read_together_from_each_origin(self):
         observed, calls = release_gate([(True, self.fresh)], [(True, {**self.fresh, "Age": "0"})],

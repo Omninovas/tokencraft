@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 import { CodeBlock } from "@/components/CodeBlock";
 import { API_BASE_URL } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
-import { gatewayEnabled } from "@/lib/gateway";
+import { gatewayEnabled, staticPreview } from "@/lib/gateway";
 import { entryPath, getStartedPath } from "@/lib/onboarding";
 import { answerDocsQuestion, type DocsReply } from "./docs-assistant";
 import { apiReferencePath } from "./api-reference-path";
@@ -18,10 +18,11 @@ export default function Docs() {
   const { user } = useAuth();
   const keyPath = gatewayEnabled ? getStartedPath(Boolean(user)) : user ? "/dashboard/keys" : entryPath("/signup", "/dashboard/keys");
   const docs = useMemo(() => buildDocs({
-    baseUrl: API_BASE_URL,
+    baseUrl: staticPreview ? "https://your-gateway.example.com" : API_BASE_URL,
     demo: gatewayEnabled,
     keyPath,
     sourceRevision: __TOKENCRAFT_SOURCE_REVISION__,
+    preview: staticPreview,
   }), [keyPath]);
   const active = useActiveSection(docs.sections);
   const [manual, setManual] = useState("");

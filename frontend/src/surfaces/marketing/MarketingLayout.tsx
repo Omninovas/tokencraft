@@ -5,7 +5,7 @@ import { Container, Logo, ThemeToggle } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { useAuth } from "@/lib/auth";
 import { cn } from "@/lib/cn";
-import { gatewayEnabled } from "@/lib/gateway";
+import { gatewayEnabled, staticPreview } from "@/lib/gateway";
 import { connectPath, entryPath } from "@/lib/onboarding";
 
 const NAV = [
@@ -51,11 +51,16 @@ export default function MarketingLayout() {
           </nav>
           <div className="ml-auto flex items-stretch">
             <ThemeToggle className="h-12 w-12 border-0 border-l bg-transparent hover:border-border hover:bg-surface2" />
-            <HeaderAuth />
+            {!staticPreview && <HeaderAuth />}
           </div>
         </Container>
       </header>
 
+      {staticPreview && (
+        <p className="border-b border-border bg-surface px-4 py-2 text-sm text-muted">
+          <strong className="text-fg">Cloudflare preview.</strong> Browse the model catalog and docs. Sign-in and API requests will be available when the gateway is connected.
+        </p>
+      )}
       <main>
         <Outlet />
       </main>

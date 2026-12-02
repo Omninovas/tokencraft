@@ -12,6 +12,7 @@ const sourceRevision = process.env.TOKENCRAFT_SOURCE_REVISION;
 
 function releaseAssetPlugin(): Plugin {
   let launcherApi = false;
+  let staticPreview = false;
   let apiOrigin: string | undefined;
   let revision: string | undefined;
   return {
@@ -19,6 +20,7 @@ function releaseAssetPlugin(): Plugin {
     apply: "build",
     configResolved({ env }) {
       launcherApi = env.VITE_TOKENCRAFT_PACKAGED === "true";
+      staticPreview = env.VITE_TOKENCRAFT_STATIC_PREVIEW === "true";
       apiOrigin = env.VITE_API_BASE_URL || undefined;
       if (launcherApi && apiOrigin) {
         throw new Error("A packaged console uses the launcher API port. Clear VITE_API_BASE_URL.");
@@ -40,7 +42,7 @@ function releaseAssetPlugin(): Plugin {
     generateBundle: {
       order: "post",
       handler(_options, bundle) {
-        if (!revision && !launcherApi) return;
+        if (!revision && !launcherApi && !staticPreview) return;
         let indexSha256: string | undefined;
         let assetsSha256: Record<string, string> | undefined;
         if (!launcherApi) {
@@ -60,6 +62,7 @@ function releaseAssetPlugin(): Plugin {
           source: JSON.stringify({
             source_revision: revision || undefined,
             launcher_api: launcherApi || undefined,
+            static_preview: staticPreview || undefined,
             api_origin: apiOrigin,
             index_sha256: indexSha256,
             assets_sha256: assetsSha256,

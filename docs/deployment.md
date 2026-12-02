@@ -92,6 +92,51 @@ python3 -B scripts/smoke_release_cutover.py \
 
 ## Stage Cloudflare ingress and PlanetScale Postgres
 
+### Publish the placeholder console
+
+Use a dedicated Workers Static Assets application while the gateway is being qualified. This profile publishes `tokencraft-preview.<account-subdomain>.workers.dev` with the public catalog and bundled API reference. It disables sign-in and live requests and asks search engines to skip the preview. Develop and verify it with Node.js 22.
+
+The Cloudflare preview workflow deploys pushes to `main` for `storytold/tokencraft`. Set `CLOUDFLARE_API_TOKEN` in the repository's Actions secrets to a token with Workers Scripts Edit on the Storyteller account. The workflow validates the static bundle before deployment and checks the public hostname for the expected revision, asset digests, and preview headers. Run the workflow manually on `main` to deploy again after changing the credential. [Cloudflare preview workflow](https://github.com/storytold/tokencraft/blob/main/.github/workflows/cloudflare-preview.yml) · [Cloudflare GitHub Actions setup](https://developers.cloudflare.com/workers/ci-cd/external-cicd/github-actions/)
+
+```sh
+npm --prefix frontend ci --ignore-scripts
+export TOKENCRAFT_SOURCE_REVISION="$(git rev-parse HEAD)"
+export TOKENCRAFT_REQUIRE_SOURCE_REVISION=1
+VITE_TOKENCRAFT_STATIC_PREVIEW=true VITE_API_BASE_URL='' npm --prefix frontend run build
+node scripts/console_security_headers.mjs --cloudflare --noindex > frontend/dist/_headers
+npx --yes wrangler@4.170.0 deploy --config deploy/cloudflare/wrangler.preview.toml --dry-run
+```
+
+For a manual deployment, select the intended Cloudflare account with `CLOUDFLARE_ACCOUNT_ID` and remove `--dry-run`. Use the same checkout and build manifest for the public check. On the preview, `/login` displays a status message and takes no credentials. [Workers Static Assets billing](https://developers.cloudflare.com/workers/static-assets/billing-and-limitations/) · [workers.dev](https://developers.cloudflare.com/workers/configuration/routing/workers-dev/)
+
+```sh
+bash scripts/smoke_hosted_console.sh --static-preview "$preview_origin" \
+  "$TOKENCRAFT_SOURCE_REVISION" frontend/dist/release.json
+```
+
+### Start one cell and scale by tier
+
+Start in one region with one API replica, one continuously running worker, one dedicated PlanetScale PostgreSQL 17 writer, and a private Standard R2 artifact bucket. Use the same immutable gateway image for the API and worker. PlanetScale Postgres keeps the existing SQLx queries, migration ledger, job leases, and idempotency state. Start with the direct writer over hostname-verified TLS. Leave runtime pooling changes until they pass transaction, reconnect, and lease tests. Keep the migration owner on the direct endpoint to preserve session-scoped migration locks. [PlanetScale connection pooling](https://planetscale.com/blog/scaling-postgres-connections-with-pgbouncer) · [Hyperdrive connection pooling](https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/)
+
+For a Cloudflare-native pilot, route the same-origin API paths from the Worker to a private Container binding. Keep static assets on the free asset path. Forward API requests once, preserve streaming and the gateway cache policy, and restrict private probes and connector callbacks to their intended ingress. Use the Durable Object scheduling policy. Verify hostname-verified Postgres egress, placement and latency to the writer, streamed responses, and process restart and drain before this pilot handles live jobs. Use a supervised worker instance with health checks and a restart path that works during zero HTTP traffic. A health check that starts a sleeping instance consumes runtime, so reserve continuous runtime for the queue worker and test API cold starts separately. Cloudflare Containers currently require application-managed replica selection and scaling. The alternative below uses continuously running Linux services and Tunnel. [Container scheduling](https://developers.cloudflare.com/containers/configuration/scheduling-policy/) · [Container lifecycle](https://developers.cloudflare.com/containers/concepts/architecture/) · [Container FAQ](https://developers.cloudflare.com/containers/faq/)
+
+| Expand when | Enable |
+| --- | --- |
+| API CPU or streaming concurrency is sustained, or there is eligible work and the provider has headroom | Run the [cell capacity controller](capacity.md#wire-the-controller-into-a-hosted-cell) in plan mode first. Start with a ceiling of two replicas per role, subject to the measured database connection budget, including rollout and admin reserve. Use one actuator, probe each replica, and apply scale-out only with fresh writer and provider signals. Qualify graceful API scale-in before enabling it. Retain an always-on worker and drain extra workers before removing them. |
+| One origin no longer meets availability goals | Spread replicas across failure domains against the same cell writer. Route only to ready API replicas using the cell's private HAProxy for Linux origins or a readiness-aware pool for Cloudflare Containers. Add Cloudflare Load Balancing with separate monitored Tunnel origins on a managed hostname once there are two independent ingress paths. Verify stream reconnect and outage behavior. [Tunnel load balancing](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/routing-to-tunnel/public-load-balancers/) |
+| The service takes production traffic with a regional availability requirement | Upgrade the PlanetScale writer to HA and rehearse writer failover. Prove the remaining origins and workers can handle the intended load after losing a zone. [PlanetScale single-node and HA](https://planetscale.com/docs/postgres/cluster-configuration/single-node) |
+| Tenant isolation, writer capacity, or data residency requires a second cell | Give the second cell its own PlanetScale writer, artifact namespace, capacity controller, and provider bindings. Route organizations by durable home-cell placement. Fail over across ingress paths for the same cell. A different cell can serve a tenant only after its state and placement have been recovered and the previous writer has been fenced. [Home-cell routing](#route-project-api-traffic-to-home-cells) |
+
+### Budget the pilot
+
+Price estimates use a 30-day month and the PlanetScale AWS `us-east-1` catalog. Select the actual region near the origin before buying. The static placeholder has no incremental compute cost. For the full pilot the PS-5 writer compute starts at **$5/month single-node** or **$15/month HA**, with separately metered database usage where applicable. Use single-node for staging and size from observed connections, query latency, and recovery goals. R2 Standard includes 10 GB-month, 1 million Class A operations, and 10 million Class B operations per month, with free egress. [PlanetScale pricing catalog](https://planetscale.com/pricing.md) · [R2 pricing](https://developers.cloudflare.com/r2/pricing/)
+
+- **Cloudflare-native pilot.** Workers Paid starts at $5/month. With two `basic` Containers (1 GiB RAM and 4 GB disk each) warm for 720 hours, budget about **$24/month before Container CPU** with a single-node PS-5. At 10% average use of the two allocated quarter vCPUs, the estimate is **$26/month**. These estimates include the Workers plan, database compute, and Container memory and disk after the included allotments. API sleeping reduces its billed time. Measure builds under uploads and streaming before choosing a smaller size. [Containers pricing](https://developers.cloudflare.com/containers/platform/pricing/)
+- **Fixed-budget Linux pilot.** One 2 GB Lightsail Linux VM with public IPv4 is $12/month. With the single-node PS-5, budget **$17/month** for origin and database compute. Run the separate API and worker roles on that node and use Cloudflare Tunnel and Workers Static Assets. Validate memory under uploads, streaming, and background work before committing to the size. A single VM is one failure domain. [Lightsail pricing](https://aws.amazon.com/lightsail/pricing/)
+- **Variable and optional costs.** Price database storage, backups, transfer, provider inference, email, and any connector hosts separately. Stay on R2 Standard, monitor storage against the app's retention, sample routine logs, and set spend alerts before enabling traffic. Use TokenCraft's per-project limits and provider-side budgets. Start with a reviewed set of managed/on-demand endpoints and add dedicated GPU capacity only from measured utilization. Add the public Load Balancing subscription when multiple independently monitored origins are ready. [Cloudflare budget alerts](https://developers.cloudflare.com/billing/manage/budget-alerts/) · [Load Balancing](https://developers.cloudflare.com/load-balancing/)
+
+### Qualify the Linux origin and ingress
+
 Use a Cloudflare Workers Static Assets deployment for the console and a Cloudflare Tunnel for the API hostname. Run the native Linux gateway image as separate, continuously running API and worker services behind the tunnel. A worker must make progress when there are zero HTTP requests. Keep persistent queue connectors on their own services and volumes and run open-weight models on their reviewed serving hardware. [Cloudflare static assets](https://developers.cloudflare.com/workers/static-assets/) · [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) · [Container lifecycle](https://developers.cloudflare.com/containers/concepts/architecture/)
 
 ### Prepare the writer and object storage
@@ -131,7 +176,9 @@ bash scripts/smoke_hosted_console.sh --separate-api "$console_origin" "$VITE_API
 
 Start with a scoped catalog and one target for each intended route type. Run [binding validation and live compute preflight](../plugins/providers/compute/README.md#run-live-preflight) from the worker network. Keep provider credentials in the connector service. Keep existing connector bindings, volumes and receipts available until accepted work drains. Exercise one buffered and one streaming chat request for each compute target. For each queued provider, submit a synthetic request, replay it with the same idempotency key, and verify the original receipt and stored artifact. Recheck the worker while the public API is idle and after a restart.
 
-Before shifting traffic, verify a restored request and warm artifact, credentialed browser sign-in, the expected worker and API revisions, and the old and new recovery points. Keep admissions paused during the final database switch. Confirm the old writer is stopped before resuming on PlanetScale.
+Use one release revision across console, API, worker, and migration CLI. Pin the gateway image by digest and keep the previous compatible digest and console deployment available. During the rehearsal, record database pool waits, queue age, provider headroom, stream reconnects, and restart behavior. Measure backup restore time and recovery point before accepting durable customer work. Use the [cell fault checks](#scale-and-verify-the-cell) before enabling automated scaling or decommissioning a surviving origin.
+
+Before shifting traffic, verify a restored request and warm artifact, credentialed browser sign-in, the expected worker and API revisions, and the old and new recovery points. Keep admissions paused during the final database switch. Confirm the old writer is stopped before resuming on PlanetScale. After the new writer accepts requests, roll application versions back against that same writer if the schema supports it. Returning to the earlier database requires a separate paused restore or reconciliation to carry over the new receipts and usage. [Database cutover procedure](#cut-over-without-schema-overlap)
 
 ## Connect existing compute endpoints
 

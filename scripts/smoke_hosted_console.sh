@@ -2,12 +2,19 @@
 set -euo pipefail
 
 separate_api=0
+static_preview=0
 if [[ ${1:-} == --separate-api ]]; then
   separate_api=1
   shift
+elif [[ ${1:-} == --static-preview && $# == 4 ]]; then
+  static_preview=1
+  set -- "$2" "$2" "$3" "$4"
 fi
-if (( $# < 2 || $# > 4 )); then
-  echo "Usage: bash scripts/smoke_hosted_console.sh [--separate-api] CONSOLE_ORIGIN GATEWAY_ORIGIN [SOURCE_REVISION [BUILD_MANIFEST]]" >&2
+if (( $# < 2 || $# > 4 )) || [[ ${1:-} == --* ]]; then
+  cat >&2 <<'USAGE'
+Usage: bash scripts/smoke_hosted_console.sh [--separate-api] CONSOLE_ORIGIN GATEWAY_ORIGIN [SOURCE_REVISION [BUILD_MANIFEST]]
+       bash scripts/smoke_hosted_console.sh --static-preview CONSOLE_ORIGIN SOURCE_REVISION BUILD_MANIFEST
+USAGE
   exit 2
 fi
 if (( separate_api && $# != 4 )); then
@@ -22,8 +29,10 @@ if (( $# >= 3 )) && [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Use a full lowercase Git SHA for SOURCE_REVISION" >&2
   exit 2
 fi
-if (( $# == 4 )) && ! jq -es --arg revision "$revision" '
+if (( $# == 4 )) && ! jq -es --arg revision "$revision" --argjson preview "$static_preview" '
   length == 1 and .[0].source_revision == $revision and .[0].launcher_api != true
+  and (if $preview == 1 then .[0].static_preview == true and .[0].api_origin == null
+       else .[0].static_preview != true end)
 ' <"$expected_manifest" >/dev/null; then
   echo "BUILD_MANIFEST must be a hosted console manifest for the expected source revision." >&2
   exit 2
@@ -268,8 +277,36 @@ check_console_release() {
     return 1
   fi
   printf 'PASS console / and release HTML digest\n'
+  if (( static_preview )); then
+    cp "$probe_body" "$probe_work/index.html"
+  fi
   check_console_assets
 }
+
+check_preview_navigation() {
+  local path
+  for path in / /docs/api /login; do
+    if ! request text/html --fail --header 'Sec-Fetch-Mode: navigate' \
+      --output "$probe_body" --dump-header "$probe_headers" -- "$console$path" ||
+      ! check_headers 200 "" "" text/html <"$probe_headers" ||
+      ! cmp -s "$probe_work/index.html" "$probe_body" ||
+      ! grep -qi '^content-security-policy: ' "$probe_headers" ||
+      ! grep -qiE '^x-robots-tag:[[:space:]]+noindex[[:space:]]*$' "$probe_headers"; then
+      printf 'FAIL preview %s must serve the release HTML with CSP and noindex\n' "$path" >&2
+      return 1
+    fi
+  done
+  printf 'PASS preview homepage, docs and sign-in navigation with CSP and noindex\n'
+}
+
+if (( static_preview )); then
+  check_console_release
+  check_preview_navigation
+  check "$console" console docs/openapi.json 'serve the release OpenAPI contract' "" matches_contract
+  check "$console" console catalog/artcraft-v1.json 'match the release ArtCraft catalog bytes' "" \
+    cmp -s "$root/catalog/artcraft-v1.json" -
+  exit 0
+fi
 
 result=0
 if [[ -n "$revision" ]]; then
