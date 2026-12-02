@@ -1,0 +1,80 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "id": "qwen3-vllm",
+      "name": "Qwen3 with vLLM",
+      "version": "0.1.0",
+      "support": "maintained",
+      "model": "Qwen/Qwen3-4B-Instruct-2507",
+      "runtime": "vLLM",
+      "deployment": {
+        "compose": "compose.yaml",
+        "assets": ["model.yaml"],
+        "profiles": {
+          "nvidia": "compose.nvidia.yaml"
+        }
+      }
+    },
+    {
+      "id": "z-image-turbo",
+      "name": "Z-Image-Turbo",
+      "version": "0.1.0",
+      "support": "maintained",
+      "model": "Tongyi-MAI/Z-Image-Turbo",
+      "runtime": "Diffusers",
+      "adapter": "connector_queue",
+      "assets": ["model.json"]
+    },
+    {
+      "id": "wan2-1-t2v",
+      "name": "Wan2.1 T2V 1.3B",
+      "version": "0.1.0",
+      "support": "maintained",
+      "model": "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
+      "runtime": "Diffusers",
+      "adapter": "connector_queue",
+      "assets": ["model.json"]
+    },
+    {
+      "id": "aws",
+      "name": "Amazon Web Services",
+      "version": "0.1.0",
+      "support": "maintained",
+      "kind": "provider",
+      "adapters": ["openai_compatible_chat", "connector_queue"]
+    },
+    {
+      "id": "azure",
+      "name": "Microsoft Azure",
+      "version": "0.1.0",
+      "support": "maintained",
+      "kind": "provider",
+      "adapters": ["openai_compatible_chat", "connector_queue"]
+    },
+    {
+      "id": "google_cloud",
+      "name": "Google Cloud",
+      "version": "0.1.0",
+      "support": "maintained",
+      "kind": "provider",
+      "adapters": ["openai_compatible_chat", "connector_queue"]
+    },
+    {
+      "id": "runpod",
+      "name": "RunPod",
+      "version": "0.2.0",
+      "support": "maintained",
+      "kind": "provider",
+      "adapters": ["openai_compatible_chat", "connector_queue"]
+    },
+    {
+      "id": "render",
+      "name": "Render",
+      "version": "0.1.0",
+      "support": "maintained",
+      "kind": "provider",
+      "adapters": ["openai_compatible_chat", "connector_queue"]
+    }
+  ]
+}

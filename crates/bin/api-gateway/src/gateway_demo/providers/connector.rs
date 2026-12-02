@@ -35,7 +35,7 @@ use crate::middleware::trace_context::attach_provider_trace;
 const CONFIG: &str = "TOKENCRAFT_CONNECTORS";
 const VERSION: u8 = 1;
 const MAX_SUBMISSION_BACKOFF_MS: i32 = 60_000;
-const MAX_CONFIG_BYTES: u64 = 32 * 1024;
+pub(in crate::gateway_demo) const MAX_CONFIG_BYTES: u64 = 32 * 1024;
 pub(in crate::gateway_demo) const MAX_BINDINGS: usize = 64;
 
 // Asset payloads and output settings supported by the bundled Fal model mappers.
@@ -90,7 +90,7 @@ pub(in crate::gateway_demo) fn validate_fal_asset_capability(offer: &Offer) -> a
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
+pub(in crate::gateway_demo) struct Config {
     version: u8,
     bindings: Vec<ConfigBinding>,
 }
@@ -868,6 +868,12 @@ impl Connector {
         .await
         .map_err(|_| FetchError::Unavailable)?;
         let (media_type, limit) = spec.contents();
+        if response.status() == StatusCode::GONE && has_media_type(&response, "application/json") {
+            let expired = read_body(response, 1024).await.ok()
+                .and_then(|body| serde_json::from_slice::<serde_json::Value>(&body).ok())
+                .is_some_and(|body| body["error"].as_str() == Some("provider_artifact_expired"));
+            return Err(if expired { FetchError::Expired } else { FetchError::Unavailable });
+        }
         if response.status() != StatusCode::OK {
             return Err(overload_delay(&response).map_or(FetchError::Unavailable, FetchError::RetryAfter));
         }
@@ -885,6 +891,7 @@ pub(super) enum FetchError {
     Unavailable,
     RetryAfter(i32),
     InvalidArtifact,
+    Expired,
     CredentialUnavailable,
     Database(sqlx::Error),
 }

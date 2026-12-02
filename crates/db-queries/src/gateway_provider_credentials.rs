@@ -161,7 +161,7 @@ pub async fn clear_retired(pool: &PgPool) -> sqlx::Result<()> {
                              AND p.error_code IN ('connector_submission_unconfirmed', 'submission_interrupted')
                              AND r.dispatched_at > statement_timestamp() - interval '16 minutes')
                            OR (p.upstream_handle IS NOT NULL AND (
-                               (p.error_code = 'provider_poll_deadline' AND p.recheck_requested_at IS NULL
+                               (p.error_code IN ('provider_poll_deadline', 'provider_artifact_expired') AND p.recheck_requested_at IS NULL
                                  AND r.uncertain_at > statement_timestamp() - interval '24 hours')
                                OR (p.recheck_requested_at IS NOT NULL AND p.poll_deadline IS NOT NULL)
                            ))

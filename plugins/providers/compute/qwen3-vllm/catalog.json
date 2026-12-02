@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "offers": [
+    {
+      "id": "qwen3-4b-instruct-2507-self-hosted",
+      "provider": "self_hosted",
+      "model": "qwen3-4b-instruct-2507",
+      "adapter": "openai_compatible_chat",
+      "local_binding": "qwen3-chat",
+      "upstream_model": "qwen3-4b-instruct-2507",
+      "pricing": {
+        "kind": "text",
+        "usd_nanos_per_1000_input_tokens": 0,
+        "usd_nanos_per_1000_output_tokens": 0
+      }
+    }
+  ]
+}

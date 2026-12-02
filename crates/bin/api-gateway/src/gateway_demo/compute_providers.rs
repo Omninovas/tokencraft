@@ -118,7 +118,27 @@ pub(super) async fn update(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum Plugin { Aws, GoogleCloud, Render, Custom }
+pub(super) enum Plugin {
+    Aws,
+    Azure,
+    GoogleCloud,
+    Render,
+    Runpod,
+    Custom,
+}
+
+impl Plugin {
+    pub(super) fn cloud(self) -> Option<&'static str> {
+        match self {
+            Self::Aws => Some("aws"),
+            Self::Azure => Some("azure"),
+            Self::GoogleCloud => Some("google_cloud"),
+            Self::Render => Some("render"),
+            Self::Runpod => Some("runpod"),
+            Self::Custom => None,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -150,10 +170,7 @@ pub(super) async fn preview(
     if !valid_identifier(&draft.binding) || !valid_identifier(&draft.cell) {
         return Err(ApiError::BadRequest("enter valid binding and cell IDs".into()));
     }
-    if let Some(cloud) = match draft.plugin {
-        Plugin::Aws => Some("aws"), Plugin::GoogleCloud => Some("google_cloud"),
-        Plugin::Render => Some("render"), Plugin::Custom => None,
-    } {
+    if let Some(cloud) = draft.plugin.cloud() {
         draft.target.location.cloud = cloud.to_owned();
     }
     draft.target.organization_id = Some(account.clone());

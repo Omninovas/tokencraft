@@ -1,0 +1,17 @@
+services:
+  vllm:
+    image: vllm/vllm-openai:v0.32.0-ubuntu2404@sha256:ef74f0f30e704546aa671746e1da6b1a25094b0b0914a29d33384dec86f88cac
+    command:
+      - --config
+      - /etc/vllm/model.yaml
+      - --dtype=bfloat16
+      - --max-model-len=8192
+      - --max-num-seqs=8
+      - --gpu-memory-utilization=0.85
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]

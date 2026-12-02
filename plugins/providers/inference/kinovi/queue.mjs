@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
+import { fetchArtifactLink } from '../artifact-links.mjs';
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const baseHeaders = { 'cache-control': 'no-store' };
@@ -225,7 +226,8 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     if (delegated === null || !matchesKey(job.credentialTag, keyTag(delegated, id))) {
       return send(response, 403, { error: 'provider credential unavailable' });
     }
-    const observed = await provider.poll(job.outcome.handle, delegated);
+    const poll = () => provider.poll(job.outcome.handle, delegated);
+    const observed = await poll();
     if (slot === undefined) {
       const reply = { version: 1, handle: id, status: observed.status };
       if (request.headers['x-tokencraft-provider-charge'] === '1' && observed.providerCharge) {
@@ -235,11 +237,11 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     }
     const artifact = observed.files?.[slot];
     if (observed.status !== 'succeeded' || !artifact) return send(response, 404, { error: 'artifact unavailable' });
-    const source = new URL(artifact);
-    if (!provider.artifactOrigins.includes(source.origin) || source.username || source.password) {
-      return send(response, 502, { error: 'unrecognized artifact origin' });
-    }
-    const upstreamResponse = await upstream(source);
+    const fetched = await fetchArtifactLink({ link: artifact, allowedOrigins: provider.artifactOrigins, upstream,
+      refresh: async () => (await poll()).files?.[slot] });
+    if (fetched.error === 'provider_artifact_expired') return send(response, 410, { error: fetched.error });
+    if (fetched.error) return send(response, 502, { error: 'unrecognized artifact origin' });
+    const upstreamResponse = fetched.response;
     checkReadBackoff(upstreamResponse);
     if (!upstreamResponse.ok || upstreamResponse.headers.get('content-type')?.split(';')[0] !== provider.mediaType
         || !upstreamResponse.body) {

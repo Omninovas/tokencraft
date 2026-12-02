@@ -3,6 +3,18 @@ export default {
   darkMode: "class",
   content: ["./index.html", "./src/**/*.{ts,tsx}"],
   theme: {
+    // Keep rectangular corners square across surfaces. Full rounding is for circles and tracks.
+    borderRadius: {
+      none: "0",
+      sm: "0",
+      DEFAULT: "0",
+      md: "0",
+      lg: "0",
+      xl: "0",
+      "2xl": "0",
+      "3xl": "0",
+      full: "9999px",
+    },
     extend: {
       colors: {
         bg: "hsl(var(--bg) / <alpha-value>)",
@@ -20,12 +32,8 @@ export default {
         display: ["Archivo", "Inter", "ui-sans-serif", "system-ui", "sans-serif"],
         mono: ["Geist Mono", "ui-monospace", "SFMono-Regular", "Menlo", "monospace"],
       },
-      borderRadius: {
-        xl: "0.4rem",
-        "2xl": "0.55rem",
-      },
       boxShadow: {
-        glow: "0 0 0 1px hsl(var(--brand) / 0.25), 0 8px 40px -8px hsl(var(--brand) / 0.35)",
+        glow: "0 0 0 1px hsl(var(--brand) / 0.25), 0 12px 28px -16px rgb(0 0 0 / 0.35)",
       },
       keyframes: {
         "fade-up": {

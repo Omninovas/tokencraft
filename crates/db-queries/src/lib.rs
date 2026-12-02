@@ -1,11 +1,8 @@
-//! The ONLY SQL in the codebase (codebase_layout_backend.md §4). Queries are grouped by table,
-//! **one query per file**; each table module also declares its row struct.
+//! Reusable PostgreSQL queries grouped by table or repository domain.
 //!
-//! RULES (see `CLAUDE.md`): always use the compile-checked `sqlx::query!` / `query_as!` /
-//! `query_scalar!` macros (never runtime string queries), validated against the `.sqlx/` offline
-//! cache. Ids are strongly typed (`ids::UserId`, …) — columns decode via `AS "col: Type"`
-//! overrides, params bind `.as_str()`. Every fn is executor-generic so it composes with a pool
-//! or a `&mut Transaction`.
+//! Compile-checked queries use a migrated development database. Runtime query builders bind
+//! data values and assemble SQL from fixed fragments. See this crate's `AGENTS.md` for query,
+//! typed ID, and transaction conventions.
 
 pub mod account_audit_logs;
 pub mod accounts;

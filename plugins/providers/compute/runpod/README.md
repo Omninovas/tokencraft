@@ -1,0 +1,9 @@
+# Connect RunPod to TokenCraft
+
+RunPod hosts the workload container you choose. Use a GPU Pod or a Serverless load balancing endpoint to expose the HTTP service that implements your catalog offer. TokenCraft supports OpenAI-compatible chat and its queued job protocol through the same binding command. [Connect a catalog offer](../README.md#connect-a-catalog-offer)
+
+1. Deploy your image on RunPod with the GPU, storage, and scaling settings your workload needs. For a Pod, expose its HTTP port and use the HTTPS proxy URL or your own TLS ingress. For Serverless, select **Load Balancer** and configure the application and health ports for your image. [RunPod Pod ports](https://docs.runpod.io/pods/configuration/expose-ports) · [RunPod Serverless load balancing](https://docs.runpod.io/serverless/load-balancing/overview)
+2. Require bearer authentication. For RunPod-managed ingress, use a RunPod API key restricted to the endpoint. For a connector that requires its own bearer token, use ingress that accepts that token and forwards it to the connector. The binding sends a single bearer credential. [RunPod credentials](https://docs.runpod.io/get-started/credentials)
+3. Use `--provider runpod` and your workload origin with the [binding command](../README.md#connect-a-catalog-offer). For chat, put the deployment region in `--region` and export `TOKENCRAFT_LOCAL_CHAT_KEY_RUNPOD`. For queued jobs, export `TOKENCRAFT_CONNECTOR_TOKEN_RUNPOD` with the token accepted by the connector.
+
+If your workload uses RunPod’s queue API, expose a TokenCraft connector that submits to RunPod and translates receipts, status, and results. Keep the RunPod API key in that connector. [TokenCraft queued job protocol](../../../../docs/provider-connectors.md#queued-media-protocol-version-1) · [RunPod endpoint types](https://docs.runpod.io/serverless/endpoints/overview)

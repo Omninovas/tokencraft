@@ -41,13 +41,26 @@ export function consoleSecurityHeaders(apiOrigin) {
 }
 export const releaseManifestHeaders = { "Cache-Control": "no-store" };
 
+function cloudflareHeaders(apiOrigin) {
+  return [["/*", consoleSecurityHeaders(apiOrigin)], ["/release.json", releaseManifestHeaders]]
+    .map(([route, headers]) =>
+      [route, ...Object.entries(headers).map(([name, value]) => `  ${name}: ${value}`)].join("\n"))
+    .join("\n\n") + "\n";
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const args = process.argv.slice(2);
+  const cloudflare = process.argv[2] === "--cloudflare";
+  const args = process.argv.slice(cloudflare ? 3 : 2);
   if (args.length && (args.length !== 2 || args[0] !== "--api-origin" || !args[1])) {
-    throw new Error("Usage: node scripts/console_security_headers.mjs [--api-origin HTTPS_ORIGIN]");
+    throw new Error("Usage: node scripts/console_security_headers.mjs [--cloudflare] [--api-origin HTTPS_ORIGIN]");
   }
-  process.stdout.write(JSON.stringify({
-    console: consoleSecurityHeaders(args[1]),
-    release_manifest: releaseManifestHeaders,
-  }, null, 2) + "\n");
+  if (cloudflare) {
+    if (!args[1]) throw new Error("The Cloudflare console requires a separate HTTPS API origin.");
+    process.stdout.write(cloudflareHeaders(args[1]));
+  } else {
+    process.stdout.write(JSON.stringify({
+      console: consoleSecurityHeaders(args[1]),
+      release_manifest: releaseManifestHeaders,
+    }, null, 2) + "\n");
+  }
 }

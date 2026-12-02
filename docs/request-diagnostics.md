@@ -23,6 +23,8 @@ For buffered and streaming chat, `evidence.routing.downstream` records a valid p
 
 Both SDKs check that returned request status, events, and trace evidence refer to the requested ID. If a response names a different request, the SDK reports `invalid_response` with the requested ID and stops polling.
 
+Compute attempt steps include the worker's binding SHA-256 and, when configured, the reviewed deployment manifest SHA-256. An exact match reported by the serving endpoint is recorded separately from the configured digest. A conflicting response adds a mismatch marker. The attempt identifies the target selected for that dispatch and the request status records whether it completed. [Compute preflight](../plugins/providers/compute/README.md#run-live-preflight)
+
 ## Link a caller trace
 
 Send your application's active span in the `traceparent` header on submission. Use `SubmitOptions.traceparent` in TypeScript or `client.clone().with_submit_traceparent(traceparent)?` in Rust. Both SDKs validate the header before sending it and reuse it for retries of that submission. [W3C Trace Context](https://www.w3.org/TR/trace-context/#traceparent-header)
@@ -36,6 +38,10 @@ Use `GET /v1/requests?trace_id=<trace-id>` to find requests by either execution 
 Add `diagnostic=warnings` to `GET /v1/requests` for requests with an unconfirmed outcome, a provider availability retry, a compute dispatch warning, or an expired lease among the latest 50 webhook delivery attempts. Use `diagnostic=failed_or_warning` to also include failed requests. Other filters still apply, including client, date, and status. The response echoes the applied diagnostic. Keep the same filters when following `next_after`.
 
 The Requests console uses the same server-side filter. Use `client.list({ diagnostic: "warnings" })` in TypeScript or `client.list_diagnostic(filters, RequestDiagnostic::Warnings)` in Rust.
+
+In Requests, the **Provider data handling** panel shows the admitted offer's saved provider, declared processing regions and retention, and recorded input types. Use the waterfall’s execution path to see the provider attempts and any downstream provider reported after dispatch.
+
+The fal and Kinovi connectors look up the same job once more when an artifact's signed URL declares an elapsed expiry. If that lookup still yields an expired link or the link is unavailable, the connector returns HTTP 410 with `{"error":"provider_artifact_expired"}`. The waterfall records the fixed code and the request enters reconciliation. Eligible project administrators can recheck the original job through Requests.
 
 ## Follow a request into a connector
 

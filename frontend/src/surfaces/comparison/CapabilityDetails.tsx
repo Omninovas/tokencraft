@@ -1,6 +1,6 @@
 import type { AssetRole, Dimensions, OperationCapability } from "@/lib/operation";
 
-const assetLabels: Record<AssetRole, string> = {
+export const assetLabels: Record<AssetRole, string> = {
   text: "text file", source_image: "source image", mask: "mask image", first_frame: "first frame",
   last_frame: "last frame", reference_image: "reference image", reference_audio: "reference audio",
   reference_video: "reference video", document: "document",

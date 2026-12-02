@@ -10,9 +10,9 @@ use serde::{Deserialize, Serialize};
 use super::super::chat_transport::authorization;
 use super::{Binding, ChatClient, bearer_key, digest, fixture_endpoint};
 use crate::gateway_demo::catalog::valid_identifier;
-use crate::gateway_demo::compute_evidence::{ComputeOutcome, ComputeSelection};
+use crate::gateway_demo::compute_evidence::{ComputeOutcome, ComputeSelection, valid_sha256};
 
-const CHAT_PATH: &str = "/v1/chat/completions";
+pub(in crate::gateway_demo) const CHAT_PATH: &str = "/v1/chat/completions";
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -42,6 +42,8 @@ pub(in crate::gateway_demo) struct EndpointConfig {
     pub retry_on_rate_limit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<AccountId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deployment_manifest_sha256: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -56,6 +58,7 @@ pub(in crate::gateway_demo) struct TargetView {
 pub(in crate::gateway_demo) struct ComputeStack {
     pub cell: String,
     pub name: String,
+    binding_sha256: String,
     targets: Vec<Target>,
 }
 
@@ -71,10 +74,8 @@ impl ComputeBinding {
         !self.targets.is_empty() && self.targets.iter().all(|target| target.organization_id.is_some())
     }
 
-    pub(super) fn build(self, cell: Option<&str>) -> anyhow::Result<Binding<ChatClient>> {
-        let cell = cell
-            .filter(|cell| valid_identifier(cell))
-            .ok_or_else(|| anyhow::anyhow!("compute stacks require a valid cell ID"))?;
+    pub(super) fn build(self, cell: &str) -> anyhow::Result<Binding<ChatClient>> {
+        ensure!(valid_identifier(cell), "compute stacks require a valid cell ID");
         ensure!(
             (1..=4).contains(&self.targets.len())
                 && (1..=4).contains(&self.allowed_locations.len()),
@@ -134,6 +135,7 @@ impl ComputeBinding {
         let client = ChatClient::compute(ComputeStack {
             cell: cell.to_owned(),
             name: self.name,
+            binding_sha256: digest.clone(),
             targets,
         })?;
         Ok(Binding { digest, client, consumer_byok: None })
@@ -149,6 +151,8 @@ impl EndpointConfig {
         if let Some(key) = &self.key_env {
             super::validate_key_env(key)?;
         }
+        ensure!(self.deployment_manifest_sha256.as_deref().is_none_or(valid_sha256),
+            "the deployment manifest SHA-256 must use 64 lowercase hex digits");
         compute_endpoint(self)
     }
 }
@@ -174,6 +178,10 @@ fn compute_endpoint(config: &EndpointConfig) -> anyhow::Result<Url> {
 }
 
 impl ComputeStack {
+    pub(in crate::gateway_demo::providers) fn targets(&self) -> &[Target] {
+        &self.targets
+    }
+
     pub fn covers_regions(&self, declared: &[String]) -> bool {
         self.targets.iter().all(|target| declared.contains(&target.config.location.region))
     }
@@ -226,6 +234,10 @@ impl ComputeStack {
 }
 
 impl Target {
+    pub(in crate::gateway_demo::providers) fn deployment_manifest(&self) -> Option<&str> {
+        self.config.deployment_manifest_sha256.as_deref()
+    }
+
     fn visible(&self, account: Option<&AccountId>) -> bool {
         self.config.organization_id.as_ref().is_none_or(|owner| Some(owner) == account)
     }
@@ -258,6 +270,8 @@ impl Target {
             region: self.config.location.region.clone(),
             zone: self.config.zone.clone(),
             priority: self.config.priority,
+            binding_sha256: Some(stack.binding_sha256.clone()),
+            deployment_manifest_sha256: self.config.deployment_manifest_sha256.clone(),
         }
     }
 
@@ -290,7 +304,7 @@ mod tests {
                  "endpoint":"http://127.0.0.1:9813/v1/chat/completions","organization_id":owner}
             ]
         })).unwrap();
-        let binding = binding.build(Some("sample")).unwrap();
+        let binding = binding.build("sample").unwrap();
         let stack = binding.client.compute_stack().unwrap();
         let custom = vec!["private".into(), "b".into()];
         let ids = |account, order| stack.ordered_targets("request", Some(account), order)

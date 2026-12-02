@@ -117,6 +117,7 @@ export type Quote = {
   selected_offer_id: string | null;
   pinned_offer_id?: string;
   profile?: "native" | "queue_media" | "chat";
+  image_edit?: boolean;
   catalog_revision: string;
   candidates: Candidate[];
   model_rating?: ModelCommunityRating;
@@ -286,6 +287,8 @@ export type ProviderAttemptState =
 
 export type ComputeTargetAttempt = {
   step_id: string;
+  observed_manifest_sha256?: string;
+  runtime_manifest_mismatch?: boolean;
   selection: {
     home_cell: string;
     stack: string;
@@ -294,6 +297,8 @@ export type ComputeTargetAttempt = {
     region: string;
     zone: string;
     priority: number;
+    binding_sha256?: string;
+    deployment_manifest_sha256?: string;
   };
 };
 
@@ -509,6 +514,9 @@ export const comparisonApi = {
       retryAfterMs: parseRetryAfter(response.headers.get("Retry-After")),
     };
   },
+  requestQuote: (scope: ProjectScope, id: string, signal: AbortSignal) => request<{ id: string; quote: Quote }>(
+    `/v1/requests/${encodeURIComponent(id)}?${new URLSearchParams(scope)}`, { signal, cache: "no-store" },
+  ),
   previewRoute: (scope: ProjectScope, id: string, options: { max_total_usd_nanos?: number; preferred_providers?: Provider[] }, signal: AbortSignal) =>
     gatewayRoutingPreview<RoutePreview>(`/v1/requests/${encodeURIComponent(id)}/route-preview?${new URLSearchParams(scope)}`, {
       method: "POST", signal, headers: { "Content-Type": "application/json" }, body: JSON.stringify(options),

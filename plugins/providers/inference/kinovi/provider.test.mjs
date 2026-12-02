@@ -199,6 +199,7 @@ test('maps queued work, persists the handle on restart, and fetches artifact byt
   let vendorOrigin;
   let creditLiteral = '90071992547409.917';
   let vendorStatus = 'success';
+  let expireNextLink = false;
   const vendor = createServer(async (request, response) => {
     for (const header of Object.keys(traceContext)) assert.equal(request.headers[header], undefined);
     if (request.url !== '/artifact') assert.equal(request.headers.authorization, authorization);
@@ -208,7 +209,9 @@ test('maps queued work, persists the handle on restart, and fetches artifact byt
       return send(response, 200, acknowledgement);
     }
     if (request.url === statusPath) {
-      const reply = { ...resultReply(`${vendorOrigin}/artifact`), status: vendorStatus };
+      const artifactPath = expireNextLink ? '/expired?Expires=100&Signature=fixture&Key-Pair-Id=fixture' : '/artifact';
+      expireNextLink = false;
+      const reply = { ...resultReply(`${vendorOrigin}${artifactPath}`), status: vendorStatus };
       response.writeHead(200, { 'content-type': 'application/json' });
       return response.end(`${JSON.stringify(reply).slice(0, -1)},"creditsUsed":${creditLiteral}}`);
     }
@@ -283,6 +286,10 @@ test('maps queued work, persists the handle on restart, and fetches artifact byt
         trace_id: traceId, parent_span_id: parentSpanId, http_status: 200, interrupted: false,
       });
     }
+    expireNextLink = true;
+    const refreshed = await fetch(`${base}/v1/jobs/example-1/artifacts/0`, { headers: traced });
+    assert.equal(await refreshed.text(), 'fixture artifact');
+    assert.equal(submitCount, 1);
   } finally {
     await close(plugin);
     await close(vendor);

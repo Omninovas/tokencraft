@@ -21,6 +21,7 @@ LANDSCAPE = fixture_png((35, 95, 210), 16, 12)
 INTERRUPTED_OUTPUT = "Output is still becoming available"
 UNKNOWN_CHARGE = "Output has no confirmed charge"
 LATE_CHARGE = "Output has a charge on the next poll"
+EXPIRED_LINK = "Output link expired"
 
 
 class ArtifactConnector(ConnectorHandler):
@@ -84,6 +85,8 @@ class ArtifactConnector(ConnectorHandler):
             return self.reply(200, LANDSCAPE, "image/png")
         if prompt in {UNKNOWN_CHARGE, LATE_CHARGE} and attempt == 1:
             return self.reply(503, {})
+        if prompt == EXPIRED_LINK and attempt == 1:
+            return self.reply(410, {"error": "provider_artifact_expired"})
         return self.reply(200, PIXELS, "image/png")
 
 
@@ -246,6 +249,25 @@ def verify(gateway, directory, settings, session, account, project):
             assert connector.polls[deferred["id"]] == 1
             assert connector.polls[unknown["id"]] == connector.polls[late["id"]] == 2
         print("PASS retrieval tolerated a missing charge and still captured a late charge exactly once")
+
+        expired, _, _ = submit(EXPIRED_LINK, 1)
+        expired["status_url"] = f"/v1/requests/{expired['id']}"
+        uncertain = wait_for_status(port, expired, token, "awaiting_reconciliation", 8)
+        observed = uncertain["upstream"]
+        assert observed["error_code"] == "provider_artifact_expired" and observed["result_observed_at"]
+        assert Decimal(observed["provider_charge"]["quantity"]) == Decimal("1.25")
+        assert uncertain["recheck"]["state"] == "available"
+        trace, _ = call(port, expired["status_url"] + "/trace", 200, headers=token)
+        assert any(field["value"] == "provider_artifact_expired"
+                   for step in trace["evidence"]["steps"] for field in step["attributes"])
+        call(port, project_path + f"/requests/{expired['id']}/recheck" + query, 202,
+             method="POST", headers=session, body={})
+        recovered = wait_for_status(port, expired, token, "succeeded", 8)
+        assert recovered["recheck"]["state"] == "finished"
+        assert read_image(port, expired, token) == PIXELS
+        with connector.lock:
+            assert connector.jobs[expired["id"]] == 1 and connector.fetches[expired["id"], 0] == 2
+        print("PASS expired link kept the charge and recovered the original job without another submission")
 
 
 def main():

@@ -382,7 +382,7 @@ const policyOperations = [
   }),
   route("post", "/v1/compute-providers/preview", gateway("compute_providers"), "Preview an organization compute target", {
     auth: admin, params: [account],
-    body: json(object({ plugin: choice("aws", "google_cloud", "render", "custom"), binding: string, cell: string, target: targetDraft })),
+    body: json(object({ plugin: choice("aws", "azure", "google_cloud", "render", "runpod", "custom"), binding: string, cell: string, target: targetDraft })),
     responses: { 200: reply("Normalized target patch for an operator to review.", object({
       version: literal(1), cell: string, binding: string, target: targetDraft,
     })), 400: invalid, 409: error("The binding or target conflicts with active configuration.") },

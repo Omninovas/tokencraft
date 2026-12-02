@@ -4,6 +4,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 
 use crate::gateway_demo::{catalog::valid_identifier, compute_providers::ComputePatch};
+use crate::gateway_demo::providers::local_chat::{DEFAULT_COMPUTE_CELL, MAX_BINDINGS, compute::EndpointConfig};
 use super::read_file;
 
 pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
@@ -28,24 +29,32 @@ pub(super) fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     Ok(())
 }
 
-fn merge(mut base: Value, mut patch: ComputePatch) -> Result<Value> {
+fn merge(base: Value, patch: ComputePatch) -> Result<Value> {
     ensure!(
-        patch.version == 1 && valid_identifier(&patch.cell) && valid_identifier(&patch.binding)
-            && patch.target.organization_id.is_some(), "invalid compute patch scope"
+        patch.version == 1 && patch.target.organization_id.is_some(), "invalid compute patch scope"
     );
-    patch.target.endpoint = patch.target.validate()?.to_string();
+    merge_target(base, &patch.cell, &patch.binding, patch.target)
+}
+
+pub(super) fn merge_target(mut base: Value, cell: &str, name: &str, mut config: EndpointConfig) -> Result<Value> {
+    ensure!(valid_identifier(cell) && valid_identifier(name), "invalid compute cell or binding ID");
+    config.endpoint = config.validate()?.to_string();
     ensure!(base["version"] == 1, "expected version 1 local chat bindings");
-    if let Some(cell) = base.get("cell").filter(|value| !value.is_null()) {
-        ensure!(cell.as_str() == Some(patch.cell.as_str()), "compute registry cell changed");
+    if let Some(existing_cell) = base.get("cell").filter(|value| !value.is_null()) {
+        ensure!(existing_cell.as_str() == Some(cell), "compute registry cell changed");
+    } else if base["bindings"].as_array()
+        .is_some_and(|bindings| bindings.iter().any(|binding| binding.get("targets").is_some()))
+    {
+        ensure!(cell == DEFAULT_COMPUTE_CELL, "compute registry cell changed");
     }
-    base["cell"] = json!(patch.cell);
+    base["cell"] = json!(cell);
     let bindings = base["bindings"].as_array_mut().context("expected local chat bindings")?;
-    let location = serde_json::to_value(&patch.target.location)?;
-    let target = serde_json::to_value(patch.target)?;
-    let Some(binding) = bindings.iter_mut().find(|binding| binding["name"] == patch.binding) else {
-        ensure!(bindings.len() < 16, "local chat already has 16 bindings");
+    let location = serde_json::to_value(&config.location)?;
+    let target = serde_json::to_value(config)?;
+    let Some(binding) = bindings.iter_mut().find(|binding| binding["name"] == name) else {
+        ensure!(bindings.len() < MAX_BINDINGS, "local chat already has 16 bindings");
         bindings.push(json!({
-            "name": patch.binding, "allowed_locations": [location], "targets": [target],
+            "name": name, "allowed_locations": [location], "targets": [target],
         }));
         return Ok(base);
     };
@@ -84,6 +93,11 @@ mod tests {
         assert_eq!(next["bindings"][0], base["bindings"][0]);
         assert_eq!(next["bindings"][1]["targets"][0]["id"], "fallback");
         assert!(next["bindings"][1]["targets"][0]["organization_id"].is_string());
+        let mut implicit = next.clone();
+        implicit.as_object_mut().unwrap().remove("cell");
+        let mut other = patch();
+        other.binding = "another".into();
+        assert!(merge(implicit, other).is_err());
         assert!(merge(next, patch()).is_err());
     }
 }

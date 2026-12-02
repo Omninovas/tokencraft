@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from history import HISTORY_FIELDS, History
 import plugin_traffic
+import preflight
 from sources import (BINDING_KINDS, DRAIN_COUNTS, ID, QUEUE_SAMPLE_LIMIT, REQUEST_ID, READ_CAPACITY_COUNTERS,
                      READ_CAPACITY_GAUGES, READ_CAPACITY_PREFIXES, inspect_request, load_config, observe_target,
                      sample_database, token_from)
@@ -288,13 +289,14 @@ def investigation_trace(record):
 
 
 class Console(ThreadingHTTPServer):
-    def __init__(self, address, password, history, interval, cells, psql):
+    def __init__(self, address, password, history, interval, cells, psql, preflight_runner=None):
         self.address_family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         self.auth = b"Basic " + base64.b64encode(("operator:" + password).encode())
         self.history = history
         self.interval = interval
         self.cells = cells
         self.psql = psql
+        self.preflight = preflight_runner
         self.slots = threading.BoundedSemaphore(16)
         self.assets = {path: (Path(__file__).parent.joinpath("web", name).read_bytes(), mime)
                        for path, (name, mime) in ASSETS.items()}
@@ -341,13 +343,33 @@ class Handler(BaseHTTPRequestHandler):
     def json_reply(self, status, body):
         self.reply(status, json.dumps(body, allow_nan=False).encode(), "application/json")
 
-    def do_GET(self):
+    def authorized(self):
         authorization = self.headers.get_all("Authorization", ())
-        if len(authorization) != 1 or not hmac.compare_digest(
-                authorization[0].encode("latin-1"), self.server.auth):
+        return len(authorization) == 1 and hmac.compare_digest(authorization[0].encode("latin-1"), self.server.auth)
+
+    def do_POST(self):
+        if not self.authorized():
+            return self.reply(401, b"Operator authentication required")
+        runner = self.server.preflight
+        prefix = "/api/preflight/"
+        name = self.path.removeprefix(prefix)
+        if runner is None or name == self.path or not ID.fullmatch(name):
+            return self.reply(404)
+        if self.headers.get_all("Origin", []) != [runner.settings["origin"]]:
+            return self.reply(403, b"Preflight requires the configured operator console origin")
+        if self.headers.get_all("Content-Length", []) not in ([], ["0"]) or "Transfer-Encoding" in self.headers:
+            return self.reply(400, b"Preflight does not accept a request body")
+        status, result = runner.start(name)
+        return self.json_reply(status, result)
+
+    def do_GET(self):
+        if not self.authorized():
             return self.reply(401, b"Operator authentication required")
         try:
             url = urlsplit(self.path)
+            if url.path == "/api/preflight" and not url.query:
+                runner = self.server.preflight
+                return self.json_reply(200, runner.status() if runner else {"enabled": False, "jobs": []})
             if url.path == "/api/history":
                 return self.history(url.query)
             if url.path == "/api/investigations":
@@ -461,6 +483,7 @@ def main():
     args = parser.parse_args()
     try:
         config = load_config(args.config)
+        preflight_settings = preflight.load_settings(args.config.parent, config["preflight"], config["cells"])
         if args.check_config:
             print("Monitoring configuration is valid")
             return
@@ -478,7 +501,13 @@ def main():
             raise ValueError("monitoring state must be in a private directory owned by the service account")
         history = History(args.state_dir / "monitor.sqlite", config["retention_days"] * 86400)
         interval = config["interval_seconds"]
-        server = Console((args.host, args.port), password, history, interval, config["cells"], psql)
+        runner = preflight.Runner(preflight_settings, args.state_dir) if preflight_settings else None
+        try:
+            server = Console((args.host, args.port), password, history, interval, config["cells"], psql, runner)
+        except Exception:
+            if runner:
+                runner.close()
+            raise
     except (ValueError, OSError) as error:
         parser.error(str(error))
     collector = Collector(config, history, psql)
@@ -507,6 +536,8 @@ def main():
         server.shutdown()
         listener.join()
         server.server_close()
+        if runner:
+            runner.close()
         sampler.join()
 
 

@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "offers": [
+    {
+      "id": "wan2-1-t2v-self-hosted",
+      "provider": "self_hosted",
+      "model": "wan2-1-t2v",
+      "adapter": "connector_queue",
+      "local_binding": "wan2-1-t2v",
+      "upstream_model": "wan2-1-t2v",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 0,
+        "durations_seconds": [5],
+        "aspect_ratios": ["16:9"],
+        "resolution": "480p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {"formats": ["mp4"], "dimensions": [{"width": 852, "height": 480}]}
+        }
+      ]
+    }
+  ]
+}

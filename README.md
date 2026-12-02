@@ -6,6 +6,8 @@ The [ArtCraft reference catalog](catalog/artcraft-v1.json) describes supported p
 
 [TokenCraft Operations](deploy/monitoring/README.md) is the operator console for self-hosted cells, provider plugins, compute targets, queues and delivery.
 
+Use the [compute plugin catalog](plugins/providers/compute/README.md) to connect your workloads on AWS, Azure, Google Cloud, RunPod, Render, or a server you operate.
+
 ## Quickstart
 
 Follow [Generate your first image locally](docs/quickstart.md) for an isolated fixture, a checksum-verified PNG, and curl, Rust, and TypeScript examples.

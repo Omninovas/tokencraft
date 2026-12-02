@@ -1,9 +1,7 @@
 .catalog-banner {
   position: relative;
   isolation: isolate;
-  background:
-    radial-gradient(ellipse at 88% 0%, hsl(var(--brand) / 0.12), transparent 64%),
-    linear-gradient(hsl(var(--surface)), hsl(var(--bg)));
+  background: hsl(var(--surface));
 }
 
 .catalog-banner::before {
@@ -12,8 +10,11 @@
   inset: 0;
   content: "";
   pointer-events: none;
-  background: radial-gradient(hsl(var(--brand) / 0.24) 0.8px, transparent 0.8px) 0 0 / 16px 16px;
-  mask-image: radial-gradient(ellipse at 88% 12%, black, transparent 56%);
+  background:
+    linear-gradient(hsl(var(--border) / 0.45) 1px, transparent 1px),
+    linear-gradient(90deg, hsl(var(--border) / 0.45) 1px, transparent 1px);
+  background-size: 20px 20px;
+  mask-image: linear-gradient(90deg, transparent 50%, black);
 }
 
 .catalog-search-input::-webkit-search-cancel-button {

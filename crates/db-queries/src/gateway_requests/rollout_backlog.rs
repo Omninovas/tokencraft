@@ -30,7 +30,7 @@ pub async fn binding_dependencies(
                       WHEN r.adapter IN ('fal_queue', 'kinovi_queue', 'connector_queue')
                            AND r.content_removed_at IS NULL
                            AND r.uncertain_at > now() - interval '24 hours'
-                           AND p.error_code = 'provider_poll_deadline'
+                           AND p.error_code IN ('provider_poll_deadline', 'provider_artifact_expired')
                            AND p.accepted_at IS NOT NULL AND p.upstream_handle IS NOT NULL
                            AND p.poll_deadline IS NULL AND p.lease_until IS NULL
                            AND p.recheck_requested_at IS NULL

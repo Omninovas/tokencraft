@@ -1,0 +1,4 @@
+accelerate==1.12.0
+diffusers==0.37.1
+sentencepiece==0.2.1
+transformers==4.57.6

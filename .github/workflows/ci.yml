@@ -85,6 +85,8 @@ jobs:
           exit 1
       - name: Check and rehearse signed catalog publication and import
         run: python3 -B scripts/smoke_reference_catalog.py target/debug/api-gateway
+      - name: Validate maintained compute plugin bindings
+        run: python3 -B scripts/compute_plugins.py --gateway target/debug/api-gateway
       - name: Verify the published workflow contract end to end
         run: |
           cargo build --locked -p admin_cli --bin admin-cli
@@ -99,7 +101,7 @@ jobs:
         run: python3 -B scripts/smoke_webhook_delivery_restart.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify connector artifact validation and retrieval recovery
         run: python3 -B scripts/smoke_connector_artifact_validation.py target/debug/api-gateway target/debug/admin-cli
-      - name: Verify cell isolation and streaming failover
+      - name: Verify cell routing, isolation, and streaming failover
         shell: bash
         run: |
           set -euo pipefail
@@ -112,8 +114,9 @@ jobs:
           printf '%s  %s\n' 56d08f65cfa756e95e8b64b76e28bdd5163c52d8a633dfa6a553f641e575698e "$archive" \
             | sha256sum --check --strict
           tar -xzf "$archive" -C "$proxy_dir"
-          make -s -j 2 -C "$proxy_dir/haproxy-$proxy_version" TARGET=linux-glibc
+          make -s -j 2 -C "$proxy_dir/haproxy-$proxy_version" TARGET=linux-glibc USE_OPENSSL=1
           export PATH="$proxy_dir/haproxy-$proxy_version:$PATH"
+          python3 -B scripts/smoke_organization_router.py target/debug/api-gateway target/debug/admin-cli
           python3 -B scripts/smoke_cell_faults.py target/debug/api-gateway target/debug/admin-cli
           python3 -B scripts/smoke_stream_failover.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify forced tools, parallel tool continuation, and replay
@@ -143,6 +146,8 @@ jobs:
         run: python3 -B scripts/smoke_content_key_rotation.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify scoped request latency baselines
         run: python3 -B scripts/smoke_trace_baseline.py target/debug/api-gateway target/debug/admin-cli
+      - name: Verify compute preflight through the gateway and worker
+        run: python3 -B scripts/smoke_compute_preflight.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify reliability and settled-cost ranking under mixed workload
         run: python3 -B scripts/smoke_route_performance.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify direct chat offer evidence and thresholds

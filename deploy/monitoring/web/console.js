@@ -85,7 +85,7 @@ function showView(fromNavigation = false) {
     else link.removeAttribute("aria-current");
   }
   el("page-title").textContent = viewTitles[activeView];
-  if (activeView === "compute") loadHistory();
+  if (activeView === "compute") { loadHistory(); void loadPreflight(); }
   else historyReload?.abort();
   if (activeView === "requests") loadInvestigationAudit();
   if (fromNavigation) {
@@ -350,6 +350,67 @@ async function api(path, options) {
   return response.json();
 }
 
+let preflightState;
+let preflightReading = false;
+let preflightSubmitting = false;
+let preflightTimer;
+
+function displayPreflight() {
+  const picker = el("preflight-job");
+  const job = preflightState?.jobs.find(item => item.id === picker.value);
+  el("preflight-run").disabled = !job || preflightState.busy || !!job.retry_after_seconds || preflightSubmitting;
+  if (!job) return;
+  const when = job.started_at ? " · Started " + time(job.started_at) : "";
+  const states = { never_run: "Ready to run", running: "Running", passed: "Passed", failed: "Failed", unavailable: "Run unavailable" };
+  el("preflight-status").textContent = (states[job.state] ?? "Unknown") + when
+    + (job.report?.revision ? " · Revision " + job.report.revision : "")
+    + (job.report?.observed_at ? " · Reported " + time(Date.parse(job.report.observed_at) / 1000) : "")
+    + (job.report?.configuration?.state === "failed" ? " · Configuration invalid" : "");
+  const check = result => [result.state, result.code.replaceAll("_", " "),
+    result.observed_manifest_sha256 && "Serving manifest matched",
+    result.usage && result.usage.total_tokens + " tokens", result.request_id].filter(Boolean).join(" · ");
+  displayTable("preflight-results", ["Target", "Manifest SHA-256", "Reachability", "Model", "Listing identity", "JSON", "Streaming"],
+    (job.report?.targets ?? []).map(target => [target.target, node("code", target.deployment_manifest_sha256),
+      check(target.reachability), check(target.model_discovery),
+      check(target.runtime_identity), check(target.json), check(target.sse)]), "No completed report for this check.");
+}
+
+async function loadPreflight() {
+  if (preflightReading || activeView !== "compute" || preflightState?.enabled === false) return;
+  clearTimeout(preflightTimer);
+  preflightReading = true;
+  try {
+    preflightState = await api("/api/preflight");
+    el("preflight").hidden = !preflightState.enabled;
+    const picker = el("preflight-job");
+    setOptions(picker, preflightState.jobs.map(job => [job.id, job.id + " · " + job.cell]), preflightState.jobs[0]?.id);
+    displayPreflight();
+  } catch (error) {
+    el("preflight-status").textContent = error.message;
+  } finally {
+    preflightReading = false;
+    if (preflightState?.enabled && (preflightState.busy || preflightState.jobs.some(job => job.retry_after_seconds))) {
+      preflightTimer = setTimeout(loadPreflight, preflightState.busy ? 2500 : 10000);
+    }
+  }
+}
+
+async function runPreflight() {
+  if (el("preflight-run").disabled) return;
+  preflightSubmitting = true;
+  displayPreflight();
+  let failure;
+  try {
+    await api("/api/preflight/" + encodeURIComponent(el("preflight-job").value), { method: "POST" });
+  } catch (error) {
+    failure = error;
+  } finally {
+    preflightSubmitting = false;
+    await loadPreflight();
+    if (failure) el("preflight-status").textContent = failure.message;
+  }
+}
+
 function investigationScope() {
   const cell = el("cell");
   if (cell.disabled) return null;
@@ -466,6 +527,7 @@ async function refresh() {
   if (el("refresh").disabled) return;
   clearTimeout(timer);
   el("refresh").disabled = true;
+  void loadPreflight();
   try {
     const latest = await api("/api/overview");
     currentInterval = latest.interval_seconds;
@@ -687,6 +749,8 @@ el("target-search").addEventListener("input", displayTargets);
 el("target-status").addEventListener("change", displayTargets);
 el("incident-filter").addEventListener("change", displayIncidents);
 el("refresh").addEventListener("click", refresh);
+el("preflight-job").addEventListener("change", displayPreflight);
+el("preflight-run").addEventListener("click", runPreflight);
 el("theme").addEventListener("click", toggleTheme);
 el("auto-refresh").addEventListener("click", event => {
   autoRefresh = !autoRefresh;

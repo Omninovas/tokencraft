@@ -36,7 +36,6 @@
 .tc-request-filter-form,
 .tc-request-chat {
   border: 1px solid hsl(var(--border));
-  border-radius: 0.75rem;
   background: hsl(var(--bg));
   padding: 0.75rem;
 }
@@ -47,7 +46,6 @@
 
 .tc-request-quick-view,
 .tc-request-filter-chip {
-  border-radius: 0.375rem;
   padding: 0.25rem 0.5rem;
   font-size: 0.75rem;
 }

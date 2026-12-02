@@ -1,4 +1,5 @@
 pub(super) mod review;
+mod compute_binding;
 mod compute_patch;
 mod reference_adoption;
 mod reference_bundle;
@@ -23,11 +24,13 @@ use super::catalog::{
 
 const HELP: &str = "Usage:
   api-gateway catalog apply-compute-patch [--base FILE] --bundle FILE
+  api-gateway catalog prepare-compute-binding --help
   api-gateway catalog apply-provider-patch --base FILE --bundle FILE
   api-gateway catalog prepare --selection FILE [--base FILE] --reference FILE [--signature FILE --public-key FILE]
   api-gateway catalog prepare --selection FILE [--base FILE] --bundle FILE --public-key FILE
   api-gateway catalog review --base FILE --candidate FILE [--require-preset-only]
   api-gateway catalog check-bindings --catalog FILE
+  api-gateway catalog preflight --catalog FILE --config FILE
   api-gateway catalog check-drain --catalog FILE
   api-gateway catalog check-reference --reference FILE --plugin-catalog FILE [--plugin-catalog FILE ...]
   api-gateway catalog sign-reference --reference FILE --private-key FILE [--plugin-catalog FILE ...]
@@ -183,9 +186,11 @@ pub async fn run(mut args: impl Iterator<Item = OsString>) -> Result<()> {
         }
         Some("prepare") => {}
         Some("apply-compute-patch") => return compute_patch::run(args),
+        Some("prepare-compute-binding") => return compute_binding::run(args),
         Some("apply-provider-patch") => return run_provider_patch(args),
         Some("review") => return review::run(args),
         Some("check-bindings") => return super::providers::binding_check::run(args),
+        Some("preflight") => return super::providers::preflight::run(args).await,
         Some("check-drain") => return super::providers::rollout::run(args).await,
         Some("check-reference") => return reference_check::run(args),
         Some("sign-reference") => return reference_signature::run(reference_signature::Action::Sign, args),

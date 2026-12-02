@@ -3,11 +3,17 @@ on:
   push:
     paths:
       - 'plugins/providers/inference/**'
+      - 'plugins/providers/compute/**'
+      - 'plugins/tools/media/**'
+      - 'scripts/compute_plugins.py'
       - 'scripts/provider_response_cleanup.test.mjs'
       - '.github/workflows/provider-plugins.yml'
   pull_request:
     paths:
       - 'plugins/providers/inference/**'
+      - 'plugins/providers/compute/**'
+      - 'plugins/tools/media/**'
+      - 'scripts/compute_plugins.py'
       - 'scripts/provider_response_cleanup.test.mjs'
       - '.github/workflows/provider-plugins.yml'
 
@@ -34,3 +40,14 @@ jobs:
         env:
           PLUGIN: ${{ matrix.plugin }}
         run: node --test --test-name-pattern "^$PLUGIN " scripts/provider_response_cleanup.test.mjs
+
+  compute:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate maintained compute plugin deployments
+        run: python3 -B scripts/compute_plugins.py --compose docker compose
+      - name: Verify image and video connector receipts
+        run: PYTHONPATH=plugins/tools/media python3 -B -m unittest discover -s plugins/providers/compute/diffusers

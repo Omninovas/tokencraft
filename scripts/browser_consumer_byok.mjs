@@ -216,9 +216,13 @@ try {
     assert.equal(artifactReads.length, 3);
     assert.equal(artifactReads[2].url, artifactReads[0].url);
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
+    assert.equal(await page.getByRole('region', { name: 'Provider data handling' }).count(), 0);
     await page.getByRole('link', { name: 'Open in Requests' }).click();
     const trace = page.getByRole('region', { name: 'Request trace' });
     await trace.getByText('0 TokenCraft credits · billed by fal', { exact: true }).waitFor();
+    const dataHandling = trace.getByRole('region', { name: 'Provider data handling' });
+    await dataHandling.getByText('us-east-1', { exact: true }).waitFor();
+    await dataHandling.getByText('text prompt', { exact: true }).waitFor();
     assert.equal(new URL(page.url()).searchParams.get('request_id'), requestId);
     assert.equal(await page.evaluate((value) => [localStorage, sessionStorage].some((store) =>
       Object.values(store).some((entry) => entry.includes(value))), secret), false);

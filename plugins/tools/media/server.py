@@ -115,12 +115,12 @@ class Worker:
 
 
 class Server(ThreadingHTTPServer):
-    def __init__(self, address, store: Store, worker: Worker, token: str):
+    def __init__(self, address, store: Store, worker: Worker, token: str, *, handler=None):
         self.store = store
         self.worker = worker
         self.authorization = ("Bearer " + token).encode("ascii")
         self.threads = BoundedSemaphore(16)
-        super().__init__(address, Handler)
+        super().__init__(address, handler or Handler)
 
     def process_request(self, request, client_address):
         if not self.threads.acquire(blocking=False):

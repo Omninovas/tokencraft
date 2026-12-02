@@ -1,0 +1,20 @@
+services:
+  vllm:
+    environment:
+      VLLM_API_KEY: "${TOKENCRAFT_LOCAL_CHAT_KEY_QWEN3:?Set TOKENCRAFT_LOCAL_CHAT_KEY_QWEN3}"
+      VLLM_NO_USAGE_STATS: "1"
+    ports:
+      - "127.0.0.1:4033:8000"
+    volumes:
+      - model-cache:/root/.cache/huggingface
+      - ./model.yaml:/etc/vllm/model.yaml:ro
+    shm_size: "2gb"
+    healthcheck:
+      test: [CMD, python3, -c, "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/health', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 10m
+
+volumes:
+  model-cache:

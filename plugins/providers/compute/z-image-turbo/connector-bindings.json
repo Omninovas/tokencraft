@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "bindings": [
+    {
+      "name": "z-image-turbo",
+      "revision": "v1",
+      "origin": "http://127.0.0.1:4034/",
+      "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_Z_IMAGE_TURBO",
+      "receipt_lookup": true
+    }
+  ]
+}

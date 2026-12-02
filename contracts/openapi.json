@@ -12017,8 +12017,22 @@
           "priority"
         ],
         "properties": {
+          "binding_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Digest of the binding configuration used by the serving worker."
+          },
           "cloud": {
             "type": "string"
+          },
+          "deployment_manifest_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Operator-reviewed deployment manifest associated with the target."
           },
           "home_cell": {
             "type": "string"
@@ -12050,6 +12064,16 @@
           "selection"
         ],
         "properties": {
+          "observed_manifest_sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "runtime_manifest_mismatch": {
+            "type": "boolean",
+            "description": "The serving endpoint reported a manifest that did not match the reviewed digest."
+          },
           "selection": {
             "$ref": "#/components/schemas/ComputeSelection"
           },

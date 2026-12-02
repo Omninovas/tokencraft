@@ -138,6 +138,15 @@ class Sources(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "home cell must match"):
                 load_config(settings)
 
+            binding_data = json.loads(bindings.read_text())
+            del binding_data["cell"]
+            bindings.write_text(json.dumps(binding_data))
+            cell["id"] = "dev-cell"
+            override["target"] = "primary"
+            settings.write_text(json.dumps(data))
+            with patch.dict(os.environ, {"FIXTURE_PROBE": PLUGIN_TOKEN}):
+                self.assertEqual(load_config(settings)["targets"][0]["cell"], "dev-cell")
+
     def test_remote_http_url_credentials_and_query_rejected(self):
         for url in ("http://private.example/ready", "https://a:b@example.test/ready",
                     "https://example.test/ready?secret=x", "https://example.test/ready#secret",

@@ -1,0 +1,5 @@
+{
+  "model": "Tongyi-MAI/Z-Image-Turbo",
+  "revision": "f332072aa78be7aecdf3ee76d5c247082da564a6",
+  "inference": {"num_inference_steps": 9, "guidance_scale": 0.0}
+}

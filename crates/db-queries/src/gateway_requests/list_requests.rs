@@ -56,7 +56,7 @@ SELECT r.id, r.project_id, r.client_ref, r.quote, r.created_at,
        p.accepted_at AS provider_accepted_at, p.queue_state AS provider_queue_state,
        p.result_observed_at AS provider_result_observed_at,
        CASE WHEN r.adapter IN ('fal_queue', 'kinovi_queue', 'connector_queue') AND p.accepted_at IS NOT NULL
-              AND p.upstream_handle IS NOT NULL AND p.error_code = 'provider_poll_deadline'
+              AND p.upstream_handle IS NOT NULL AND p.error_code IN ('provider_poll_deadline', 'provider_artifact_expired')
               AND p.recheck_requested_at IS NULL AND r.content_removed_at IS NULL
               AND (r.provider_credential_version IS NULL OR EXISTS (
                 SELECT 1 FROM gateway_provider_credentials c

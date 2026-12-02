@@ -57,7 +57,7 @@ pub(super) async fn schedule(
     match recheck_provider(&mut tx, scope, &request).await? {
         Recheck::Missing => return Err(ApiError::NotFound("request not found in this project".into())),
         Recheck::Ineligible => return Err(ApiError::Conflict(
-            "recheck requires a polling timeout within 24 hours, an available original credential, and no prior recheck".into(),
+            "recheck requires a polling timeout or expired result link within 24 hours, an available original credential, and no prior recheck".into(),
         )),
         Recheck::Scheduled => audit(
             &mut tx, &account, &auth.user.id, AuditEvent::GatewayProviderRecheckScheduled,

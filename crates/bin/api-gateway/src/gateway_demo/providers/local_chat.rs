@@ -16,12 +16,13 @@ mod tests;
 
 const CONFIG: &str = "TOKENCRAFT_LOCAL_CHAT_BINDINGS";
 const KEY_PREFIX: &str = "TOKENCRAFT_LOCAL_CHAT_KEY_";
-const MAX_BYTES: u64 = 16 * 1024;
+pub(in crate::gateway_demo) const MAX_BYTES: u64 = 16 * 1024;
 pub(in crate::gateway_demo) const MAX_BINDINGS: usize = 16;
+pub(in crate::gateway_demo) const DEFAULT_COMPUTE_CELL: &str = "dev-cell";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Config {
+pub(in crate::gateway_demo) struct Config {
     version: u32,
     cell: Option<String>,
     bindings: Vec<BindingConfig>,
@@ -96,7 +97,9 @@ fn parse(
         let name = name.to_owned();
         let binding = match entry {
             BindingConfig::Local(local) => local.build(),
-            BindingConfig::Compute(compute) => compute.build(config.cell.as_deref()),
+            BindingConfig::Compute(compute) => {
+                compute.build(config.cell.as_deref().unwrap_or(DEFAULT_COMPUTE_CELL))
+            }
         }.with_context(|| format!("configure chat binding {name}"))?;
         bindings.insert(name, binding);
     }

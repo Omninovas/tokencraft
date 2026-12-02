@@ -38,6 +38,9 @@ class ConsoleFixture(BaseHTTPRequestHandler):
 
     def do_GET(self):
         route = urlsplit(self.path).path
+        if self.server.static_only and (route.startswith("/v1/") or route in {"/ready", "/openapi.json"}):
+            self.send_error(404)
+            return
         status = 200
         content_type = "application/json"
         headers = {}
@@ -54,8 +57,7 @@ class ConsoleFixture(BaseHTTPRequestHandler):
             data = (ROOT / ASSETS[route]).read_bytes()
         elif route == "/release.json":
             headers = self.server.release_headers
-            data = json.dumps({"source_revision": REVISION, "index_sha256": sha256(CONSOLE_HTML).hexdigest(),
-                               "assets_sha256": self.server.console_digests}).encode()
+            data = json.dumps(self.server.release_manifest).encode()
         elif route in self.server.console_assets:
             status, content_type, data = self.server.console_assets[route]
             headers["Content-Encoding"] = "gzip"
@@ -65,6 +67,9 @@ class ConsoleFixture(BaseHTTPRequestHandler):
             headers = {"Cache-Control": "private, no-store"}
             if route == "/v1/auth/me" and self.server.session_age is not None:
                 headers["Age"] = self.server.session_age
+            if self.server.cors_origin and self.headers.get("Origin") == self.server.cors_origin:
+                headers.update({"Access-Control-Allow-Origin": self.server.cors_origin,
+                                "Access-Control-Allow-Credentials": "true"})
             data = b'{"error":{"code":"unauthorized"}}'
         else:
             self.send_error(404)
@@ -84,7 +89,8 @@ class ConsoleFixture(BaseHTTPRequestHandler):
 
 def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_session_age=None,
                  console_route_revisions=None, console_html=CONSOLE_HTML, console_type="text/html; charset=utf-8",
-                 release_headers=None, asset_responses=None, asset_digests=None, build_manifest=None):
+                 release_headers=None, asset_responses=None, asset_digests=None, build_manifest=None,
+                 separate_api=False, cross_origin_allowed=True, stamped_api_origin=None):
     with ExitStack() as stack:
         servers = []
         for responses in (console_ready, gateway_ready):
@@ -94,6 +100,8 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
             server.session_age = console_session_age if not servers else None
             server.route_revisions = (console_route_revisions or {}) if not servers else {}
             server.gateway_origin = bool(servers)
+            server.static_only = separate_api and not server.gateway_origin
+            server.cors_origin = None
             server.default_revision = revision
             server.console_html = console_html
             server.console_type = console_type
@@ -102,7 +110,17 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
             server.release_headers = {"Cache-Control": "no-store"} if release_headers is None else release_headers
             servers.append(server)
         origins = [f"http://127.0.0.1:{server.server_port}" for server in servers]
-        args = ["bash", str(ROOT / "scripts/smoke_hosted_console.sh"), *origins]
+        manifest = {"source_revision": REVISION, "index_sha256": sha256(CONSOLE_HTML).hexdigest(),
+                    "assets_sha256": servers[0].console_digests}
+        args = ["bash", str(ROOT / "scripts/smoke_hosted_console.sh")]
+        if separate_api:
+            args.append("--separate-api")
+            manifest["api_origin"] = stamped_api_origin or origins[1]
+            build_manifest = manifest
+            if cross_origin_allowed:
+                servers[1].cors_origin = origins[0]
+        servers[0].release_manifest = manifest
+        args.extend(origins)
         if revision is not None:
             args.append(revision)
         if build_manifest is not None:
@@ -143,6 +161,18 @@ class HostedConsoleReadinessTest(unittest.TestCase):
         observed, calls = release_gate([(True, {})], [(True, {})], revision=None)
         self.assertEqual(observed.returncode, 0, observed.stderr)
         self.assertEqual(calls, [1, 1])
+
+    def test_checks_separate_api_origin_and_credentialed_cors_without_a_console_proxy(self):
+        ready = [(True, self.fresh)]
+        good, calls = release_gate(ready, ready, separate_api=True)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(calls, [0, 1])
+        no_cors, _ = release_gate(ready, ready, separate_api=True, cross_origin_allowed=False)
+        self.assertEqual(no_cors.returncode, 1, no_cors.stderr)
+        self.assertIn("must allow credentialed requests", no_cors.stderr)
+        wrong_api, _ = release_gate(ready, ready, separate_api=True, stamped_api_origin="https://other.example")
+        self.assertEqual(wrong_api.returncode, 1, wrong_api.stderr)
+        self.assertIn("must name the separate gateway origin", wrong_api.stderr)
 
     def test_cached_session_denial_fails_even_with_non_storable_policy(self):
         observed, _ = release_gate([(True, self.fresh)], [(True, self.fresh)], console_session_age="30")

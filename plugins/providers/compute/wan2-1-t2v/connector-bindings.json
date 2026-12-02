@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "bindings": [
+    {
+      "name": "wan2-1-t2v",
+      "revision": "v1",
+      "origin": "http://127.0.0.1:4035/",
+      "token_env": "TOKENCRAFT_CONNECTOR_TOKEN_WAN2_1_T2V",
+      "receipt_lookup": true
+    }
+  ]
+}

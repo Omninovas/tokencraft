@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { AudioLines, Box, Check, ChevronDown, Database, GitBranch, Github, Globe, Image, KeyRound, ListTree, MessageSquare, Pause, Play, Terminal, Video, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, AudioLines, Box, Check, ChevronDown, Database, GitBranch, Github, Globe, Image, KeyRound, ListTree, MessageSquare, Pause, Play, Terminal, Video, type LucideIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Container } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { getStartedPath } from "@/lib/onboarding";
+import { useTheme } from "@/lib/theme";
 import "./landing.css";
 
 const catalogLinks = [
@@ -80,10 +81,14 @@ const minimumRating = 8;
 
 export default function Landing() {
   const { user } = useAuth();
+  const { mode } = useTheme();
   const start = getStartedPath(Boolean(user));
   const agent = getStartedPath(Boolean(user), true);
   const page = useRef<HTMLDivElement>(null);
   const [prismPaused, setPrismPaused] = useState(false);
+  const prismImage = mode === "dark"
+    ? "/brand/tokencraft-hero-centered-prism.webp"
+    : "/brand/tokencraft-hero-centered-prism-light.webp";
   const prismAction = prismPaused ? "Resume prism animation" : "Pause prism animation";
   const PrismIcon = prismPaused ? Play : Pause;
 
@@ -119,15 +124,30 @@ export default function Landing() {
       observer.disconnect();
       document.removeEventListener("visibilitychange", updateTabVisibility);
     };
-  }, []);
+  }, [prismImage]);
 
   return (
     <div className="landing-page" ref={page}>
       <section className="landing-hero" aria-labelledby="landing-title">
-        <div className="landing-hero-art" data-motion-paused={prismPaused ? "" : undefined}>
+        <Container className="landing-hero-content">
+          <p className="landing-kicker">The open-source AI gateway</p>
+          <h1 id="landing-title">The right AI for <span>what you need.</span></h1>
+          <p className="landing-hero-description">
+            One integration for text, images, video, audio and 3D. Route requests across connected models and providers using your workload and routing policy.
+          </p>
+          <div className="landing-actions">
+            <Link to={start} className="landing-button landing-button-solid"><KeyRound size={18} aria-hidden /> Get API key</Link>
+            <Link to="/models" className="landing-button landing-button-outline">Explore models</Link>
+          </div>
+        </Container>
+        <div
+          key={prismImage}
+          className="landing-hero-art"
+          data-motion-paused={prismPaused ? "" : undefined}
+        >
           <img
             className="landing-hero-image"
-            src="/brand/tokencraft-hero-centered-prism.webp"
+            src={prismImage}
             alt="A centered diamond prism in a square amber-glass frame fans one beam into four copper rays."
             width={1536}
             height={1024}
@@ -154,17 +174,6 @@ export default function Landing() {
         >
           <PrismIcon size={17} strokeWidth={1.85} aria-hidden />
         </button>
-        <Container className="landing-hero-content">
-          <p className="landing-kicker">The open-source AI gateway</p>
-          <h1 id="landing-title">The right AI for <span>what you need.</span></h1>
-          <p className="landing-hero-description">
-            One integration for text, images, video, audio and 3D. Route requests across connected models and providers using your workload and routing policy.
-          </p>
-          <div className="landing-actions">
-            <Link to={start} className="landing-button landing-button-primary"><KeyRound size={18} aria-hidden /> Get API key</Link>
-            <Link to="/models" className="landing-button landing-button-secondary">Explore models</Link>
-          </div>
-        </Container>
       </section>
 
       <section id="how-routing-works" className="landing-section" aria-labelledby="landing-routing-title">
@@ -194,7 +203,10 @@ export default function Landing() {
             {catalogLinks.map(({ icon: Icon, title, body, to }) => (
               <li key={title}>
                 <Link to={to}>
-                  <span className="landing-icon"><Icon size={21} strokeWidth={1.65} aria-hidden /></span>
+                  <div className="landing-catalog-card-header">
+                    <span className="landing-icon"><Icon size={21} strokeWidth={1.65} aria-hidden /></span>
+                    <ArrowUpRight size={17} aria-hidden />
+                  </div>
                   <div><h3>{title}</h3><p>{body}</p></div>
                 </Link>
               </li>

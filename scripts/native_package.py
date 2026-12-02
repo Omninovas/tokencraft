@@ -23,6 +23,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import ProxyHandler, Request, build_opener
 
+from compute_plugins import plugin_files, verify_plugins
 from postgres_tools import postgres_bin
 from smoke_native_backup import defer_workflow, packaged_delivery_tool, prepare_webhook, prepare_workflow, verify_backup
 from smoke_workflow_contract import call, provision, webhook_receiver
@@ -52,7 +53,7 @@ MEDIA_FILES = (
 OPERATIONS = "deploy/monitoring"
 OPERATIONS_FILES = (
     "README.md", "autoscaling_snapshot.py", "history.py", "install.sql", "monitor.py",
-    "plugin_traffic.py", "prometheus.example.yml", "settings.compute.example.json",
+    "plugin_traffic.py", "preflight.py", "prometheus.example.yml", "settings.compute.example.json",
     "settings.example.json", "sources.py", "tokencraft-monitor.rules.yml",
     "tokencraft-monitor.service", "web/console.css", "web/console.js", "web/index.html",
     "web/tokencraft-mark.png",
@@ -62,7 +63,7 @@ SUPPORT_FILES = (
     "docs/README.md", "docs/api-contracts.md", "docs/api-schema.md", "docs/capacity.md", "docs/cost-reconciliation.md",
     "docs/setup.md", "docs/quickstart.md", "docs/deployment.md", "docs/commerce.md", "docs/workflows.md", "docs/media-tools.md",
     "docs/provider-connectors.md", "docs/consumer-provider-connections.md", "docs/customer-data.md", "docs/event-archives.md",
-    "docs/chat-history.md", "docs/request-diagnostics.md", "docs/provider-mapping.md",
+    "docs/chat-history.md", "docs/request-diagnostics.md", "docs/provider-mapping.md", "docs/open-weight-compute.md",
     "examples/connector/catalog.json", "examples/connector/bindings.json", "examples/connector/smoke.sh",
     "examples/connector/quickstart.sh", "sdk/rust/examples/first_image.rs", "sdk/typescript/examples/first-image.mts",
     "examples/mapping/example-image.map.json", "examples/mapping/request.json", "examples/mapping/response.json",
@@ -73,11 +74,17 @@ SUPPORT_FILES = (
     "scripts/smoke_hosted_console.sh", "scripts/smoke_authenticated_gateway.py", "scripts/console_security_headers.mjs",
     "deploy/postgres/grant-runtime.sql", "deploy/postgres/grant-checkout.sql",
     "deploy/postgres/grant-example-connector.sql", "deploy/haproxy/cell-api.cfg",
+    "deploy/haproxy/organization-router.cfg",
     "deploy/autoscaling/collect.py", "deploy/autoscaling/controller.py", "deploy/autoscaling/signals.sql",
     "plugins/providers/README.md", f"{INFERENCE}/README.md", "plugins/providers/compute/README.md",
     "plugins/providers/payment/README.md",
     "plugins/providers/compute/examples/two-target-chat/catalog.json",
     "plugins/providers/compute/examples/two-target-chat/chat-bindings.json",
+    "plugins/providers/compute/diffusers/README.md",
+    "plugins/providers/compute/diffusers/Dockerfile",
+    "plugins/providers/compute/diffusers/requirements.txt",
+    "plugins/providers/compute/diffusers/connector.py",
+    "plugins/providers/compute/diffusers/pipelines.py",
     *(f"{INFERENCE}/{provider}/{name}" for provider, files in PLUGIN_FILES.items() for name in (*PLUGIN_COMMON, *files)),
     *(f"{OPERATIONS}/{name}" for name in OPERATIONS_FILES),
     *(f"{MEDIA_WORKER}/{name}" for name in MEDIA_FILES),
@@ -88,15 +95,20 @@ def package_assets():
     """Map archive paths to their source files."""
     return {
         **{relative: ROOT / relative for relative in SUPPORT_FILES},
+        **{relative.as_posix(): ROOT / relative for relative in plugin_files(ROOT)},
         "README.md": ROOT / "docs/native-package.md",
         PRIMITIVE_CONTRACT: ROOT / PRIMITIVE_SOURCE,
     }
 
 
 def check_package_inputs():
+    try:
+        assets = package_assets()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise SystemExit(f"Invalid compute plugin catalog: {error}") from error
     missing = sorted({
         path.relative_to(ROOT).as_posix()
-        for path in package_assets().values()
+        for path in assets.values()
         if not path.is_file()
     })
     if missing:
@@ -258,8 +270,8 @@ def verify_migrations(package, state, pg_bin, db_port, env):
 
 def verify_documentation(package):
     """Check relative inline links in the guides shipped with the native archive."""
-    documents = ("README.md", *(path for path in SUPPORT_FILES if path.endswith(".md")))
-    for path in documents:
+    paths = (*map(Path, SUPPORT_FILES), *plugin_files(package))
+    for path in (Path("README.md"), *(path for path in paths if path.suffix == ".md")):
         document = package / path
         for link in re.findall(r"\]\(([^()\s]+)\)", document.read_text(encoding="utf-8")):
             url = urlsplit(link)
@@ -359,6 +371,7 @@ def smoke_package(archive, name, pg_bin, *, sdk_quickstarts=False, offline=False
         revision = manifest["source_revision"]
         verify_binary_versions(package, manifest["version"], revision)
         verify_documentation(package.resolve())
+        verify_plugins(package, gateway=package / "bin/api-gateway")
         plugin_args = [argument for provider in PLUGIN_FILES
                        for argument in ("--plugin-catalog", package / INFERENCE / provider / "catalog.example.json")]
         run([package / "bin/api-gateway", "catalog", "check-reference", "--reference", package / REFERENCE_CATALOG,

@@ -1,8 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+separate_api=0
+if [[ ${1:-} == --separate-api ]]; then
+  separate_api=1
+  shift
+fi
 if (( $# < 2 || $# > 4 )); then
-  echo "Usage: bash scripts/smoke_hosted_console.sh CONSOLE_ORIGIN GATEWAY_ORIGIN [SOURCE_REVISION [BUILD_MANIFEST]]" >&2
+  echo "Usage: bash scripts/smoke_hosted_console.sh [--separate-api] CONSOLE_ORIGIN GATEWAY_ORIGIN [SOURCE_REVISION [BUILD_MANIFEST]]" >&2
+  exit 2
+fi
+if (( separate_api && $# != 4 )); then
+  echo "--separate-api requires the source revision and hosted console build manifest." >&2
   exit 2
 fi
 console=${1%/}
@@ -143,6 +152,21 @@ check_session_cache_policy() {
   printf 'PASS %s session cache policy\n' "$target"
 }
 
+check_separate_origin() {
+  if ! request application/json --header "Origin: $console" --output /dev/null --dump-header - \
+    -- "$gateway/v1/auth/me" | awk -v origin="$console" '
+      { sub(/\r$/, "") }
+      /^HTTP\// { status = ($2 == 401); allow = credentials = 0 }
+      tolower($1) == "access-control-allow-origin:" { allow += ($2 == origin) }
+      tolower($1) == "access-control-allow-credentials:" { credentials += ($2 == "true") }
+      END { exit !(status && allow == 1 && credentials == 1) }
+    '; then
+    echo "FAIL gateway must allow credentialed requests from the console origin" >&2
+    return 1
+  fi
+  printf 'PASS gateway credentialed console origin\n'
+}
+
 check_console_asset() {
   local path=$1 expected=$2 accept content_type observed
   local body="$probe_work/${path##*/}" headers="$probe_work/${path##*/}.headers"
@@ -209,6 +233,10 @@ check_console_release() {
     printf 'FAIL console /release.json must match the manifest from the release build\n' >&2
     return 1
   fi
+  if (( separate_api )) && ! jq -e --arg gateway "$gateway" '.api_origin == $gateway' "$probe_body" >/dev/null; then
+    echo "FAIL console /release.json must name the separate gateway origin" >&2
+    return 1
+  fi
   if ! jq -er '
     .assets_sha256 | select(type == "object" and length > 0 and length <= 512) | to_entries
     | select(all(.[]; (.key | test("\\Aassets/[A-Za-z0-9_.-]+\\.(js|css)\\z"))
@@ -245,26 +273,30 @@ check_console_release() {
 
 result=0
 if [[ -n "$revision" ]]; then
-  check_release_ready "$console" console || result=1
   check_release_ready "$gateway" gateway || result=1
+  if (( ! separate_api )); then check_release_ready "$console" console || result=1; fi
 else
   check "$console" console ready 'report the gateway ready' "" jq -es 'length == 1 and .[0].ready == true' || result=1
   check "$gateway" gateway ready 'report ready' "" jq -es 'length == 1 and .[0].ready == true' || result=1
 fi
 check "$gateway" gateway openapi.json 'match the release OpenAPI contract' "$revision" matches_contract || result=1
-check "$console" console openapi.json 'serve the release OpenAPI contract' "" matches_contract || result=1
 check "$console" console docs/openapi.json 'serve the release OpenAPI contract' "" matches_contract || result=1
 check "$gateway" gateway v1/schemas/primitives 'match the release connector primitive registry' "$revision" \
-  cmp -s "$primitives" - || result=1
-check "$console" console v1/schemas/primitives 'proxy the release connector primitive registry' "$revision" \
   cmp -s "$primitives" - || result=1
 check "$console" console catalog/artcraft-v1.json 'match the release ArtCraft catalog bytes' "" \
   cmp -s "$root/catalog/artcraft-v1.json" - || result=1
 check_rate_limit_route "$gateway" gateway || result=1
-check_rate_limit_route "$console" console || result=1
+if (( separate_api )); then
+  check_separate_origin || result=1
+else
+  check "$console" console openapi.json 'serve the release OpenAPI contract' "" matches_contract || result=1
+  check "$console" console v1/schemas/primitives 'proxy the release connector primitive registry' "$revision" \
+    cmp -s "$primitives" - || result=1
+  check_rate_limit_route "$console" console || result=1
+fi
 if [[ -n "$revision" ]]; then
   check_session_cache_policy "$gateway" gateway || result=1
-  check_session_cache_policy "$console" console || result=1
+  if (( ! separate_api )); then check_session_cache_policy "$console" console || result=1; fi
   check_console_release || result=1
 fi
 exit "$result"

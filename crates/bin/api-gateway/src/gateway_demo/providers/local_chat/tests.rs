@@ -54,6 +54,11 @@ fn binding(config: &Value) -> anyhow::Result<Binding<ChatClient>> {
 fn compute_topology_is_canonical_and_placement_is_checked() {
     let mut settings = config(target("a", 9001, 10), target("b", 9002, 20));
     let original = binding(&settings).unwrap().digest;
+    settings.as_object_mut().unwrap().remove("cell");
+    assert_eq!(original, binding(&settings).unwrap().digest);
+    settings["cell"] = json!(" ");
+    assert!(binding(&settings).is_err());
+    settings["cell"] = json!("dev-cell");
     settings["bindings"][0]["targets"]
         .as_array_mut()
         .unwrap()

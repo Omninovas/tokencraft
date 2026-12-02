@@ -12,6 +12,7 @@ node_modules
 dist
 *.tsbuildinfo
 .vercel/
+.wrangler/
 .tokencraft-core/
 .tokencraft-demo/
 .tokencraft-workflows/

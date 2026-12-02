@@ -506,6 +506,7 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
             "id": f"fal_{mode}", "provider": "fal", "model": IMAGE["model"], "adapter": "connector_queue",
             "local_binding": mode, "upstream_model": "fal-ai/flux/dev",
             "pricing": {"kind": "image", "usd_nanos_per_image": ESTIMATE, "aspect_ratios": ["1:1"]},
+            "data_handling": {"processing_regions": ["us-east-1"], "retention_seconds": 3600},
         } for mode in ("connected", "managed")]
         offers.append({
             "id": "chat_byok", "provider": CHAT_BYOK["provider"], "model": CHAT["model"],

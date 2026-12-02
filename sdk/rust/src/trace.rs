@@ -69,6 +69,9 @@ pub struct TraceProviderAttempt {
 pub struct ComputeTargetAttempt {
     pub step_id: String,
     pub selection: ComputeSelection,
+    pub observed_manifest_sha256: Option<String>,
+    #[serde(default)]
+    pub runtime_manifest_mismatch: bool,
 }
 
 /// Placement declared in the gateway's configured target.
@@ -81,6 +84,8 @@ pub struct ComputeSelection {
     pub region: String,
     pub zone: String,
     pub priority: u8,
+    pub binding_sha256: Option<String>,
+    pub deployment_manifest_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

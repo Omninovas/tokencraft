@@ -5,7 +5,7 @@ use db_queries::gateway_requests::compute_attempts::{
 };
 use ids::GatewayRequestId;
 
-use crate::gateway_demo::compute_evidence::ComputeResponse;
+use crate::gateway_demo::compute_evidence::{ComputeResponse, DEPLOYMENT_MANIFEST_HEADER};
 
 use super::super::local_chat::compute::{ComputeStack, Target};
 use super::{ChatDispatch, ComputeOutcome, SubmitOutcome};
@@ -77,12 +77,28 @@ impl<'a> ComputeTrace<'a> {
 }
 
 impl Attempt<'_> {
-    pub(super) async fn record(self, outcome: ComputeOutcome, http_status: Option<u16>) {
+    pub(super) async fn record(self, outcome: ComputeOutcome, response: Option<&reqwest::Response>) {
         self.target.record(self.stack, outcome);
         if let Some(stored) = self.stored {
+            // Only persist a digest already approved in the binding. An arbitrary header could contain a secret.
+            let mut observed_manifest_sha256 = None;
+            let mut runtime_manifest_mismatch = false;
+            if let (Some(expected), Some(response)) = (self.target.deployment_manifest(), response) {
+                let values = response.headers().get_all(DEPLOYMENT_MANIFEST_HEADER);
+                let mut values = values.iter();
+                if let Some(value) = values.next() {
+                    if value.as_bytes() == expected.as_bytes() && values.next().is_none() {
+                        observed_manifest_sha256 = Some(expected.to_owned());
+                    } else {
+                        runtime_manifest_mismatch = true;
+                    }
+                }
+            }
             let Ok(result) = serde_json::to_value(ComputeResponse {
                 status: outcome,
-                http_status,
+                http_status: response.map(|response| response.status().as_u16()),
+                observed_manifest_sha256,
+                runtime_manifest_mismatch,
             }) else {
                 return;
             };

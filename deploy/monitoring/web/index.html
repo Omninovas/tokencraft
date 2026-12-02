@@ -115,6 +115,16 @@
             </div>
             <div class="table" id="targets"></div>
           </section>
+          <section id="preflight" class="panel" aria-labelledby="preflight-title" hidden>
+            <div class="panel-heading">
+              <div><h2 id="preflight-title">Compute preflight</h2><p class="caption" id="preflight-status" role="status"></p></div>
+              <div class="filters">
+                <label for="preflight-job">Check</label><select id="preflight-job"></select>
+                <button id="preflight-run" type="button">Run preflight</button>
+              </div>
+            </div>
+            <div id="preflight-results" class="table"></div>
+          </section>
           <section class="panel" aria-labelledby="processing-title">
             <div class="panel-heading"><div><h2 id="processing-title">Provider processing</h2><p class="caption">Admissions in the last 15 minutes</p></div></div>
             <div class="table" id="providers"></div>

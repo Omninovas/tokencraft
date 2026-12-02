@@ -20,7 +20,7 @@ Accept an invitation with a session for the addressed email. Send the short code
 
 Email verification links apply to the address active when the link was requested. An address change clears verification and expires outstanding links. Request a fresh link after changing your email. When you request another link, use the most recently issued one.
 
-Password-reset links stop working when the email or password changes, including after another reset succeeds. A successful reset ends every existing session when `logout_other_sessions` is true. Links issued before the identity-binding upgrade require a fresh request.
+Password-reset links stop working when the email or password changes, including after another reset succeeds. A successful reset ends every existing session when `logout_other_sessions` is true.
 
 Email and password changes, login-method changes, and device revocations recheck the acting session inside the write transaction. If the session ends while the change is waiting to write, the request returns `401` without applying the change.
 

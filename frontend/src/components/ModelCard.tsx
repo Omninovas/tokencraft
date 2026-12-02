@@ -20,7 +20,7 @@ export function ModelCard({
 }) {
   return (
     <Link to={`/models/${model.slug}`} className="group block rounded-2xl focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
-      <Card className="flex h-full flex-col gap-3 p-4 group-hover:border-brand/55 group-hover:shadow-md motion-safe:transition motion-safe:duration-200 motion-safe:group-hover:-translate-y-0.5">
+      <Card className="flex h-full flex-col gap-3 p-4 group-hover:border-brand/55 group-hover:bg-bg motion-safe:transition-colors">
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
             <ModelIcon model={model} />

@@ -27,88 +27,39 @@ The default process runs the API and workers together. Set `TOKENCRAFT_PROCESS_R
 
 Each worker process advances up to two workflow runs at a time and processes deadlines and retention cleanup independently. PostgreSQL leases and admission limits continue to apply across all replicas.
 
+A single deployment can use direct ingress and omit the cell ID. Chat compute pools then use `dev-cell`.
+
 ## Roll out compatible database changes
 
-Deploy a gateway that supports migration overlap on the current schema before applying a newer migration. Each process checks the version, success flag, and checksum of every migration embedded in its binary. A newer binary becomes ready once its migrations are applied. An older binary can stay ready only if every later applied migration declares compatibility with its schema version.
+Use the target build's migration CLI. Apply additive migrations during a rolling deployment only if every pending migration declares support for the deployed API and worker schema in `public.gateway_schema_compatibility`. Record `migration_version` and `oldest_gateway_schema` in the same transaction as the migration, after testing the oldest supported binaries against the changed schema. Review index builds and backfills for table locks and schedule a maintenance window when writes could be blocked. Use a coordinated cutover for incompatible changes.
 
-Migration 77 adds workflow operations indexes and creates the compatibility table with schema 76 as its oldest supported gateway. In the same transaction it gives the current migration ledger readers read access to the new table. Schema 76 API and worker processes can stay online while you migrate and roll out schema 77. The index builds block writes to the workflow runs table until the migration commits. Duration depends on table size and concurrent work.
-
-Add each later declaration in the same transaction as the additive migration. For a migration 78 reviewed against schema 77 binaries, include the following SQL.
-
-```sql
-INSERT INTO public.gateway_schema_compatibility
-    (migration_version, oldest_gateway_schema)
-VALUES (78, 77);
-```
-
-Later compatible migrations add their own rows. Keep the table writable only by trusted migration operators and readable by gateway roles. Verify the oldest supported API and worker against the changed schema, including writes and in-flight requests, before declaring compatibility. For a breaking change, drain the affected binaries before applying it or use separate additive and cleanup migrations. Missing declarations, unsuccessful migrations, and mismatched embedded checksums all fail readiness.
-
-Migration 143 adds a partial index for newest-first request history filtered by the admitting credential. It supports overlap with schema 142 gateways. The index build blocks writes to `gateway_requests` until the migration commits. Allow for that write pause based on the size of the table. The date-window index continues to serve Usage reports.
-
-Use a coordinated drain and restart for migration 144. It allows draft workflow tests to record their client references and updates the gateway's activity queries to recognize their children. Upgrade all API and worker replicas before resuming admissions. The constraint change locks `workflow_runs` until the migration commits.
-
-Migration 145 adds planner statistics for request lifecycle and adapter filters. It collects them during migration so PostgreSQL can use them immediately when planning claims. The migration allows concurrent request writes, and schema-144 gateways can overlap during rollout.
-
-Migration 146 indexes project history for failed, canceled, and unconfirmed requests. Schema-145 gateways and workers can overlap after the migration commits. Apply it in a planned migration window because building the index blocks writes to the request table while allowing reads.
-
-Migration 148 adds upload tracking and an archive purge schedule to retained content. It takes a short exclusive lock on `gateway_content_history`. Migration 149 builds the queue index separately, allowing reads while writes pause. Schema-147 APIs and workers can overlap after both migrations. Keep at least one schema-148 worker running for each active bucket target until removals with unresolved uploads finish. After a rollback to schema-147 workers, those removals stay hidden and their storage cleanup resumes when a schema-148 worker returns.
-
-The scoped gateway requires a writable PostgreSQL primary at startup. The database probe checks whether the session is writable on the primary. When a probe finds a read-only connection or an incompatible schema, workers pause new provider claims, webhook deliveries, archive work, and scheduled cleanup. Work already started can finish under its existing lease. The next successful probe lets workers resume from durable state on their normal schedule.
-
-The API checks the same database and schema state before handling operational requests, including direct calls that bypass ingress. During a pause it returns HTTP `503` with `Retry-After: 5`. Clients can retry a submission with the same body and idempotency key. The Rust and TypeScript SDKs offer opt-in submission retries and honor the retry hint when polling. The public health, readiness, and API contract endpoints remain reachable for diagnosis.
+A gateway needs a writable PostgreSQL primary and a compatible schema. If either check fails after startup, workers pause new background work while work already started can finish under its existing lease. Operational API requests return `503` with `Retry-After: 5` until the checks pass again. Retry submissions with the same body and idempotency key. Health, readiness, and contract endpoints remain reachable for diagnosis.
 
 ### Check the database before rollout
 
-Run `admin-cli schema-status` from the target build using the gateway runtime role and the deployment's verified database connection. The command checks the public migration ledger in a read-only transaction. It exits successfully when the recorded migrations are compatible with the target build and exits nonzero when they need operator action. Recheck after applying migrations and runtime grants.
+Run `admin-cli schema-status` from the target build using the gateway runtime role and the deployment's verified database connection. It reads the migration ledger and reports the binary schema, the database schema when present, and any pending versions. It exits successfully for compatible states. Recheck after applying migrations and runtime grants.
 
 | Status | Meaning |
 | --- | --- |
 | `current` | The applied migrations match the target build. |
 | `forward_compatible` | The build's migrations match and every later migration explicitly allows it. |
-| `upgrade_required` | The applied migrations match a prefix of the target build. The command lists the pending versions. Follow the cutover or rolling procedure before starting the new fleet. |
-| `diverged` | The recorded history has a gap, a failed migration, or a checksum mismatch. Verify the release history before running migrations. |
-| `incompatible_newer` | One or more later migrations failed or lack a compatibility declaration for this build. Use the matching image or restore the prior recovery point before rolling back. |
+| `upgrade_required` | The applied migrations match a prefix of the target build. Follow the cutover or rolling procedure before starting the new fleet. |
+| `diverged` | The ledger has a gap, a failed migration, or a checksum mismatch. Check the database and matching build before migrating. |
+| `incompatible_newer` | A later migration failed or lacks a compatibility declaration for this build. Use the matching image or restore the prior recovery point before rolling back. |
 | `empty` | The public schema has no ledger or application objects. |
 | `unmanaged` | The public schema has objects without a TokenCraft ledger. Verify the database connection before proceeding. |
 
 ### Cut over without schema overlap
 
-1. Pause new submissions while the old API still serves status and results. Use the [cell admission control](#pause-new-admissions-in-a-cell) on schema 88 or later. For earlier fleets, apply the pause at ingress. Let active provider jobs and deliveries drain, then stop the old API and workers so the backup captures a stable recovery point.
-2. Retain the old image and deployment configuration. Back up PostgreSQL and record the corresponding recovery points for artifact storage, connector job state, and retained keys. Verify that the backup can be restored to a separate database before depending on it.
-3. Keep ingress paused and the new fleet stopped while applying the target image's migrations. Use `admin-cli migrate --pause-admissions` on schema 88 or later and `admin-cli migrate` on earlier releases. Reapply [runtime grants](#separate-migration-and-runtime-roles) and run `admin-cli schema-status` as the runtime role. On schema 88 or later, run `admin-cli admissions status --expect paused` with the same role and wait for it to succeed before starting the new fleet. Run the [public and read-only authenticated checks](#run-behind-an-https-ingress), then resume the database gate if active and lift the ingress pause.
-4. If recovery is needed, start the old image against the separately restored database and verify the original request and artifact before switching traffic. Preserve the upgraded database and reconcile any writes accepted after the backup before resuming admissions on the restored database.
-
-A schema-70 fleet can move directly to schema 90 in one coordinated cutover. Apply all pending migrations with the target build, then reapply the runtime grants before restarting the fleet.
-
-Deploy client-bound quote signing to the API replicas together. Refresh unused quotes issued before the upgrade. Requests already admitted replay with their original quote, payload, and idempotency key.
-
-Use a drain and restart for the schema 64 to 70 upgrade and upgrades from schema 70, 74, or 75 to schema 76 or 77. Migrations 71 through 74 add the workflow tables, migration 75 adds app-scoped terminal events, and migration 76 adds workflow budget reservations. Reapply the runtime grants after migrating. If you enable [Workflows](workflows.md), set the same persistent workflow key on both roles and verify a draft run and a published run with a scoped app key. Verify a signed terminal event when workflow webhook delivery is enabled.
-
-Use the same drain and restart when moving to schema 78. It adds a separate encrypted attachment for queued workflow first frames. The new worker can still read inline frames queued by earlier versions. Reapply the runtime grants before starting the new fleet.
-
-Migration 79 adds the active workflow deadline index and supports overlap with schema-78 API and worker binaries. The index build pauses writes to the workflow runs table until it commits. On the new worker, deadline processing uses batches of up to 64 overdue runs and works while execution slots are busy. A row held by another transaction is picked up after that transaction releases it.
-
-Use a coordinated drain and restart when moving to schema 80. Published workflows can supply a customer reference, and workers store it on each child alongside the application budget identity. Upgrade all API servers and workers in the cell before reopening admissions. The migration adds an application spending index to the request table.
-
-Migration 81 adds an optional customer reference to new terminal workflow webhook events. Schema-80 API and worker binaries can overlap with the new fleet. Existing queued deliveries keep their original payload bytes and runtime grants carry forward.
-
-Migration 82 indexes successful requests for scoped latency baselines. Schema-81 API and worker binaries can overlap with the new fleet after the index commits. The index build pauses writes to the request table, so apply it during the planned cutover window.
-
-Migration 83 indexes recent terminal media outcomes by scope and workload. Schema-82 gateway binaries can overlap after the index commits. Apply it during the cutover window because the index build pauses writes to the request table.
-
-Migration 84 aligns the database's WAV limit with the connector's 8 MiB limit. Schema-83 binaries can overlap after it commits. Apply it during the cutover window because validating the replacement constraint locks the artifact table.
-
-Migration 85 includes the optional client reference in newly queued native request webhooks. Schema-84 binaries can overlap with the new fleet. Existing deliveries keep their original event IDs and payload bytes, and runtime grants carry forward.
-
-Migration 86 adds the read-only provider work sampler and supports overlap with schema-85 binaries. Reapply the Operations SQL after migration. Start the updated collectors after the probed workers report binding digests for all three provider lanes.
-
-Migration 87 adds a receipt digest for recoverable webhook key rotations. Schema-86 workers can overlap with the new fleet, and queued event bytes remain intact. Workers use the active signing key and the overlapping key when applicable. Upgrade the API replicas before enabling the new rotation action in the console.
+1. Pause submissions at ingress and use [cell admission control](#pause-new-admissions-in-a-cell) while the old API still serves status and results. Drain active work and deliveries, then stop the API and workers before taking a backup.
+2. Retain the old image and deployment configuration. Back up PostgreSQL and record the corresponding recovery points for artifact storage, connector state, and retained keys. Verify that the backup can be restored to a separate database.
+3. With ingress paused and the fleet stopped, run `admin-cli migrate --pause-admissions` from the target image. Reapply [runtime grants](#separate-migration-and-runtime-roles). Check `admin-cli schema-status` and `admin-cli admissions status --expect paused` as the runtime role before starting the new fleet.
+4. Run the [public and read-only authenticated checks](#run-behind-an-https-ingress) and verify that a saved receipt and its result are still readable. Resume cell admissions, then lift the ingress pause.
+5. For rollback, start the prior image against the separately restored database and verify the saved receipt and artifact before switching traffic. Preserve the upgraded database and reconcile any writes accepted after the backup before resuming admissions on the restored database.
 
 ### Pause new admissions in a cell
 
-Schema 88 adds a pause shared by every API replica using the cell database. Stop earlier gateway binaries before applying migration 88. A fresh migration creates the control in the open state. During a cutover, `admin-cli migrate --pause-admissions` applies the migrations and then commits the pause before reporting success. Keep ingress paused and the new fleet stopped until the runtime role can confirm the pause. If the pause step fails, the migrations can already be applied. Check the schema and set the pause before starting replicas. Plain `admin-cli migrate` preserves the recorded admission state.
-
-Run the command from the matching release with `DATABASE_URL` pointing to the target cell's primary database. The migration owner can change the pause. The restricted runtime role can read it.
+The admission state is shared by every API replica in the cell. Run these commands with `DATABASE_URL` pointing to the cell's primary database. The migration owner can change the state. The runtime role can read it.
 
 ```sh
 admin-cli admissions pause
@@ -116,74 +67,21 @@ admin-cli admissions status --expect paused
 admin-cli admissions resume
 ```
 
-The status command is read-only and exits nonzero when connected to a PostgreSQL standby. With `--expect paused` or `--expect open`, it also exits nonzero if the observed state differs. The pause command waits for the admissions already inside their transactions. After it succeeds, new inference submissions, workflow invocations, and draft test runs return `503 admissions_paused` with `Retry-After: 5`. Retry with the same intent and idempotency key. MCP submit tools return a tool error with the same retry guidance.
+The status command exits nonzero on a standby or when the observed state differs from `--expect paused` or `--expect open`. The pause waits for in-progress admission transactions to finish. New inference submissions, workflow invocations, and draft test runs then return `503 admissions_paused` with `Retry-After: 5`. Matching receipt retries, scoped reads, quotes, provider polling, webhook delivery, and generation steps of admitted workflows remain available.
 
-Matching receipt retries, scoped reads, quotes, provider polling, signed webhook delivery, and generation steps of admitted workflows remain available. Stop API and worker writers at the snapshot boundary for a coordinated backup. Resume admissions after verifying the release with a saved receipt.
+`admin-cli migrate --pause-admissions` applies migrations before setting the pause. If setting the pause fails, check the schema and set the pause before starting replicas. Plain `admin-cli migrate` preserves the recorded admission state.
 
-The [Operations console](../deploy/monitoring/README.md#read-the-operational-views) shows the observed pause state and whole-cell request, workflow, and webhook backlog counts.
-
-If API autoscaling is enabled, the pause also waits for any scale-in request already holding the database lock. Verify replica readiness and drain before starting the backup. [Scale-in guard](capacity.md#wire-the-controller-into-a-hosted-cell)
-
-### Expose receipt recovery in customer exports
-
-Migration 89 adds receipt recovery to the version 1 export feed and backfills transitions for active requests with a saved recovery receipt. Schema-88 gateways can overlap after the migration commits. Apply it during the cutover window because request writes pause while the migration changes the export trigger and backfills those events. Use the updated [PostgreSQL reporting views](customer-data.md#reconcile-costs) to project the recovered state.
-
-### Apply the webhook receiver delay migration
-
-Migration 90 adds shared webhook receiver delays. Reapply the runtime grants and roll the webhook workers. Schema-89 gateways can overlap during the rollout. Use schema-90 workers throughout the cell to enforce the shared delay across replicas.
-
-### Index project webhook history
-
-Migrations 95 through 97 record each delivery's project from its request or workflow run, backfill existing deliveries, and index project history. Schema-94 gateways can overlap after migration. Apply the migrations in the planned cutover window because migration 97 locks the delivery table while validating the project column and building the index. Existing delivery IDs, event bodies, retry schedules, and attempt records are preserved.
-
-### Index webhook queue schedules
-
-Migrations 98 through 100 backfill the source subscription on each delivery and index the schedules of unfinished deliveries. Apply them in the planned cutover window because migration 100 pauses delivery writes while building the indexes. Schema-97 workers can overlap during the rollout. The new workers check the head of the queue first, then use the indexed schedules to skip locked rows within each subscription. Paused receiver URLs can still retire expired, exhausted, and revoked events.
-
-Migration 101 adds a durable connector read delay. Schema-100 processes can overlap during the rollout. Use schema-101 API and worker replicas throughout the cell to preserve these delays across completion notifications and polling.
-
-Migration 102 indexes the first time a connector job can be polled, including active leases and retry delays. The Operations sampler uses the same schedule as the worker. The index build pauses writes to the provider-run table. Schema-101 workers can overlap after migration.
-
-Migrations 103 and 104 index active and queued provider expiry. Each index pauses writes to its own table while it builds. Schema-102 workers can overlap after migration. The updated worker clears remaining schedules for canceled jobs as their deadlines pass, and the updated API clears them when it cancels the request.
-
-Migrations 105 and 106 index the original recovery window for unacknowledged connector jobs. Migration 105 briefly locks the provider-run table to add the column and trigger. Migration 106 pauses writes to that table during backfill and indexing while allowing reads. The trigger tracks transitions from schema-104 workers during overlap and rollback.
-
-Migrations 107 through 109 schedule cleanup only for terminal, unsuccessful chat streams with stored deltas. Migrations 107 and 108 take short locks on the provider-run and request tables respectively. Migration 109 pauses provider-run writes during backfill and indexing while allowing reads. Schema-106 workers can overlap throughout the rollout.
-
-Migrations 110 and 111 index content archive, expiry, and physical removal schedules. Migration 110 locks the content-history table to add the purge request timestamp. Migration 111 pauses writes to that table during backfill and indexing while allowing reads. Schema-109 workers can overlap during the rollout.
-
-Migrations 112 and 113 index pending content restores by queue order and by their eligible window. Migration 112 pauses restore writes while building the indexes. Migration 113 drops the superseded index under a short restore-table lock. Schema-111 workers can overlap during rollout.
-
-Migration 114 retires pending objects when another object in the same restore fails. The backfill pauses restore-table writes while allowing reads. Schema-113 workers continue to record failures through the new trigger during overlap and rollback.
-
-Migration 115 raises the encrypted provider request payload limit to 32 KiB for image edits. Schema-114 gateways can overlap on schema 115. Roll the bundled fal plugin before relying on requests at the image edit limits.
-
-Migration 116 raises the encrypted job and retained input limits to 48 KiB for JSON-encoded chat. It takes short exclusive locks on the provider-run and content-history tables and skips scanning rows covered by the earlier limits. Drain and stop the previous API and worker processes before applying it. Older releases cannot archive or retrieve the larger retained inputs.
-
-Migration 120 records which chat leases are waiting for permission to send. Schema-119 processes can overlap on schema 120. Once all workers are upgraded, an expired chat lease with that evidence can return to the queue within its original admission window. A lease without the marker or with recorded send authorization still requires reconciliation.
-
-Migration 121 binds password-reset links to the account identity at issuance. Stop the prior gateway replicas before applying it, then start the upgraded fleet. Users with an outstanding link can request a fresh one after the cutover.
-
-Migration 122 indexes recent authentication link issuances. Apply it in the rollout window because index creation can pause writes to the verification and reset tables. Schema-121 gateways can overlap on schema 122. Send limits apply across the fleet once all API replicas run the upgraded build.
-
-Migrations 123 and 124 add scoped assets and image dimensions. Migration 125 adds the worker format for larger scoped media and typed inference. The updated workers read existing inline jobs and load larger inputs from encrypted, lease-bound queue attachments. Migration 126 expands retry history to allow one supplier retry per attempted offer and up to three approved offer switches. Migration 127 adds durable inference batches.
-
-Migration 128 raises encrypted result and stream event limits for inline compatibility media and structured inference. It requires the updated archive readers. Migration 129 retains metered chat reports with zero usable outputs, and migration 130 indexes direct chat offer outcomes.
-
-Migration 131 binds each approved fallback offer to the admitted provider target. Stop the old API and worker fleet before applying it. Requests already switched to an alternate can continue when the current target matches their recorded provider and binding. A new switch requires an approval recorded by schema 131. For the schema 122 to 131 upgrade, pause admissions, drain and stop the fleet, apply migrations, and reapply runtime grants before starting the matching release.
-
-### Apply the webhook creation receipt migration
-
-Apply migration 91 before rolling out recoverable webhook creation. Schema-90 gateways can overlap after the migration commits. Use schema-91 gateways throughout the cell before relying on receipt recovery. The migration locks webhook subscriptions while adding a nullable digest column and building its partial index.
+Use the [Operations console](../deploy/monitoring/README.md#read-the-operational-views) to check the pause state and whole-cell request, workflow, and webhook backlog. With API autoscaling enabled, the pause also waits for any scale-in already holding the database lock. [Scale-in guard](capacity.md#wire-the-controller-into-a-hosted-cell)
 
 ### Rehearse the cutover before release
 
-The **Release cutover** workflow tests the candidate on Linux from two baselines. It keeps the pinned schema-70 release (`06276c9`) for the long upgrade. For the rolling rehearsal, it first considers the first parent of the latest migration's introduction. If that parent has an incompatible ledger, the workflow can use another merge parent that contains a byte-identical prefix of the candidate ledger. Each pending migration must explicitly allow the prior schema for the rehearsal to expect API and worker overlap. Each rehearsal uses an isolated PostgreSQL 17 cluster with hostname-verified TLS and a restricted runtime role. The rehearsal verifies admission control on the primary and confirms that the API and worker reject the standby at startup. A running API withdraws readiness on read-only connections and recovers when its role can write again. The binding preflight distinguishes an undispatched request from a job already accepted by its provider. Both the upgrade and rollback replay receipts, resume the accepted job under its existing handle without resubmission, finish queued and new work, and verify artifact and signed webhook bytes. The upgraded fleet also recovers a new webhook subscription and signs an event with the recovered key. Rollback uses independent snapshots of PostgreSQL, connector state, and the filesystem artifact store.
+The **Release cutover** workflow exercises upgrade and rollback on disposable PostgreSQL. It verifies readiness, receipt replay, recovery of an accepted provider job without resubmission, artifact reads, and signed webhook delivery.
 
-Run the same rehearsal from a source checkout with matching binaries, PostgreSQL 17, OpenSSL, and loopback port 4019 available.
+To run the rehearsal locally, use matching binaries for each build, PostgreSQL 17, OpenSSL, and a free loopback port 4019. Set `baseline_schema` to the baseline build's `binary schema` from `admin-cli schema-status`. Add `--expect-baseline-overlap` when every pending migration declares support for the baseline schema.
 
 ```sh
 python3 -B scripts/smoke_release_cutover.py \
+  --baseline-schema "$baseline_schema" \
   --baseline-admin ./baseline/bin/admin-cli \
   --baseline-gateway ./baseline/bin/api-gateway \
   --baseline-connector ./baseline/bin/tokencraft \
@@ -192,13 +90,54 @@ python3 -B scripts/smoke_release_cutover.py \
   --candidate-connector ./target/debug/tokencraft
 ```
 
-Run `python3 -B scripts/select_cutover_baseline.py` from a checkout with enough first-parent history to identify the same baseline. For a schema 122 to 131 rehearsal, supply matching schema-122 baseline binaries and add `--baseline-schema 122`. The rehearsal checks that the upgrade and rollback preserve historical feed and snapshot bytes, digests, and cursors. For a compatible schema 90 to 91 rehearsal, supply schema-90 baseline binaries and add `--baseline-schema 90 --expect-baseline-overlap`. Both API versions read and write subscriptions on the migrated database, and the prior worker signs an event for a subscription created with a recovery receipt.
+## Stage Cloudflare ingress and PlanetScale Postgres
+
+Use a Cloudflare Workers Static Assets deployment for the console and a Cloudflare Tunnel for the API hostname. Run the native Linux gateway image as separate, continuously running API and worker services behind the tunnel. A worker must make progress when there are zero HTTP requests. Keep persistent queue connectors on their own services and volumes and run open-weight models on their reviewed serving hardware. [Cloudflare static assets](https://developers.cloudflare.com/workers/static-assets/) · [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/) · [Container lifecycle](https://developers.cloudflare.com/containers/concepts/architecture/)
+
+### Prepare the writer and object storage
+
+1. Create a dedicated PlanetScale **Postgres** staging branch in the region closest to the gateway processes. Start with PostgreSQL 17, the version used by the release rehearsal. Use the dashboard's direct writer connection on port 5432 with `sslmode=verify-full` for the migration owner and the restricted runtime login. Migrations use session-scoped locking. Consider a pooled endpoint for runtime traffic only after repeating the staging checks against that endpoint. Budget up to ten main database connections per gateway process, plus any separately enabled pools. [PlanetScale Postgres quickstart](https://planetscale.com/docs/postgres/tutorials/planetscale-postgres-quickstart) · [PlanetScale connection pooling](https://planetscale.com/blog/scaling-postgres-connections-with-pgbouncer)
+2. Follow [database role setup](#separate-migration-and-runtime-roles). The migration role must own the imported TokenCraft objects, including the existing migration ledger. For an existing deployment, restore an isolated copy first and preserve the ledger's contents and ownership. Reapply runtime grants after migration and run `admin-cli schema-status` and `admin-cli admissions status --expect paused` as the runtime login. Use [the cutover procedure](#cut-over-without-schema-overlap) for the final copy, writer coordination and rollback.
+3. Use a private R2 bucket for [shared artifacts](#shared-artifact-storage). Set the S3 endpoint to the bucket's jurisdiction-specific endpoint and the signing region to `auto`. Issue bucket-scoped credentials. Keep any existing artifact root readable until the backed-up objects have been verified by request ID. Use a separately configured bucket and key for [event archives](event-archives.md) if enabled. Leave S3 cold retrieval disabled with R2. Rehearse conditional writes, signed reads and deletes with synthetic objects in staging. [R2 S3 compatibility](https://developers.cloudflare.com/r2/api/s3/api/)
+
+### Publish the console and gateway from the same revision
+
+Choose same-site HTTPS hostnames for the console and API. Point the API's Tunnel hostname at the private cell balancer. Set `TOKENCRAFT_LB_CLOUDFLARE_TUNNEL=true` on that balancer and restrict its trusted-ingress file and listener access to the cloudflared connectors. The balancer then replaces any incoming forwarded chain with the single IP supplied by Cloudflare. Leave visitor IP forwarding enabled in Cloudflare, bypass edge caching on API routes and exclude private probes, including the balancer readiness route, from public ingress. [Cloudflare client IP headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/#cf-connecting-ip)
+
+Set the gateway's `APP_BASE_URL` to the console origin and follow the [HTTPS ingress settings](#run-behind-an-https-ingress). Use the same source revision for both native gateway roles and the console. From a clean checkout of that revision, build the console with Node.js 22.
+
+Before switching hostnames, verify email delivery with `RESEND_API_KEY` and a verified `EMAIL_FROM_ADDRESS`. If sign-in providers are enabled, register the new console origin with Google and the new `/auth/github/callback` URL with GitHub. Use the matching public console client IDs at build time. For existing avatars, retain their CDN path or verify the copied objects through the new `CDN_BASE_URL`. Use the [avatar storage settings](#gravatar-imports) separately from private generated artifacts.
+
+```sh
+export TOKENCRAFT_SOURCE_REVISION="$(git rev-parse HEAD)"
+export TOKENCRAFT_REQUIRE_SOURCE_REVISION=1
+export VITE_API_BASE_URL=https://api.example.com
+console_origin=https://console.example.com
+npm --prefix frontend ci --ignore-scripts
+npm --prefix frontend run build
+node scripts/console_security_headers.mjs --cloudflare --api-origin "$VITE_API_BASE_URL" \
+  > frontend/dist/_headers
+npx --yes wrangler@4.170.0 deploy --config deploy/cloudflare/wrangler.toml --dry-run
+```
+
+Remove `--dry-run` to publish the reviewed console and attach its custom domain in Cloudflare. The profile disables workers.dev and preview URLs. Use the separate API check against the staged domains before promotion.
+
+```sh
+bash scripts/smoke_hosted_console.sh --separate-api "$console_origin" "$VITE_API_BASE_URL" \
+  "$TOKENCRAFT_SOURCE_REVISION" frontend/dist/release.json
+```
+
+### Connect providers and qualify the cutover
+
+Start with a scoped catalog and one target for each intended route type. Run [binding validation and live compute preflight](../plugins/providers/compute/README.md#run-live-preflight) from the worker network. Keep provider credentials in the connector service. Keep existing connector bindings, volumes and receipts available until accepted work drains. Exercise one buffered and one streaming chat request for each compute target. For each queued provider, submit a synthetic request, replay it with the same idempotency key, and verify the original receipt and stored artifact. Recheck the worker while the public API is idle and after a restart.
+
+Before shifting traffic, verify a restored request and warm artifact, credentialed browser sign-in, the expected worker and API revisions, and the old and new recovery points. Keep admissions paused during the final database switch. Confirm the old writer is stopped before resuming on PlanetScale.
 
 ## Connect existing compute endpoints
 
-In the organization console, open **Providers → Compute → Connect endpoint**. Choose AWS, Firebase / Cloud Run, Render, or Custom endpoint. All four templates use the same OpenAI-compatible chat request and response. Supply the deployed endpoint, target name, placement, and priority. Use HTTPS and the name of a bearer token environment variable for a remote endpoint. Local fixtures can use loopback HTTP. The review step validates configuration without calling the endpoint.
+Use the [compute binding command](../plugins/providers/compute/README.md#connect-a-catalog-offer) to connect a deployed chat service or queue connector on AWS, Azure, Google Cloud, RunPod, or Render to an existing catalog offer. For an organization-owned chat target, use `POST /v1/compute-providers/preview` as an organization administrator. Supply the cell and binding IDs, the provider type, and the target. The preview validates the configuration and returns a review bundle without calling the endpoint.
 
-Download the review bundle and have the gateway operator merge it into the compute registry. With the open-source gateway CLI, use the deployed registry as the base and write the merged output to a new file.
+Save the review bundle as `compute-provider-patch.json`. Use the deployed registry as the base and write the merged output to a new file.
 
 ```sh
 api-gateway catalog apply-compute-patch --base bindings.json \
@@ -207,7 +146,9 @@ api-gateway catalog apply-compute-patch --base bindings.json \
 
 For the first registry, omit `--base`. Review the new placement and allowed locations before deploying the registry through `TOKENCRAFT_LOCAL_CHAT_BINDINGS`. Configure the named token in the worker environment. An `openai_compatible_chat` inference offer selects the pool through its `local_binding`. An organization can see its own pool before an offer uses it. Once an offer is linked, its projects can set fallback for that pool. Every endpoint in the pool should serve the same upstream model.
 
-Open **Projects → Settings → Compute fallback** to inherit pool priorities or select and order targets for that project. The first target is primary. A single selection pins the project to that target. Newly onboarded targets are scoped to the organization that requested them. Compute fallback uses the existing safe retry rules, which can move to the next target when the connection fails before submission.
+Use `GET /v1/compute-providers` to read the project's eligible targets and current policy revision. Use `PUT /v1/compute-providers` with the project scope and that revision to set the order. Put the primary target first, select a single target to pin the project, or clear the override to inherit pool priorities. See the console's `/docs/api` for the request fields and the [compute placement guide](../plugins/providers/compute/README.md#target-selection-and-fallback) for retry behavior.
+
+Qualify each target with the [live compute preflight](../plugins/providers/compute/README.md#run-live-preflight) before promoting a changed deployment. Enable the [Operations preflight action](../deploy/monitoring/README.md#enable-compute-preflight) for reviewed pools that need an interactive check.
 
 ## Build the gateway runtime image
 
@@ -410,8 +351,6 @@ admin-cli staff revoke "$TOKENCRAFT_OPERATOR_ID"
 
 An operator can open `/admin` from the console and drill down from accounts to projects and credentials. The report includes request counts, estimates and supplier settlements for the selected UTC dates. Key inventory also shows revocation and expiry, the recorded creator when available, and last activity. It reflects accounts in the connected gateway database. Self-hosted instances retain their own reporting.
 
-Schema 121 records the exact credential on new request admissions. Apply it with `admin-cli migrate` before deploying the updated gateway. During overlap, schema-120 replicas can continue admitting requests with principal-level attribution. Deploy the update to all admission replicas to consistently record exact credential IDs.
-
 ## Run behind an HTTPS ingress
 
 Set `FOUNDATION_ENV=production` or `FOUNDATION_ENV=staging` and set `TOKENCRAFT_CORE_CATALOG` to your operator-reviewed catalog. Both environments use the same production safeguards for any operator.
@@ -545,8 +484,6 @@ The sweeper imports Gravatars after signup and email changes, and when a signed-
 
 By default, the gateway stores successful chat results for one hour and generated media for 24 hours. For newly admitted connected chat and media, operators can opt into [30-day warm history and archival through day 395](chat-history.md) with a filesystem directory or an S3-compatible bucket. Result and artifact reads enforce the saved deadline. At expiry the worker clears the encrypted result, stream chunks, and artifact references and publishes a scoped `request.content_removed` event. This is the same removal path used for early project administrator deletion. Request state, trace timing, and accounting stay queryable. File cleanup removes unreferenced artifacts asynchronously.
 
-After upgrading, a worker also publishes the removal event for expired successful results whose bytes were cleared by an earlier gateway. A [customer data consumer](customer-data.md) can use the event to reconcile its own content cache.
-
 ## Check a connector rollout
 
 Run the drain check against the deployment database with the candidate catalog and the candidate binding environment. Include `TOKENCRAFT_WORKFLOW_TOOL_BINDINGS` and the referenced service token variables if the deployment uses workflow tools. Include `TOKENCRAFT_DEMO_RATE_FEED` when the candidate uses a reviewed rate feed. `DATABASE_URL` can use a role with read access to requests, provider runs, connector completion state, provider credential state, workflow runs, and routing policies. Use verified PostgreSQL TLS for a remote database. The command reads a point-in-time snapshot in a read-only transaction.
@@ -573,10 +510,6 @@ When replacing a queue connector, provision a new binding name. Keep the old ori
 
 For a workflow tool, a `drain_only` binding remains eligible for admitted runs. Upgrade all workflow workers before rolling out different tool registries across the worker pool. Workers claim live runs only when their local configuration authorizes every pinned tool binding for that run's project. Any workflow worker can expire a due run at its deadline. Publish the revised workflow against the replacement binding before resuming new runs. [Workflow tool bindings](media-tools.md)
 
-## Move from a deployment with built-in provider adapters
-
-The migration history keeps the original SQL files and checksums. The core workers claim new `connector_queue` and `openai_compatible_chat` runs. Old jobs carry their original adapter and binding, so drain them using the previous worker and credential configuration before cutting over. Create fresh bindings and catalog offers for the plugin deployments. Use stable binding names and revisions while queued jobs are in flight.
-
 ## Routing policy precedence
 
 Provider preferences take the first configured value from the request, project, or organization. They apply to named models and to `model: "auto"`. Eligible offers are ranked by provider preference first and then by the configured ranking within that group. Send `preferred_providers: []` to rank by the lowest estimate. Automatic model selection also resolves minimum community quality and recent usage from the request, project, or organization. Hard budgets, provider allowlists, and data-handling requirements still apply.
@@ -587,7 +520,7 @@ On scoped media endpoints, set `model: "advise"` to choose a concrete model usin
 
 ## Balance API replicas within a cell
 
-Run the [HAProxy 3.2+ configuration](../deploy/haproxy/cell-api.cfg) on a private network between trusted HTTPS ingress and the API replicas for one cell. It works with one replica and discovers additional replicas from a private DNS record. A future organization router forwards to the selected cell’s proxy tier. Each proxy has one cell’s DNS target, so an unavailable API pool fails within that cell.
+Run the [HAProxy 3.2+ configuration](../deploy/haproxy/cell-api.cfg) on a private network between trusted HTTPS ingress and the API replicas for one cell. It works with one replica and discovers additional replicas from a private DNS record. The [optional organization router](#route-project-api-traffic-to-home-cells) forwards to the selected cell’s proxy tier. Each proxy has one cell’s DNS target, so an unavailable API pool fails within that cell.
 
 ```text
 Client → HTTPS ingress → optional organization router → cell HAProxy → ready Axum replica
@@ -641,3 +574,37 @@ python3 -B scripts/smoke_stream_failover.py target/debug/api-gateway target/debu
 ```
 
 Repeat in staging with the deployment's private resolver and HTTPS ingress, and exercise loss of a proxy or zone under load.
+
+## Route project API traffic to home cells
+
+Use the [organization router](../deploy/haproxy/organization-router.cfg) when independent cells share a project API hostname. Deploy each cell with its own Postgres writer and artifact namespace. Give each cell a stable ID and use it in its compute bindings and monitoring profile. Each cell can run its own organization-specific compute or use the same external providers as other cells.
+
+The router runs on private ingress with HAProxy 3.2+ built with OpenSSL. The shared hostname routes requests authenticated with `Authorization: Bearer <project-key>`. Use cell-specific ingress for browser sessions, account API keys, credential issuance, and connector callbacks. The destination gateway authorizes the request, including checking key expiry, revocation, and scope.
+
+| Setting | Value |
+| --- | --- |
+| `TOKENCRAFT_ROUTER_BIND` | Private listener address and port |
+| `TOKENCRAFT_ROUTER_MAX_CONNECTIONS` | Total incoming connection limit |
+| `TOKENCRAFT_ROUTER_TRUSTED_INGRESS_FILE` | Absolute path to the trusted HTTPS ingress and probe IP allowlist |
+| `TOKENCRAFT_ROUTER_PROJECT_KEYS_MAP` | Absolute path to a space-separated map with one lowercase SHA-256 project key digest and account ID per line |
+| `TOKENCRAFT_ROUTER_PLACEMENTS_MAP` | Absolute path to a space-separated map with one account ID and home cell ID per line |
+
+Provision a new organization in its home cell and issue project keys there. Use the stored `key_hash` and `account_id` columns from that cell's `gateway_project_keys` table to populate the project key map. Keep raw keys out of the router configuration. Publish each key's route before clients start using it, and remove stale routes when rotating or revoking keys. The gateway enforces revocation even while the map is stale. Publish the maps and backends as one configuration revision, with a single home cell per organization.
+
+In a separate `backends.cfg`, declare one backend per cell. Use the prefix `cell-` followed by the cell ID from the placement map. Point each backend at private cell ingress and include the organization router's source addresses in the cell ingress allowlist.
+
+```haproxy
+backend cell-studio from organization_router_http
+    option httpchk GET /_tokencraft/ingress-ready
+    server ingress studio-ingress.internal:8080 check
+```
+
+Validate with `haproxy -c -f deploy/haproxy/organization-router.cfg -f backends.cfg` and run with `haproxy -db -f deploy/haproxy/organization-router.cfg -f backends.cfg` under the platform service manager. Use the private router's `GET /_tokencraft/router-ready` to check its listener and the cell readiness endpoints to check each destination. Probe a scoped API read through each configured route before sending traffic. If a cell is unavailable, its requests return a retryable `503`. Configure upstream ingress to preserve streams and avoid automatic submission retries. Clients retry against the same hostname with the same intent and idempotency key.
+
+Placement maps are for assigning organizations to cells that already own their data. Moving an existing organization requires transferring its durable state and fencing the old writer and workers before updating the route.
+
+From the checkout, run the disposable two-cell smoke check with HAProxy and PostgreSQL 17 on the path.
+
+```sh
+python3 -B scripts/smoke_organization_router.py target/debug/api-gateway target/debug/admin-cli
+```

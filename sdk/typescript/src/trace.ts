@@ -16,6 +16,8 @@ export type TraceTone = "ok" | "active" | "warning" | "error" | "neutral";
 
 export interface ComputeTargetAttempt {
   step_id: string;
+  observed_manifest_sha256?: string;
+  runtime_manifest_mismatch?: boolean;
   selection: {
     home_cell: string;
     stack: string;
@@ -24,6 +26,8 @@ export interface ComputeTargetAttempt {
     region: string;
     zone: string;
     priority: number;
+    binding_sha256?: string;
+    deployment_manifest_sha256?: string;
   };
 }
 

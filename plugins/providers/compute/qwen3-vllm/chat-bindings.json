@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "cell": "dev-cell",
+  "bindings": [
+    {
+      "name": "qwen3-chat",
+      "allowed_locations": [
+        { "cloud": "local", "region": "workstation" }
+      ],
+      "targets": [
+        {
+          "id": "primary",
+          "location": { "cloud": "local", "region": "workstation" },
+          "zone": "workstation",
+          "priority": 10,
+          "endpoint": "http://127.0.0.1:4033/v1/chat/completions",
+          "key_env": "TOKENCRAFT_LOCAL_CHAT_KEY_QWEN3"
+        }
+      ]
+    }
+  ]
+}

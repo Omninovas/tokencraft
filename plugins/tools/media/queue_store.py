@@ -130,18 +130,21 @@ class Store:
             with connection:
                 yield connection
 
+    def _create_request(self, db, request_id: str, now: int):
+        live = db.execute("SELECT count(*) FROM requests WHERE status != 'expired'").fetchone()[0]
+        if live >= self.max_requests:
+            raise Capacity("media runner request capacity reached")
+        db.execute(
+            "INSERT INTO requests(id, created_at, updated_at, status) VALUES (?, ?, ?, 'staging')",
+            (request_id, now, now),
+        )
+
     def stage(self, request_id: str, slot: str, digest: str, size: int, upload: Path):
         now = int(time.time())
         with self.write() as db:
             request = db.execute("SELECT status FROM requests WHERE id = ?", (request_id,)).fetchone()
             if request is None:
-                live = db.execute("SELECT count(*) FROM requests WHERE status != 'expired'").fetchone()[0]
-                if live >= self.max_requests:
-                    raise Capacity("media runner request capacity reached")
-                db.execute(
-                    "INSERT INTO requests(id, created_at, updated_at, status) VALUES (?, ?, ?, 'staging')",
-                    (request_id, now, now),
-                )
+                self._create_request(db, request_id, now)
             elif request["status"] == "expired":
                 raise Conflict("the request has expired")
 
@@ -169,7 +172,7 @@ class Store:
             db.execute("INSERT INTO inputs VALUES (?, ?, ?, ?)", (request_id, slot, digest, size))
             db.execute("UPDATE requests SET updated_at = ? WHERE id = ?", (now, request_id))
 
-    def submit(self, request_id: str, payload: dict) -> str | None:
+    def submit(self, request_id: str, payload: dict, *, source_free: bool = False) -> str | None:
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
         fingerprint = sha256(canonical.encode()).hexdigest()
         with self.write() as db:
@@ -178,13 +181,17 @@ class Store:
                 if request["fingerprint"] != fingerprint:
                     raise Conflict("the idempotency key already belongs to a different request")
                 return request["handle"]
-            if not request or request["status"] != "staging":
+            if request is None:
+                if not source_free:
+                    return None
+                self._create_request(db, request_id, int(time.time()))
+            elif request["status"] != "staging":
                 return None
             sources = {
                 row["slot"]: {"sha256": row["sha256"], "size_bytes": row["size_bytes"]}
                 for row in db.execute("SELECT * FROM inputs WHERE request_id = ?", (request_id,))
             }
-            if sources != payload["input"]["inputs"]:
+            if sources != ({} if source_free else payload["input"]["inputs"]):
                 return None
             handle = "job_" + secrets.token_hex(16)
             db.execute(

@@ -269,9 +269,8 @@ impl ChatClient {
                 return Err(SubmitOutcome::Rejected("compute_dispatch_deadline"));
             };
             let result = request.timeout(timeout.min(REQUEST_TIMEOUT)).send().await;
-            let http_status = result.as_ref().ok().map(|response| response.status().as_u16());
             let (failure, cooldown) = match result {
-                Err(error) if error.is_connect() => {
+                Err(ref error) if error.is_connect() => {
                     (ComputeOutcome::ConnectionFailed, UNHEALTHY_COOLDOWN)
                 }
                 Ok(ref response)
@@ -299,13 +298,13 @@ impl ChatClient {
                         // Avoid this target on fresh requests. The current request may have run.
                         target.cool_down_until(Instant::now() + UNHEALTHY_COOLDOWN);
                     }
-                    attempt.record(outcome, http_status).await;
+                    attempt.record(outcome, result.as_ref().ok()).await;
                     return checked_response(result);
                 }
             };
             reason = failure.code();
             target.cool_down_until(Instant::now() + cooldown);
-            attempt.record(failure, http_status).await;
+            attempt.record(failure, result.as_ref().ok()).await;
         }
         Err(SubmitOutcome::Rejected(reason))
     }

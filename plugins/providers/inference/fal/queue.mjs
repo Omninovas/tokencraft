@@ -7,6 +7,7 @@ import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
+import { fetchArtifactLink } from '../artifact-links.mjs';
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const hexToken = /^[a-f0-9]{64}$/;
@@ -286,20 +287,20 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
     }
     const model = provider.model(job.model ?? legacyModel);
     if (!model) throw new Error('unknown persisted fal model');
+    const poll = () => provider.poll(model, job.outcome.handle, delegated, { includeFiles: slot !== undefined });
     const observed = job.terminal === 'failed'
       ? { status: 'failed' }
-      : await provider.poll(model, job.outcome.handle, delegated, { includeFiles: slot !== undefined });
+      : await poll();
     if (slot === undefined) {
       return send(response, 200, { version: 1, handle: id, status: observed.status });
     }
     const artifact = observed.files?.[slot];
     if (observed.status !== 'succeeded' || !artifact) return send(response, 404, { error: 'artifact unavailable' });
-    const source = new URL(artifact);
-    if (!['http:', 'https:'].includes(source.protocol) || !provider.artifactOrigins.includes(source.origin)
-        || source.username || source.password) {
-      return send(response, 502, { error: 'unrecognized artifact origin' });
-    }
-    const upstreamResponse = await upstream(source);
+    const fetched = await fetchArtifactLink({ link: artifact, allowedOrigins: provider.artifactOrigins, upstream,
+      refresh: async () => (await poll()).files?.[slot] });
+    if (fetched.error === 'provider_artifact_expired') return send(response, 410, { error: fetched.error });
+    if (fetched.error) return send(response, 502, { error: 'unrecognized artifact origin' });
+    const upstreamResponse = fetched.response;
     checkReadBackoff(upstreamResponse);
     const mediaType = upstreamResponse.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     const length = upstreamResponse.headers.get('content-length');

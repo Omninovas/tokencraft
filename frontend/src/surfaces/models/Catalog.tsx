@@ -101,7 +101,7 @@ export default function Catalog() {
                   placeholder="Search name, creator, or capability"
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
-                  className={cn("catalog-search-input h-14 rounded-xl bg-surface pl-12 text-base shadow-sm focus:border-brand/70 motion-reduce:transition-none sm:pr-20", query && "pr-12")}
+                  className={cn("catalog-search-input h-14 bg-surface pl-12 text-base focus:border-brand/70 motion-reduce:transition-none sm:pr-20", query && "pr-12")}
                 />
                 {query ? (
                   <Button type="button" variant="ghost" aria-label="Clear search" onClick={clearSearch} className="absolute right-1.5 top-1/2 h-11 w-11 -translate-y-1/2 rounded-lg p-0 motion-reduce:transition-none">
@@ -139,8 +139,8 @@ export default function Catalog() {
                 aria-pressed={activeModality === modality}
                 onClick={() => setModality(modality)}
                 className={cn(
-                  "min-h-9 rounded-lg border px-3 text-sm font-medium motion-safe:transition-colors", focusRing,
-                  activeModality === modality ? "border-brand/25 bg-brand/10 text-brand" : "border-transparent text-muted hover:bg-surface2 hover:text-fg",
+                  "min-h-9 border px-3 font-mono text-xs font-medium uppercase tracking-wide motion-safe:transition-colors", focusRing,
+                  activeModality === modality ? "border-transparent brand-gradient" : "border-border text-muted hover:bg-surface2 hover:text-fg",
                 )}
               >
                 {modality === "all" ? "All models" : MODALITY_LABEL[modality]}

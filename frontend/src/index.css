@@ -2,19 +2,23 @@
 @tailwind components;
 @tailwind utilities;
 
+:root,
+.dark {
+  --action: var(--fg);
+  --action-fg: var(--bg);
+}
+
 /* Color roles shared by the public site and console. */
 :root {
-  --bg: 40 14% 94%;
-  --surface: 40 26% 98%;
-  --surface-2: 41 14% 90%;
-  --fg: 30 8% 9%;
-  --muted: 33 7% 34%;
-  --border: 37 9% 78%;
+  --bg: 40 12% 95%;
+  --surface: 40 20% 98%;
+  --surface-2: 40 10% 90%;
+  --fg: 30 5% 10%;
+  --muted: 32 5% 34%;
+  --border: 39 8% 80%;
   --brand: 19 83% 32%;
   --brand-2: 22 73% 43%;
   --accent: 46 89% 56%;
-  --action: 30 8% 9%;
-  --action-fg: 40 14% 94%;
 
   /* code syntax tokens (light) */
   --code-comment: 240 6% 50%;
@@ -29,17 +33,15 @@
 }
 
 .dark {
-  --bg: 30 7% 9%;
-  --surface: 34 6% 12%;
-  --surface-2: 32 6% 16%;
-  --fg: 40 14% 94%;
-  --muted: 37 9% 70%;
-  --border: 34 5% 29%;
+  --bg: 225 7% 9%;
+  --surface: 225 6% 12%;
+  --surface-2: 225 5% 17%;
+  --fg: 40 12% 94%;
+  --muted: 36 6% 72%;
+  --border: 225 4% 27%;
   --brand: 23 87% 69%;
   --brand-2: 32 82% 61%;
   --accent: 45 73% 55%;
-  --action: 40 14% 94%;
-  --action-fg: 30 8% 9%;
 
   /* code syntax tokens (dark) */
   --code-comment: 250 10% 55%;

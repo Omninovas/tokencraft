@@ -140,6 +140,7 @@ test('maps queued work, persists the handle on restart, and fetches artifact byt
   });
   let submitCount = 0;
   let resultReads = 0;
+  let artifactPath = '/artifact';
   let vendorOrigin;
   const vendor = createServer(async (request, response) => {
     for (const header of Object.keys(traceContext)) assert.equal(request.headers[header], undefined);
@@ -152,7 +153,7 @@ test('maps queued work, persists the handle on restart, and fetches artifact byt
     if (request.url === statusPath) return send(response, 200, statusReply);
     if (request.url === resultPath) {
       resultReads += 1;
-      return send(response, 200, resultReply(`${vendorOrigin}/artifact`));
+      return send(response, 200, resultReply(`${vendorOrigin}${artifactPath}`));
     }
     if (request.url === '/artifact') {
       assert.equal(request.headers.authorization, undefined);
@@ -215,6 +216,13 @@ test('maps queued work, persists the handle on restart, and fetches artifact byt
       });
     }
     assert.equal(resultReads, 1);
+    const signed = '/expired?X-Amz-Date=20200101T000000Z&X-Amz-Expires=60&X-Amz-Signature=fixture';
+    artifactPath = signed;
+    const missing = await fetch(`${base}/v1/jobs/example-1/artifacts/0`, { headers: traced });
+    assert.equal(missing.status, 410);
+    assert.deepEqual(await missing.json(), { error: 'provider_artifact_expired' });
+    assert.equal(resultReads, 3);
+    assert.equal(submitCount, 1);
   } finally {
     await close(plugin);
     await close(vendor);

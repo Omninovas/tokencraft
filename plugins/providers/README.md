@@ -4,7 +4,7 @@
 | --- | --- |
 | [Inference](inference/README.md) | Run a plugin that translates TokenCraft requests to a vendor API. Includes fal, Kinovi, and OpenRouter. |
 | [Payment](payment/README.md) | Enable test checkout processors for optional prepaid credits. Includes Stripe, Square, and PayPal. |
-| [Compute](compute/README.md) | Bind a cell's chat offer to OpenAI-compatible endpoints you operate and configure endpoint selection and fallback. |
+| [Compute](compute/README.md) | Connect a hosted chat service or queue connector, or choose a maintained workload profile. |
 
 Inference and compute bindings start with a catalog offer. Its `local_binding` selects an operator-configured entry. A queue binding points to an inference plugin. A chat binding points to an inference plugin or defines a compute stack. TokenCraft runs admission, request state, and billing in the gateway and workers.
 

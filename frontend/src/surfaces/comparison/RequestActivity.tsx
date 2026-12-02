@@ -12,6 +12,7 @@ import { ProviderTrace } from "./ProviderTrace";
 import { PolicySummary } from "./PolicySummary";
 import { ProviderRecheckControls } from "./ProviderRecheckControls";
 import { RequestWaterfall } from "@/surfaces/requests/RequestWaterfall";
+import { RequestDataHandling } from "@/surfaces/requests/RequestDataHandling";
 import { CopyRequestId } from "@/surfaces/requests/CopyRequestId";
 import { requestIsActive, useRequestStatus } from "@/surfaces/requests/useRequestListener";
 import { historySearch, setHistoryFilters } from "@/surfaces/requests/historyQuery";
@@ -163,6 +164,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
         key={trace.id}
         scope={scope}
         trace={trace}
+        showDataHandling={gatewayEnabled && isDashboard}
         showWorkflow={gatewayEnabled && isDashboard && !readOnly && Boolean(trace.app_ref)}
         canceling={canceling || submitting}
         onCancel={readOnly ? undefined : cancel}
@@ -292,10 +294,11 @@ function isFinished(trace: Trace) {
   return !requestIsActive(trace.status);
 }
 
-function TraceDetail({ trace, scope, showWorkflow, canceling, onCancel, canManageRequests, onContentRemoved, onRefresh }: {
+function TraceDetail({ trace, scope, showWorkflow, showDataHandling, canceling, onCancel, canManageRequests, onContentRemoved, onRefresh }: {
   trace: Trace;
   scope: ProjectScope;
   showWorkflow: boolean;
+  showDataHandling: boolean;
   canceling: boolean;
   onCancel?: () => void;
   canManageRequests: boolean;
@@ -327,11 +330,15 @@ function TraceDetail({ trace, scope, showWorkflow, canceling, onCancel, canManag
         </p>
       )}
       {showWorkflow && <WorkflowRunLink scope={scope} request={trace.id} />}
+      {trace.upstream?.error_code === "provider_artifact_expired" && (
+        <p role="status" className="mb-3 text-sm text-muted">The provider finished the job, but its result link expired before TokenCraft could retrieve the file.</p>
+      )}
       {trace.recheck && trace.status === "awaiting_reconciliation" && (
         <ProviderRecheckControls scope={scope} requestId={trace.id} recheck={trace.recheck}
           canSchedule={canManageRequests} onRefresh={onRefresh} />
       )}
       <RequestWaterfall scope={scope} requestId={trace.id} request={trace} canAnalyze={onCancel !== undefined} />
+      {showDataHandling && trace.upstream && <RequestDataHandling scope={scope} requestId={trace.id} />}
       <dl className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-surface2/70 p-4 text-xs">
         <div><dt className="text-muted">Model</dt><dd className="mt-1 font-medium">{trace.model}</dd></div>
         <div><dt className="text-muted">Client reference</dt><dd className="mt-1 break-all font-mono">{trace.client_ref ?? "—"}</dd></div>

@@ -13,6 +13,8 @@ The console opens the docs at `/docs`, the searchable operation reference at `/d
 ## Configure providers
 
 - [Run provider plugins or configure compute endpoints](../plugins/providers/README.md)
+- [Browse maintained compute plugins](../plugins/providers/compute/README.md)
+- [Assess open-weight GPU serving and account-approved training](open-weight-compute.md)
 - [Connect providers and curate the catalog](provider-connectors.md)
 - [Enable personal BYOK for a deployed connector](consumer-provider-connections.md)
 - [Map primitives to provider APIs](provider-mapping.md)

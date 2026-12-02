@@ -8,7 +8,6 @@
   min-width: 0;
   overflow: clip;
   border: 1px solid var(--trace-line);
-  border-radius: 0.75rem;
   background: hsl(var(--surface));
 }
 
@@ -93,7 +92,6 @@
 
 .tc-debug-step {
   min-height: 2.1rem;
-  border-radius: 0.4rem;
 }
 
 .tc-debug-step:hover,

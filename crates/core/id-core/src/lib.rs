@@ -1,11 +1,7 @@
-//! Strongly-typed id machinery (ids.md). This crate holds the *mechanism* — id minting,
-//! validation, and the [`define_id!`] macro — but declares NO concrete id types. The concrete
-//! `{Entity}Id` newtypes (`UserId`, `AccountId`, …) live in the `ids` crate, which is the one
-//! everyone else depends on.
+//! ID minting, validation, and the [`define_id!`] macro. Concrete entity ID types live in
+//! the `ids` crate.
 //!
-//! An id is `{prefix}_{26-char lowercase Crockford ULID}` (`user_01j9…`). Time-ordered, globally
-//! unique, and — crucially — TYPED: a `UserId` can never be passed where an `AccountId` is
-//! expected. Never use bare `String` ids.
+//! Generated IDs use a prefix and a 26-character lowercase ULID suffix, such as `user_01j9…`.
 
 use std::fmt;
 

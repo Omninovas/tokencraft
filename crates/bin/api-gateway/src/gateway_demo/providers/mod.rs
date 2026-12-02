@@ -1,5 +1,6 @@
 mod audio_format;
 pub(super) mod binding_check;
+pub(super) mod preflight;
 pub(crate) mod completion;
 pub(super) mod connector;
 mod mesh_format;
@@ -782,6 +783,7 @@ async fn fetch_observed_result(
         Err(FetchError::Unavailable) => Observation::StillRunning("completed"),
         Err(FetchError::RetryAfter(delay)) => Observation::RetryAfter(delay),
         Err(FetchError::InvalidArtifact) => Observation::Rejected("provider_artifact_invalid"),
+        Err(FetchError::Expired) => Observation::Uncertain("provider_artifact_expired"),
         Err(FetchError::CredentialUnavailable) =>
             Observation::Uncertain("provider_credential_unavailable"),
         Err(FetchError::Database(error)) => return Err(error),

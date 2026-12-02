@@ -118,7 +118,8 @@ def profile_targets(directory, cell_id, providers, profile):
                 or any(not isinstance(item, dict) for item in data[collection])):
             raise ValueError(f"compute profile needs a version 1 {key} document")
         documents[key] = data
-    if documents["bindings"].get("cell") != cell_id:
+    profile_cell = documents["bindings"].get("cell")
+    if ("dev-cell" if profile_cell is None else profile_cell) != cell_id:
         raise ValueError("compute profile home cell must match the monitor cell ID")
     stacks = {}
     for binding in documents["bindings"]["bindings"]:
@@ -186,7 +187,7 @@ def profile_targets(directory, cell_id, providers, profile):
 def load_config(path):
     path = Path(path)
     data = json.loads(path.read_bytes())
-    fields(data, {"version", "cells", "targets"}, {"interval_seconds", "retention_days", "alerts"})
+    fields(data, {"version", "cells", "targets"}, {"interval_seconds", "retention_days", "alerts", "preflight"})
     require_int(data["version"], "version", 1, 1)
     interval = require_int(data.get("interval_seconds", 30), "interval_seconds", 15, 300)
     retention = require_int(data.get("retention_days", 7), "retention_days", 1, 30)
@@ -298,7 +299,8 @@ def load_config(path):
         compute = by_id.get(gpu["gpu_for"])
         if not compute or compute["kind"] != "compute" or compute["cell"] != gpu["cell"]:
             raise ValueError("GPU exporter must belong to a compute target in its cell")
-    return {"cells": cells, "targets": targets, "interval_seconds": interval, "retention_days": retention, "alerts": policy}
+    return {"cells": cells, "targets": targets, "interval_seconds": interval, "retention_days": retention,
+            "alerts": policy, "preflight": data.get("preflight")}
 
 
 class NoRedirect(HTTPRedirectHandler):

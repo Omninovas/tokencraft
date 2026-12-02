@@ -1,0 +1,8 @@
+model: Qwen/Qwen3-4B-Instruct-2507
+revision: cdbee75f17c01a7cc42f958dc650907174af0554
+tokenizer-revision: cdbee75f17c01a7cc42f958dc650907174af0554
+served-model-name: qwen3-4b-instruct-2507
+load-format: safetensors
+enable-prefix-caching: false
+enable-log-requests: false
+enable-log-outputs: false

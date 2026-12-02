@@ -4,7 +4,7 @@ TokenCraft can keep encrypted chat and generated media available for 30 days and
 
 Set `TOKENCRAFT_CONTENT_ARCHIVE_DIR` to a private operator-managed filesystem directory to opt in for newly admitted connected chat, images, video, audio, and 3D. Use a dedicated mounted volume at the same canonical path on API and worker replicas. The content and event archive directories have separate lifecycles. Keep PostgreSQL, the archive, and the keys that protect the retained data in the same recovery plan.
 
-Deployments using `TOKENCRAFT_CHAT_ARCHIVE_DIR` can keep that setting for chat-only retention. To include media on disk, set `TOKENCRAFT_CONTENT_ARCHIVE_DIR` to the existing canonical path. TokenCraft keeps the existing chat manifests readable across the upgrade.
+For chat-only retention on disk, set `TOKENCRAFT_CHAT_ARCHIVE_DIR`.
 
 ## Store content in an S3-compatible bucket
 
@@ -30,7 +30,7 @@ When a worker dispatches a cold restore, it commits the attempt with a 30-second
 
 Sealing claims expire after five minutes. The worker loads and verifies archive objects outside the request transaction. It checks its claim before recording each bucket upload and again before marking the archive complete. Removal and expiry can commit while the bucket processes a write.
 
-Cleanup overwrites any key with an unconfirmed upload with a zero-byte object before deleting the remaining keys. A conditional upload that finishes later cannot replace that object. Keep zero-byte objects in the content prefix and allow the worker to overwrite keys there. Bucket lifecycle rules must preserve these objects. In deployments with multiple worker versions, a worker with schema 148 or later completes this cleanup. [S3 conditional write behavior](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
+Cleanup overwrites any key with an unconfirmed upload with a zero-byte object before deleting the remaining keys. A conditional upload that finishes later cannot replace that object. Keep zero-byte objects in the content prefix and allow the worker to overwrite keys there. Bucket lifecycle rules must preserve these objects. [S3 conditional write behavior](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html)
 
 If request removal or restore scheduling returns `503 content_mutation_busy`, wait for `Retry-After` and retry the same operation for the same request.
 

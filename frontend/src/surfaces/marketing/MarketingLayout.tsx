@@ -33,24 +33,24 @@ export default function MarketingLayout() {
   return (
     <div className="min-h-screen bg-bg text-fg">
       <header className="border-b border-border bg-bg">
-        <Container className="flex flex-wrap items-center gap-x-5 md:flex-nowrap">
-          <Logo className="my-3 shrink-0" />
-          <nav aria-label="Main navigation" className="order-last flex w-full flex-wrap border-t border-border md:order-none md:w-auto md:flex-1 md:border-l md:border-t-0">
+        <Container className="flex max-w-none flex-wrap px-0 sm:px-0 md:flex-nowrap">
+          <Logo className="h-12 shrink-0 border-r border-border px-4 sm:px-5" />
+          <nav aria-label="Main navigation" className="order-last flex w-full flex-wrap items-stretch border-t border-border md:order-none md:w-auto md:flex-1 md:border-t-0">
             {navigation.map((n) => (
               <NavLink
                 key={n.to}
                 to={n.to}
                 className={({ isActive }) => cn(
-                  "border-b-2 px-1.5 py-3 font-mono text-xs font-medium uppercase tracking-wide hover:bg-surface2 sm:px-2.5 md:px-3 md:py-5",
-                  isActive ? "border-brand text-fg" : "border-transparent text-muted hover:text-fg",
+                  "flex min-h-11 items-center border-r border-border px-2.5 font-mono text-xs font-medium uppercase tracking-wide sm:px-3",
+                  isActive ? "brand-gradient" : "text-muted hover:bg-surface2 hover:text-fg",
                 )}
               >
                 {n.label}
               </NavLink>
             ))}
           </nav>
-          <div className="ml-auto flex items-center gap-2">
-            <ThemeToggle />
+          <div className="ml-auto flex items-stretch">
+            <ThemeToggle className="h-12 w-12 border-0 border-l bg-transparent hover:border-border hover:bg-surface2" />
             <HeaderAuth />
           </div>
         </Container>
@@ -81,12 +81,10 @@ export default function MarketingLayout() {
  */
 function HeaderAuth() {
   const { user, loading, signOutStatus } = useAuth();
-  if (loading || signOutStatus) return <div className="h-8 w-8" aria-hidden />;
+  if (loading || signOutStatus) return <div className="w-[4.75rem] border-l border-border" aria-hidden />;
   if (!user) {
     return (
-      <>
-        <Link to={entryPath("/login", connectPath)} className="px-2 py-2 font-mono text-xs font-semibold uppercase hover:text-brand sm:px-3">Sign in</Link>
-      </>
+      <Link to={entryPath("/login", connectPath)} className="flex items-center border-l border-border px-3 font-mono text-xs font-semibold uppercase tracking-wide hover:bg-surface2 sm:px-4">Sign in</Link>
     );
   }
   return <UserMenu />;
@@ -119,19 +117,19 @@ function UserMenu() {
     "flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium text-muted transition hover:bg-surface2 hover:text-fg";
 
   return (
-    <div ref={rootRef} className="relative">
+    <div ref={rootRef} className="relative border-l border-border">
       <button
         onClick={() => setOpen((o) => !o)}
         aria-haspopup="menu"
         aria-expanded={open}
-        className="rounded-full transition hover:opacity-85 focus:outline-none focus:ring-2 focus:ring-brand/50"
+        className="grid h-12 w-12 place-items-center transition hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand"
       >
-        <UserAvatar user={user} className="h-9 w-9 text-sm" />
+        <UserAvatar user={user} className="h-8 w-8 text-sm" />
       </button>
       {open && (
         <div
           role="menu"
-          className="absolute right-0 z-50 mt-2 w-64 rounded-xl border border-border bg-surface p-1.5 shadow-xl"
+          className="absolute right-0 z-50 w-64 border border-border bg-surface p-1.5 shadow-lg"
         >
           <div className="px-3 py-2">
             <div className="truncate text-sm font-medium text-fg">{user.display_name ?? "—"}</div>
