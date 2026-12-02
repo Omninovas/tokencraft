@@ -1,0 +1,43 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { gatewayRoutes } from "./production-routes.mjs";
+
+const [image, revision] = process.argv.slice(2);
+const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
+if (!/^[a-f0-9]{32}$/.test(accountId ?? "") ||
+    !/^[a-f0-9]{40}$/.test(revision ?? "") ||
+    !image?.startsWith(`registry.cloudflare.com/${accountId}/tokencraft-gateway@sha256:`) ||
+    !/@sha256:[a-f0-9]{64}$/.test(image)) {
+  throw new Error("Set CLOUDFLARE_ACCOUNT_ID and pass the pinned gateway image and full source revision");
+}
+
+const assets = new URL("../../frontend/dist/", import.meta.url);
+const release = JSON.parse(readFileSync(new URL("release.json", assets), "utf8"));
+if (release.source_revision !== revision || release.static_preview === true || release.launcher_api === true ||
+    ![undefined, "/"].includes(release.api_origin)) {
+  throw new Error("Build the same-origin hosted console from the gateway revision");
+}
+
+console.log(JSON.stringify({
+  name: "tokencraft-console",
+  account_id: accountId,
+  main: fileURLToPath(new URL("production-worker.mjs", import.meta.url)),
+  compatibility_date: "2026-12-02",
+  compatibility_flags: ["enable_request_signal"],
+  workers_dev: true,
+  preview_urls: false,
+  vars: { CONSOLE_ORIGIN: "https://tokencraft-console.brandon-396.workers.dev", SOURCE_REVISION: revision },
+  assets: {
+    directory: fileURLToPath(assets),
+    binding: "ASSETS",
+    not_found_handling: "single-page-application",
+    run_worker_first: gatewayRoutes,
+  },
+  durable_objects: { bindings: [{ name: "GATEWAY", class_name: "Gateway" }] },
+  migrations: [{ tag: "gateway-v1", new_sqlite_classes: ["Gateway"] }],
+  containers: [{
+    class_name: "Gateway",
+    scheduling_policy: "durable_object",
+    images: { gateway: { image } },
+  }],
+}, null, 2));

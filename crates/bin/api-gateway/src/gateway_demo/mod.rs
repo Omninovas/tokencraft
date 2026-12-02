@@ -291,7 +291,7 @@ pub(crate) fn startup_config(
             "the development gateway requires a loopback database"
         );
     }
-    let mut catalog = Catalog::load(Path::new(&path))?;
+    let mut catalog = Catalog::load_gateway(Path::new(&path))?;
     anyhow::ensure!(
         !hosted || catalog.offers.iter().all(|offer| offer.adapter != catalog::Adapter::Mock),
         "the hosted catalog requires connector-backed offers"

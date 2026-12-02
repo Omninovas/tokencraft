@@ -589,6 +589,14 @@ pub fn valid_identifier(value: &str) -> bool {
 
 impl Catalog {
     pub fn load(path: &Path) -> anyhow::Result<Self> {
+        Self::load_file(path, false)
+    }
+
+    pub(super) fn load_gateway(path: &Path) -> anyhow::Result<Self> {
+        Self::load_file(path, true)
+    }
+
+    fn load_file(path: &Path, allow_empty: bool) -> anyhow::Result<Self> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
             .context("open TokenCraft demo catalog")?
@@ -597,10 +605,14 @@ impl Catalog {
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             bail!("demo catalog exceeds 64 KiB");
         }
-        Self::parse(&bytes)
+        Self::parse_file(&bytes, allow_empty)
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> anyhow::Result<Self> {
+        Self::parse_file(bytes, false)
+    }
+
+    fn parse_file(bytes: &[u8], allow_empty: bool) -> anyhow::Result<Self> {
         if bytes.len() as u64 > MAX_CONFIG_BYTES {
             bail!("demo catalog exceeds 64 KiB");
         }
@@ -611,7 +623,7 @@ impl Catalog {
                 e.column()
             )
         })?;
-        if config.version != 1 || config.offers.is_empty() || config.offers.len() > MAX_OFFERS {
+        if config.version != 1 || (!allow_empty && config.offers.is_empty()) || config.offers.len() > MAX_OFFERS {
             bail!("demo catalog requires version 1 and one to 64 offers");
         }
         let mut seen = HashSet::new();
@@ -806,6 +818,21 @@ impl Catalog {
             version: 1, offers: self.offers, connection_access: self.connection_access,
             rate_feed_offers: self.rate_feed_offers,
         }
+    }
+}
+
+#[cfg(test)]
+mod empty_catalog_tests {
+    use super::Catalog;
+
+    #[test]
+    fn an_empty_catalog_is_valid_for_gateway_startup_only() {
+        let bytes = br#"{"version":1,"offers":[]}"#;
+        let catalog = Catalog::parse_file(bytes, true).unwrap();
+        assert!(catalog.offers.is_empty());
+        assert!(Catalog::parse(bytes).is_err());
+        assert!(Catalog::parse_file(br#"{"version":2,"offers":[]}"#, true).is_err());
+        assert!(Catalog::parse_file(br#"{"version":1,"offers":[],"rate_feed_offers":["unknown"]}"#, true).is_err());
     }
 }
 

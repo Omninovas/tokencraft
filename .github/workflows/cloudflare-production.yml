@@ -1,0 +1,74 @@
+name: Cloudflare production
+
+on:
+  workflow_dispatch:
+    inputs:
+      gateway_image:
+        description: Digest-pinned TokenCraft gateway image in the Storyteller registry
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tokencraft-cloudflare-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.repository == 'storytold/tokencraft' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      CLOUDFLARE_ACCOUNT_ID: 396ddf89dc0e00d773764ac6baa669bd
+      PRODUCTION_ORIGIN: https://tokencraft-console.brandon-396.workers.dev
+      WRANGLER_VERSION: 4.170.0
+      WRANGLER_SEND_METRICS: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Build and validate the production package
+        env:
+          TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
+          TOKENCRAFT_REQUIRE_SOURCE_REVISION: "1"
+          VITE_API_BASE_URL: ""
+          VITE_TOKENCRAFT_STATIC_PREVIEW: "false"
+          GATEWAY_IMAGE: ${{ inputs.gateway_image }}
+        run: |
+          npm --prefix frontend ci --ignore-scripts
+          npm --prefix frontend run build
+          node scripts/console_security_headers.mjs --cloudflare > frontend/dist/_headers
+          node deploy/cloudflare/production-config.mjs "$GATEWAY_IMAGE" "$GITHUB_SHA" > "$RUNNER_TEMP/wrangler.json"
+          npx --yes "wrangler@$WRANGLER_VERSION" deploy --config "$RUNNER_TEMP/wrangler.json" --dry-run
+      - name: Publish and verify the production release
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          remote_main=$(git ls-remote --exit-code origin refs/heads/main)
+          read -r revision _ <<< "$remote_main"
+          test "$revision" = "$GITHUB_SHA"
+          npx --offline --yes "wrangler@$WRANGLER_VERSION" deploy \
+            --config "$RUNNER_TEMP/wrangler.json" --message "TokenCraft $GITHUB_SHA"
+          for attempt in {1..12}; do
+            if curl -fsS --max-time 35 -H 'Accept: application/json' "$PRODUCTION_ORIGIN/ready" |
+              jq -e '.ready == true' >/dev/null; then
+              bash scripts/smoke_hosted_console.sh "$PRODUCTION_ORIGIN" "$PRODUCTION_ORIGIN" \
+                "$GITHUB_SHA" frontend/dist/release.json
+              curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/catalog/offers" |
+                jq -e '.offers == []' >/dev/null
+              exit 0
+            fi
+            sleep 5
+          done
+          echo '::error::The Cloudflare gateway did not report readiness.'
+          exit 1
