@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { gatewayEnabled } from "@/lib/gateway";
 import { defaultSignupDestination, isConnectDestination } from "@/lib/onboarding";
 import { safeRedirectPath } from "@/lib/redirect";
+import { ArtcraftEntry } from "./ArtcraftEntry";
 import { AuthCard, SsoRow } from "./AuthCard";
 
 export default function Signup() {
@@ -35,7 +36,7 @@ export default function Signup() {
     }
   };
 
-  return (
+  const localForm = (
     <AuthCard
       title="Create your account"
       subtitle={connecting ? "Create an account to get your API key." : "Start generating in minutes. No card required to explore."}
@@ -51,6 +52,7 @@ export default function Signup() {
       <SsoRow
         onSignedIn={() => navigate(destination, { replace: true })}
         destination={destination}
+        allowArtcraft={false}
       />
       <form className="space-y-4" onSubmit={submit}>
         {(!requestedDestination || !connecting) && <label className="block space-y-1.5 text-sm font-medium">
@@ -87,4 +89,5 @@ export default function Signup() {
       </form>
     </AuthCard>
   );
+  return <ArtcraftEntry destination={destination}>{localForm}</ArtcraftEntry>;
 }

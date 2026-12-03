@@ -6,12 +6,12 @@ import { githubSsoEnabled, startGithubSignIn } from "@/lib/github";
 import { googleSsoEnabled } from "@/lib/google";
 
 /** Shared shell for the auth forms. */
-export function AuthCard({ title, subtitle, children, footer }: { title: string; subtitle: string; children: ReactNode; footer: ReactNode }) {
+export function AuthCard({ title, subtitle, children, footer }: { title: string; subtitle?: string; children: ReactNode; footer: ReactNode }) {
   return (
     <div className="w-full max-w-sm">
       <Card className="p-7 shadow-glow">
         <h1 className="font-display text-2xl font-bold tracking-tight">{title}</h1>
-        <p className="mt-1 text-sm text-muted">{subtitle}</p>
+        {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
         <div className="mt-6 space-y-4">{children}</div>
       </Card>
       <p className="mt-5 text-center text-sm text-muted">{footer}</p>
@@ -22,8 +22,12 @@ export function AuthCard({ title, subtitle, children, footer }: { title: string;
 /** The SSO options — each hides when unconfigured. `onSignedIn` fires after Google
  * establishes the session in-page; GitHub leaves the page entirely, so it stashes
  * `destination` and the callback route finishes the journey. */
-export function SsoRow({ onSignedIn, destination }: { onSignedIn: () => void; destination: string }) {
-  const artcraftEnabled = useArtcraftAvailability();
+export function SsoRow({ onSignedIn, destination, allowArtcraft = true }: {
+  onSignedIn: () => void;
+  destination: string;
+  allowArtcraft?: boolean;
+}) {
+  const artcraftEnabled = useArtcraftAvailability(allowArtcraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!artcraftEnabled && !googleSsoEnabled && !githubSsoEnabled) return null;

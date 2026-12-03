@@ -128,7 +128,7 @@ Save the confidential Keycloak client secret for `craft-tokencraft` as the Worke
 
 Apply migration 150 and the runtime grants before deploying this release. The previous gateway at schema 149 can still start after the migration. The new gateway reads and consumes temporary OIDC flows in PostgreSQL and issues the same locally revocable TokenCraft sessions as its other sign-in methods.
 
-First-time users with a verified ArtCraft email can create a TokenCraft account with **Continue with ArtCraft ID**. Existing users sign in with their current TokenCraft method and use **User settings → Connected sign-in methods → ArtCraft ID** to connect. They can then use ArtCraft ID to access the same workspaces. The gateway resolves the account using the issuer and subject and checks the existing TokenCraft session before linking.
+The console sends sign-in and signup directly to the shared ArtCraft ID screen hosted by Keycloak. First-time users with a verified ArtCraft email can create a TokenCraft account there. To connect an existing TokenCraft workspace, open `/login?method=tokencraft`, sign in with its current method, and use **User settings → Connected sign-in methods → ArtCraft ID**. TokenCraft returns users to that form when the ArtCraft email already belongs to an unlinked account. The gateway resolves the account using the issuer and subject and checks the existing TokenCraft session before linking.
 
 For a self-hosted same-origin deployment, set `TOKENCRAFT_ARTCRAFT_ISSUER`, `TOKENCRAFT_ARTCRAFT_CLIENT_ID`, and `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET` on the gateway and register `APP_BASE_URL` plus `/v1/auth/craft/callback` in Keycloak. Leaving all three settings unset disables the option.
 

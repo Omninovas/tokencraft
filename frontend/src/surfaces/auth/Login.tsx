@@ -6,6 +6,7 @@ import { artcraftNotice } from "@/lib/artcraft";
 import { useAuth } from "@/lib/auth";
 import { isConnectDestination } from "@/lib/onboarding";
 import { safeRedirectPath } from "@/lib/redirect";
+import { ArtcraftEntry } from "./ArtcraftEntry";
 import { AuthCard, SsoRow } from "./AuthCard";
 
 export default function Login() {
@@ -23,7 +24,7 @@ export default function Login() {
   // bounced them from, else the dashboard.
   const from =
     safeRedirectPath(params.get("redirect_to")) ??
-    (location.state as { from?: string } | null)?.from ??
+    safeRedirectPath((location.state as { from?: string } | null)?.from) ??
     "/dashboard";
 
   const submit = async (e: FormEvent) => {
@@ -40,7 +41,7 @@ export default function Login() {
     }
   };
 
-  return (
+  const localForm = (
     <AuthCard
       title="Welcome back"
       subtitle={isConnectDestination(from) ? "Sign in to get your API key." : "Sign in to your TokenCraft account."}
@@ -54,7 +55,7 @@ export default function Login() {
       }
     >
       {providerNotice && <p role="alert" className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-500">{providerNotice}</p>}
-      <SsoRow onSignedIn={() => navigate(from, { replace: true })} destination={from} />
+      <SsoRow onSignedIn={() => navigate(from, { replace: true })} destination={from} allowArtcraft={false} />
       <form className="space-y-4" onSubmit={submit}>
         <label className="block space-y-1.5 text-sm font-medium">
           <span>Email</span>
@@ -92,4 +93,5 @@ export default function Login() {
       </form>
     </AuthCard>
   );
+  return <ArtcraftEntry destination={from}>{localForm}</ArtcraftEntry>;
 }

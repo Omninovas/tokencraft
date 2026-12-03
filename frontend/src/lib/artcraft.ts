@@ -2,28 +2,36 @@ import { useEffect, useState } from "react";
 import { api } from "./api";
 import { gatewayEnabled } from "./gateway";
 
-export function useArtcraftAvailability() {
+export function useArtcraftAvailability(check = true) {
   const [enabled, setEnabled] = useState(false);
   useEffect(() => {
-    if (!gatewayEnabled) return;
+    if (!check || !gatewayEnabled) return;
     const controller = new AbortController();
     void api.artcraftAvailability(controller.signal)
       .then((status) => setEnabled(status.enabled === true))
       .catch(() => {});
     return () => controller.abort();
-  }, []);
-  return enabled;
+  }, [check]);
+  return check && enabled;
 }
 
-export async function startArtcraftSignIn(returnTo: string, link = false) {
-  const { authorization_url } = await api.startArtcraft(returnTo, link);
+export const tokenCraftLoginPath = "/login?method=tokencraft";
+
+export async function startArtcraftSignIn(
+  returnTo: string,
+  link = false,
+  options: { signal?: AbortSignal; replace?: boolean } = {},
+) {
+  const { authorization_url } = await api.startArtcraft(returnTo, link, options.signal);
+  if (options.signal?.aborted) return;
   const destination = new URL(authorization_url);
   const loopback = import.meta.env.DEV && destination.protocol === "http:"
     && ["localhost", "127.0.0.1", "[::1]"].includes(destination.hostname);
   if (destination.protocol !== "https:" && !loopback) {
     throw new Error("The ArtCraft ID sign-in link was invalid. Try again.");
   }
-  window.location.assign(destination.href);
+  if (options.replace) window.location.replace(destination.href);
+  else window.location.assign(destination.href);
 }
 
 export function artcraftNotice(status: string | null) {
