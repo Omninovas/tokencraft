@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { once } from "node:events";
 import { test } from "node:test";
 import vm from "node:vm";
+import { journalHost } from "./gateway-runtime.mjs";
 import { hostedQueueState } from "../../plugins/providers/inference/queue-state.mjs";
 
 test("the hosted queue journal survives a new client and fences competing writes", async () => {
@@ -17,10 +18,13 @@ test("the hosted queue journal survives a new client and fences competing writes
     this.setExport("DurableObject", Binding);
     this.setExport("WorkerEntrypoint", Binding);
   }, { context });
-  await module.link(() => bindings);
+  const runtime = new vm.SyntheticModule(["journalHost"], function () {
+    this.setExport("journalHost", journalHost);
+  }, { context });
+  await module.link((specifier) => specifier === "cloudflare:workers" ? bindings : runtime);
   await module.evaluate();
 
-  const { ProviderStateOutbound, ProviderJobState, journalHost } = module.namespace;
+  const { ProviderStateOutbound, ProviderJobState } = module.namespace;
   const journals = new Map();
   const namespace = {
     getByName(name) {

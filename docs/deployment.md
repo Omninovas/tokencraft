@@ -122,11 +122,13 @@ The [Cloudflare production workflow](https://github.com/storytold/tokencraft/blo
 
 Run **Container smoke** on the release commit and publish its checked Linux gateway image to the account's Cloudflare registry. For the first deployment, supply `DATABASE_URL`, `SESSION_SECRET`, and `TOKENCRAFT_DEMO_PAYLOAD_KEY` as Worker secrets via Wrangler's `--secrets-file` setting or the Worker dashboard. Keep those values in Cloudflare and use a separate migration login. For PlanetScale's public CA, use the direct URL with `sslmode=verify-full` and omit libpq's `sslrootcert=system` option in the SQLx connection string. Once configured, dispatch **Cloudflare production** from the same commit on `main` with the image's digest reference and a token authorized for that Worker and its Container deployment. [Cloudflare Container deployments](https://developers.cloudflare.com/containers/guides/deploy/)
 
-For a console-only release, Wrangler can reuse the active, verified gateway image. After building the hosted console from its release commit, pass the active gateway's digest-pinned image and append its full Git SHA as the third argument to `deploy/cloudflare/production-config.mjs`. The config generator checks that the two revisions differ only in console, documentation, and release verification files. Run `scripts/smoke_hosted_console.sh` with the new console revision and build manifest as usual, and export `TOKENCRAFT_GATEWAY_SOURCE_REVISION` with the reused gateway's full SHA. This checks the gateway and console against their respective revisions.
+The workflow defaults to the `preserve` inference profile. It reads the enabled modes from the single active Worker version and stops if that version changes before deployment. Select `none`, `fal`, `artcraft`, or `both` for an intentional change. Use an explicit profile for a first deployment or to replace a deliberate traffic split. Drain affected requests before disabling their connectors.
+
+For a console-only release, supply the active verified image as `gateway_image` and its full Git SHA as `gateway_revision`. For a manual release, pass that SHA as the third argument to `deploy/cloudflare/production-config.mjs` and set the active inference modes when generating the config. The generator checks that the two revisions differ only in console, documentation, and release verification files. The same gateway image, gateway revision, and container settings reuse the same instance, including when inference is enabled. Runtime changes such as credential rotation select a fresh instance. Allow database connection headroom for old and new instances during gateway updates, including the first release that uses this runtime identity. For a manual smoke check, export `TOKENCRAFT_GATEWAY_SOURCE_REVISION` with the active gateway's full SHA and pass the new console revision and build manifest to `scripts/smoke_hosted_console.sh`. This checks each component against its own revision.
 
 ### Enable the fal production pilot
 
-Set the encrypted `FAL_KEY` in the production Worker. Turn on the **fal pilot** input of **Cloudflare production**, or set `TOKENCRAFT_PROVIDER_PILOT=true` when generating the production Wrangler config for a manual release. The pilot loads one managed connector-backed offer, `fal_flux_schnell`, for FLUX.1 Schnell. The Worker gives the vendor key to the fal connector and the gateway receives a separate loopback connector token.
+Set the encrypted `FAL_KEY` in the production Worker. Select `fal` or `both` in **Cloudflare production**, or set `TOKENCRAFT_PROVIDER_PILOT=true` when generating the production Wrangler config for a manual release. The pilot loads one managed connector-backed offer, `fal_flux_schnell`, for FLUX.1 Schnell. The Worker gives the vendor key to the fal connector and the gateway receives a separate loopback connector token.
 
 The pilot allows one 512×512 PNG per request at the reviewed list rate of $0.003 per image. A shared Durable Object reserves each upstream submission attempt before it leaves TokenCraft. Its 1,000-attempt allowance persists across restarts, redeployments, and retries, bounding the pilot at $3 at that rate. Successful receipts can still be polled when the allowance is exhausted. A minute-by-minute trigger keeps polling available during the pilot. [fal pricing](https://fal.ai/models/fal-ai/flux/schnell)
 
@@ -138,10 +140,10 @@ The public **ArtCraft models and pricing** page ships with the hosted console.
 To also enable generation for the reviewed [fal and Kinovi presets](../deploy/cloudflare/artcraft-inference.json),
 set the encrypted Worker secret `TOKENCRAFT_PROVIDER_CREDENTIAL_KEY` to an independently
 generated 32-byte hex value and retain it for the life of the credential vault.
-Select **artcraft inference** when dispatching **Cloudflare production** or set
+Select `artcraft` or `both` when dispatching **Cloudflare production** or set
 `TOKENCRAFT_ARTCRAFT_INFERENCE=true` when generating a manual release. These
 presets use the customer's provider key and the provider bills that account.
-The **fal pilot** option independently controls the existing managed offer.
+The `both` profile also enables the existing managed fal offer.
 
 Start by checking the hosted inventory, readiness, and available offer IDs.
 In a test account, use **Settings → Connected providers** with a dedicated
