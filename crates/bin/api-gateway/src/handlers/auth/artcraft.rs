@@ -130,10 +130,10 @@ pub async fn artcraft_callback(
     None
   };
 
-  let mut response = match (query, flow) {
-    (Ok(Query(query)), Some(flow)) => finish(&state, provider, &headers, query, flow).await,
-    _ => Redirect::to("/login?artcraft=expired").into_response(),
+  let (Ok(Query(query)), Some(flow)) = (query, flow) else {
+    return Ok(private(Redirect::to("/login?artcraft=expired").into_response()));
   };
+  let mut response = finish(&state, provider, &headers, query, flow).await;
   set_cookie_header(&mut response, &flow_cookie("", state.cookie_secure, 0));
   Ok(private(response))
 }

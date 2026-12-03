@@ -288,6 +288,8 @@ async fn verified_sign_in_and_explicit_account_linking() {
   );
 
   let unverified = start(&app, &fixture, false, None).await;
+  let stale = send(&app, get(&first.callback, Some(&unverified.binding))).await;
+  assert!(!stale.headers().contains_key(header::SET_COOKIE));
   let denied = finish(&app, &fixture, &unverified, "unverified", &unique_email(), false, None).await;
   assert!(denied.headers()[header::LOCATION]
     .to_str()
