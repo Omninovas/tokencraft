@@ -22,11 +22,13 @@ RUN python3 scripts/native_package.py --output /tmp/packages ${SOURCE_REVISION:+
     && mkdir /tmp/tokencraft-package \
     && tar -xzf /tmp/packages/tokencraft-*.tar.gz -C /tmp/tokencraft-package --strip-components=1
 
+FROM node:22-trixie-slim AS node-runtime
+
 FROM debian:trixie-slim AS gateway
 LABEL org.opencontainers.image.title="TokenCraft gateway" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates libstdc++6 \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/tokencraft
 COPY --from=build /tmp/tokencraft-package/LICENSE /tmp/tokencraft-package/SECURITY.md /tmp/tokencraft-package/VERSION.json ./
@@ -34,6 +36,9 @@ COPY --from=build /tmp/tokencraft-package/catalog/ ./catalog/
 COPY --from=build /tmp/tokencraft-package/contracts/ ./contracts/
 COPY --from=build /tmp/tokencraft-package/deploy/postgres/ ./deploy/postgres/
 COPY --from=build /tmp/tokencraft-package/bin/api-gateway /tmp/tokencraft-package/bin/admin-cli /usr/local/bin/
+COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /tmp/tokencraft-package/plugins/providers/inference/ ./plugins/providers/inference/
+COPY deploy/container/provider-pilot.mjs ./provider-pilot.mjs
 USER 65532:65532
 EXPOSE 4000
 ENTRYPOINT ["api-gateway"]

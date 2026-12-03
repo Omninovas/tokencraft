@@ -1,5 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { gatewayRoutes } from "./production-routes.mjs";
+import { journalHost } from "./provider-job-state.mjs";
+
+export { ProviderJobState, ProviderStateOutbound } from "./provider-job-state.mjs";
+
+function gatewayInstance(env) {
+  const release = env.TOKENCRAFT_PROVIDER_CATALOG ? env.WORKER_VERSION.id : env.SOURCE_REVISION;
+  return env.GATEWAY.getByName(`gateway-${release}`, { locationHint: "enam" });
+}
 
 const gatewayPort = 4000;
 const idleTimeoutMs = 60_000;
@@ -13,9 +21,21 @@ function gatewayUnavailable() {
 
 export class Gateway extends DurableObject {
   startup;
+  ready = false;
 
   async start(container) {
+    const catalog = this.env.TOKENCRAFT_PROVIDER_CATALOG;
     if (!container.running) {
+      let pilotEnv = {};
+      if (catalog) {
+        if (!this.env.FAL_KEY?.trim()) throw new Error("fal Worker secret is missing");
+        await container.interceptOutboundHttp(journalHost, this.ctx.exports.ProviderStateOutbound);
+        pilotEnv = {
+          FAL_KEY: this.env.FAL_KEY,
+          TOKENCRAFT_PROVIDER_CATALOG: catalog,
+          TOKENCRAFT_QUEUE_STATE_ORIGIN: `http://${journalHost}`,
+        };
+      }
       const { DATABASE_URL, SESSION_SECRET, TOKENCRAFT_DEMO_PAYLOAD_KEY, CONSOLE_ORIGIN } = this.env;
       if (!DATABASE_URL || !SESSION_SECRET || !TOKENCRAFT_DEMO_PAYLOAD_KEY) {
         throw new Error("TokenCraft gateway secrets are missing");
@@ -35,22 +55,23 @@ export class Gateway extends DurableObject {
           DATABASE_URL,
           SESSION_SECRET,
           TOKENCRAFT_DEMO_PAYLOAD_KEY,
+          ...pilotEnv,
           ...(this.env.TOKENCRAFT_ARTCRAFT_CLIENT_SECRET ? {
             TOKENCRAFT_ARTCRAFT_ISSUER: this.env.TOKENCRAFT_ARTCRAFT_ISSUER,
             TOKENCRAFT_ARTCRAFT_CLIENT_ID: this.env.TOKENCRAFT_ARTCRAFT_CLIENT_ID,
             TOKENCRAFT_ARTCRAFT_CLIENT_SECRET: this.env.TOKENCRAFT_ARTCRAFT_CLIENT_SECRET,
           } : {}),
         },
-        entrypoint: [
+        entrypoint: catalog ? ["/usr/local/bin/node", "/opt/tokencraft/provider-pilot.mjs"] : [
           "/bin/sh", "-ec",
           'umask 077; printf \'%s\\n\' \'{"version":1,"offers":[]}\' > "$TOKENCRAFT_CORE_CATALOG"; exec /usr/local/bin/api-gateway',
         ],
       });
     }
-    await container.setInactivityTimeout(idleTimeoutMs);
+    await container.setInactivityTimeout(catalog ? 90_000 : idleTimeoutMs);
     const port = container.getTcpPort(gatewayPort);
-    const deadline = Date.now() + 30_000;
-    while (container.running && Date.now() < deadline) {
+    const deadline = Date.now() + 45_000;
+    while (Date.now() < deadline) {
       try {
         const ready = await port.fetch("http://container/ready", { signal: AbortSignal.timeout(1_500) });
         const healthy = ready.ok && ready.headers.get("TokenCraft-Source-Revision") === this.env.SOURCE_REVISION;
@@ -64,16 +85,26 @@ export class Gateway extends DurableObject {
     throw new Error("TokenCraft container did not report release readiness");
   }
 
+  async warm() {
+    const container = this.ctx.container;
+    if (!this.startup && (!container.running || !this.ready)) {
+      this.ready = false;
+      this.startup = this.start(container).then(() => {
+        this.ready = true;
+      }).catch((error) => {
+        console.error("TokenCraft container startup failed", { release: this.env.SOURCE_REVISION });
+        throw error;
+      }).finally(() => {
+        this.startup = undefined;
+      });
+    }
+    await this.startup;
+  }
+
   async fetch(request) {
     try {
+      await this.warm();
       const container = this.ctx.container;
-      if (!container.running || !this.startup) {
-        this.startup = this.start(container).catch((error) => {
-          this.startup = undefined;
-          throw error;
-        });
-      }
-      await this.startup;
       const { pathname, search } = new URL(request.url);
       const upstream = new URL("http://container");
       upstream.pathname = pathname;
@@ -86,6 +117,13 @@ export class Gateway extends DurableObject {
 }
 
 export default {
+  async scheduled(_event, env) {
+    if (!env.TOKENCRAFT_PROVIDER_CATALOG) return;
+    const response = await gatewayInstance(env).fetch(new Request(`${env.CONSOLE_ORIGIN}/ready`));
+    await response.body?.cancel();
+    if (!response.ok) throw new Error("TokenCraft fal gateway is unavailable");
+  },
+
   fetch(request, env) {
     const url = new URL(request.url);
     // Static Assets uses the same route list for run_worker_first.
@@ -101,7 +139,6 @@ export default {
     headers.set("X-Forwarded-Proto", "https");
     headers.set("X-Forwarded-Host", url.host);
     const forwarded = new Request(request, { headers, redirect: "manual" });
-    return env.GATEWAY.getByName(`gateway-${env.SOURCE_REVISION}`, { locationHint: "enam" })
-      .fetch(forwarded).catch(gatewayUnavailable);
+    return gatewayInstance(env).fetch(forwarded).catch(gatewayUnavailable);
   },
 };

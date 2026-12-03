@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "offers": [
+    {
+      "id": "fal_flux_schnell",
+      "provider": "fal",
+      "model": "flux_schnell",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/flux/schnell",
+      "local_binding": "fal",
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 3000000,
+        "aspect_ratios": ["1:1"]
+      },
+      "capabilities": [{
+        "kind": "text_to_image",
+        "max_output_count": 1,
+        "output": { "formats": ["png"], "dimensions": [{ "width": 512, "height": 512 }] }
+      }]
+    }
+  ]
+}

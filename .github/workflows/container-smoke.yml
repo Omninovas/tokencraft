@@ -45,6 +45,13 @@ jobs:
           docker build --file deploy/container/Dockerfile --target gateway \
             --build-arg "SOURCE_REVISION=$GITHUB_SHA" --tag tokencraft-gateway:ci .
           docker compose build --build-arg "SOURCE_REVISION=$GITHUB_SHA"
+      - name: Verify the hosted provider pilot
+        run: |
+          node --experimental-vm-modules --test deploy/cloudflare/provider-job-state.test.mjs
+          docker run --rm --network none --entrypoint node tokencraft-gateway:ci \
+            --check /opt/tokencraft/provider-pilot.mjs
+          docker run --rm --network none --entrypoint node tokencraft-gateway:ci \
+            --input-type=module -e 'await import("./plugins/providers/inference/queue-state.mjs")'
       - name: Verify image metadata and support files
         id: image_metadata
         shell: bash

@@ -115,6 +115,7 @@
 !plugins/providers/compute/z-image-turbo/model.json
 !plugins/providers/inference/README.md
 !plugins/providers/inference/artifact-links.mjs
+!plugins/providers/inference/queue-state.mjs
 !plugins/providers/inference/fal/LICENSE
 !plugins/providers/inference/fal/README.md
 !plugins/providers/inference/fal/bindings.example.json
@@ -179,6 +180,7 @@
 # Container entry points and native package verification
 !deploy/container/Dockerfile
 !deploy/container/run-demo.sh
+!deploy/container/provider-pilot.mjs
 !scripts/native_package.py
 !scripts/compute_plugins.py
 !scripts/postgres_tools.py

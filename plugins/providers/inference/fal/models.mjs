@@ -1,3 +1,4 @@
+export const schnellModel = 'fal-ai/flux/schnell';
 export const legacyModel = 'fal-ai/flux/dev';
 export const imageEditModel = 'fal-ai/flux-general/image-to-image';
 export const maskedEditModel = 'fal-ai/flux-pro/v1/fill';
@@ -44,6 +45,20 @@ function imageFiles(result) {
 }
 
 export const models = new Map([
+  [schnellModel, {
+    kind: 'image',
+    statusPath: 'fal-ai/flux',
+    mediaType: 'image/png',
+    maxBytes: 2 * 1024 * 1024,
+    input(job) {
+      const options = imageOptions(job);
+      const dimensions = job.output?.dimensions;
+      if (!options || job.count !== 1 || job.aspect_ratio !== '1:1'
+          || (dimensions && (dimensions.width !== 512 || dimensions.height !== 512))) return;
+      return { ...options, image_size: { width: 512, height: 512 }, num_inference_steps: 4 };
+    },
+    files: imageFiles,
+  }],
   [legacyModel, {
     kind: 'image',
     statusPath: 'fal-ai/flux',

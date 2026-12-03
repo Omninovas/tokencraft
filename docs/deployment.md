@@ -124,6 +124,14 @@ Run **Container smoke** on the release commit and publish its checked Linux gate
 
 For a console-only release, Wrangler can reuse the active, verified gateway image. After building the hosted console from its release commit, pass the active gateway's digest-pinned image and append its full Git SHA as the third argument to `deploy/cloudflare/production-config.mjs`. The config generator checks that the two revisions differ only in console, documentation, and release verification files. Run `scripts/smoke_hosted_console.sh` with the new console revision and build manifest as usual, and export `TOKENCRAFT_GATEWAY_SOURCE_REVISION` with the reused gateway's full SHA. This checks the gateway and console against their respective revisions.
 
+### Enable the fal production pilot
+
+Set the encrypted `FAL_KEY` in the production Worker. Turn on the **fal pilot** input of **Cloudflare production**, or set `TOKENCRAFT_PROVIDER_PILOT=true` when generating the production Wrangler config for a manual release. The pilot loads one managed connector-backed offer, `fal_flux_schnell`, for FLUX.1 Schnell. The Worker gives the vendor key to the fal connector and the gateway receives a separate loopback connector token.
+
+The pilot allows one 512×512 PNG per request at the reviewed list rate of $0.003 per image. A shared Durable Object reserves each upstream submission attempt before it leaves TokenCraft. Its 1,000-attempt allowance persists across restarts, redeployments, and retries, bounding the pilot at $3 at that rate. Successful receipts can still be polled when the allowance is exhausted. A minute-by-minute trigger keeps polling available during the pilot. [fal pricing](https://fal.ai/models/fal-ai/flux/schnell)
+
+Verify the binding with the [catalog preflight](provider-connectors.md#check-catalog-bindings) and send a limited request from a scoped project key. Check the result and its digest, the request trace, the project's usage, and its connector logs. Drain accepted jobs before disabling the pilot.
+
 ### ArtCraft ID in production
 
 Save the confidential Keycloak client secret for `craft-tokencraft` as the Worker secret `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET`. The production config supplies the public issuer and client ID. Enable the authorization code flow with S256 PKCE, RS256 ID tokens, and the optional `email` scope. Register the exact redirect URI `https://tokencraft-console.brandon-396.workers.dev/v1/auth/craft/callback` for this client. The gateway connects to the public ArtCraft realm over HTTPS.

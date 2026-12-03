@@ -1,13 +1,12 @@
 import { logRequestTrace, monitoringProbe, serviceAuthorization } from './service-auth.mjs';
 import { delegatedKey, keyTag, matchesKey } from './tenant-keys.mjs';
 import { imageEditSourceLimit, imagePromptByteLimit, legacyModel } from './models.mjs';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
-import { link, lstat, mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { fetchArtifactLink } from '../artifact-links.mjs';
+import { fileQueueState } from '../queue-state.mjs';
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const hexToken = /^[a-f0-9]{64}$/;
@@ -106,19 +105,13 @@ export function required(name) {
 
 // Store the submit intent before the paid call. A crash at the acknowledgement
 // boundary leaves an unresolved intent, which suppresses another vendor POST.
-export async function queueServer({ state: statePath, token, provider, webhooks, tenantKeys = false,
+export async function queueServer({ state: statePath, journal, token, provider, webhooks, tenantKeys = false,
   previousToken, previousTokenExpiresAt, monitoringToken, traceLogs = false }) {
   const monitor = monitoringProbe(monitoringToken, token, previousToken, ['submit', 'status', 'artifact', 'lookup']);
   const authorize = serviceAuthorization(token, {
     previousToken, previousTokenExpiresAt, minimumPreviousLength: tenantKeys ? 32 : 24,
   });
-  const state = resolve(statePath);
-  await mkdir(state, { mode: 0o700, recursive: true });
-  const directory = await lstat(state);
-  if (!directory.isDirectory() || (directory.mode & 0o077) !== 0) {
-    throw new Error('plugin state must be a private directory');
-  }
-  const recordPath = (id) => join(state, `${id}.json`);
+  const { load, save } = journal ?? await fileQueueState(statePath);
   const activeWrites = new Map();
   const notifications = new Map();
 
@@ -135,38 +128,6 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
       return await next;
     } finally {
       if (activeWrites.get(id) === next) activeWrites.delete(id);
-    }
-  }
-
-  async function syncDirectory() {
-    const handle = await open(state, 'r');
-    try {
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-  }
-
-  async function load(id) {
-    try {
-      return JSON.parse(await readFile(recordPath(id), 'utf8'));
-    } catch (error) {
-      if (error.code === 'ENOENT') return undefined;
-      throw error;
-    }
-  }
-
-  async function save(id, record, { create = false } = {}) {
-    const pending = join(state, `.${randomUUID()}.json`);
-    try {
-      await writeFile(pending, JSON.stringify(record), { mode: 0o600, flush: true, flag: 'wx' });
-      if (create) await link(pending, recordPath(id));
-      else await rename(pending, recordPath(id));
-      await syncDirectory();
-    } finally {
-      await unlink(pending).catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
     }
   }
 
@@ -219,7 +180,7 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
       // Persist an unresolved intent before retrying. A restart during this
       // attempt must reconcile the original job instead of submitting again.
       const retry = { ...recorded, outcome: undefined, retryAt: undefined, retried: true };
-      await save(id, retry);
+      await save(id, retry, { previous: recorded });
       return { intent: retry };
     });
     if (!reserved.intent) return reply(publicOutcome(reserved.outcome));
@@ -237,7 +198,7 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
       const retryAt = canRetry ? Date.now() + outcome.retry_after_ms : undefined;
       const result = outcome.status === 'unavailable' && !canRetry
         ? { status: 'unavailable', cooldown_ms: outcome.cooldown_ms ?? outcome.retry_after_ms } : outcome;
-      await save(id, { ...record, outcome: result, retryAt });
+      await save(id, { ...record, outcome: result, retryAt }, { previous: record });
       return result;
     });
     return reply(publicOutcome(saved));
@@ -258,14 +219,14 @@ export async function queueServer({ state: statePath, token, provider, webhooks,
       if (job.gatewayNotified) return {};
       if (!job.terminal) {
         const outcome = { status: 'accepted', handle: terminal.handle };
-        await save(id, { ...job, outcome, terminal: terminal.status });
+        await save(id, { ...job, outcome, terminal: terminal.status }, { previous: job });
       }
 
       let delivery = notifications.get(id);
       if (!delivery) {
         delivery = webhooks.notify(id, job.completionToken).then(() => serialize(id, async () => {
           const latest = await load(id);
-          await save(id, { ...latest, gatewayNotified: true });
+          await save(id, { ...latest, gatewayNotified: true }, { previous: latest });
         })).finally(() => notifications.delete(id));
         notifications.set(id, delivery);
       }
