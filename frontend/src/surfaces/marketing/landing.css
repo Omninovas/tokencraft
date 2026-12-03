@@ -64,51 +64,11 @@
   filter: hue-rotate(148deg) saturate(0.85);
 }
 
-/* Match the WebP's 3:2 cover size and offsets so the flecks follow its rays at every crop. */
-.landing-prism-flow {
-  --art-width: max(100cqw, 150cqh);
-  --pulse-duration: 7.6s;
-  --pulse-delay: 1.05s;
-  position: absolute;
-  display: none;
-  left: var(--art-x);
-  top: var(--art-y);
-  width: var(--art-width);
-  aspect-ratio: 3 / 2;
-  transform: translate(calc(-1 * var(--art-x)), calc(-1 * var(--art-y)));
-}
-
-.landing-prism-glow {
-  position: absolute;
-  left: 66.6%;
-  top: 46.45%;
-  width: 8.5%;
-  aspect-ratio: 1;
-  background: radial-gradient(circle, #9cf5e66c, #2dd4bf30 26%, transparent 70%);
-  opacity: 0;
-}
-
-.landing-prism-halo {
-  position: absolute;
-  width: 14%;
-  aspect-ratio: 4 / 1;
-  background: radial-gradient(ellipse, #a7f3e452, #5eead42c 31%, transparent 72%);
-  opacity: 0;
-}
-
-.landing-prism-halo-inlet { left: 59.8%; top: 46.45%; }
-.landing-prism-halo-outlet {
-  left: 81%;
-  top: 47.2%;
-  aspect-ratio: 2.6 / 1;
-  --halo-delay: 0.8s;
-}
-
 .landing-prism-toggle {
   position: absolute;
   inset-inline-end: clamp(0.75rem, 2vw, 1.5rem);
   inset-block-end: 0.85rem;
-  display: none;
+  display: grid;
   width: 2.75rem;
   height: 2.75rem;
   place-items: center;
@@ -126,48 +86,6 @@
 }
 
 .dark .landing-prism-toggle:hover { background: #14302d; }
-
-.landing-prism-fleck {
-  position: absolute;
-  width: 1.35rem;
-  height: 0.42rem;
-  background:
-    radial-gradient(ellipse 2px 1px at 62% 50%, #e6fffa 30%, transparent),
-    radial-gradient(ellipse 1px 0.75px at 27% 62%, #a7f3e4 25%, transparent),
-    radial-gradient(ellipse, #5eead478, transparent 66%);
-  opacity: 0;
-}
-
-.landing-prism-inlet { left: 38%; top: 46.4%; }
-
-/* The outgoing rays change angle at the outer glass frame, around 85% of the original image. */
-.landing-prism-outlet { left: 68.36%; }
-.landing-prism-outlet-upper {
-  top: 45.66%;
-  --ray-bend: -0.0465;
-  --ray-end: -0.0964;
-}
-
-.landing-prism-outlet-upper-inner {
-  top: 46.34%;
-  --ray-bend: -0.0247;
-  --ray-end: -0.0495;
-  --ray-delay: 65ms;
-}
-
-.landing-prism-outlet-lower-inner {
-  top: 47.02%;
-  --ray-bend: 0.0174;
-  --ray-end: 0.0311;
-  --ray-delay: 25ms;
-}
-
-.landing-prism-outlet-lower {
-  top: 47.66%;
-  --ray-bend: 0.041;
-  --ray-end: 0.0742;
-  --ray-delay: 90ms;
-}
 
 .landing-kicker {
   display: flex;
@@ -626,54 +544,7 @@
   to { opacity: 1; transform: none; }
 }
 
-@keyframes landing-prism-inlet {
-  0% { opacity: 0; transform: translate(-50%, -50%); }
-  4%, 10% { opacity: 0.72; }
-  15%, 100% { opacity: 0; transform: translate(calc(-50% + var(--art-width) * 0.288), -50%); }
-}
-
-@keyframes landing-prism-glow {
-  0%, 100% { opacity: 0.12; transform: translate(-50%, -50%) scale(0.9); }
-  10% { opacity: 0.2; transform: translate(-50%, -50%) scale(0.94); }
-  18% { opacity: 0.7; transform: translate(-50%, -50%) scale(1.05); }
-  36% { opacity: 0.17; transform: translate(-50%, -50%) scale(1.13); }
-  67% { opacity: 0.23; transform: translate(-50%, -50%) scale(1.02); }
-}
-
-@keyframes landing-prism-halo {
-  0%, 4% { opacity: 0; transform: translate(-50%, -50%) scale(0.9); }
-  12% { opacity: 0.45; }
-  25%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(1.1); }
-}
-
-@keyframes landing-prism-outlet {
-  0%, 15% { opacity: 0; transform: translate(-50%, -50%); }
-  20% { opacity: 0.66; }
-  25% { transform: translate(calc(-50% + var(--art-width) * 0.1628), calc(-50% + var(--art-width) * var(--ray-bend))); }
-  30% { opacity: 0.49; }
-  35%, 100% { opacity: 0; transform: translate(calc(-50% + var(--art-width) * 0.3027), calc(-50% + var(--art-width) * var(--ray-end))); }
-}
-
 @media (prefers-reduced-motion: no-preference) {
-  @supports (width: 100cqw) {
-    .landing-hero-art[data-motion-observed][data-loaded] .landing-prism-flow { display: block; }
-    .landing-hero-art[data-motion-observed][data-loaded] ~ .landing-prism-toggle { display: grid; }
-  }
-
-  .landing-prism-glow { animation: landing-prism-glow var(--pulse-duration) var(--pulse-delay) ease-in-out infinite; }
-  .landing-prism-halo {
-    animation: landing-prism-halo var(--pulse-duration) calc(var(--pulse-delay) + var(--halo-delay, 0ms)) ease-in-out infinite;
-  }
-  .landing-prism-inlet { animation: landing-prism-inlet var(--pulse-duration) var(--pulse-delay) linear infinite; }
-  .landing-prism-outlet {
-    animation: landing-prism-outlet var(--pulse-duration) calc(var(--pulse-delay) + var(--ray-delay, 0ms)) linear infinite;
-  }
-
-  .landing-prism-flow > span { animation-play-state: paused; }
-  .landing-hero-art[data-in-view]:not([data-tab-hidden], [data-motion-paused]) .landing-prism-flow > span {
-    animation-play-state: running;
-  }
-
   .landing-hero-art { animation: landing-art-enter 1050ms ease-out both; }
   .landing-hero-content > * { animation: landing-enter 680ms cubic-bezier(0.2, 0.65, 0.25, 1) both; }
   .landing-hero-content h1 { animation-delay: 75ms; }

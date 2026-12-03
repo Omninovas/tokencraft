@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, AudioLines, Box, Check, ChevronDown, Database, GitBranch, Github, Globe, Image, KeyRound, ListTree, MessageSquare, Pause, Play, Terminal, Video, type LucideIcon } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Container, buttonClass } from "@/components/ui";
@@ -7,6 +7,12 @@ import { staticPreview } from "@/lib/gateway";
 import { getStartedPath } from "@/lib/onboarding";
 import { useTheme } from "@/lib/theme";
 import "./landing.css";
+
+// three.js loads only when the hero can draw it.
+const PrismScene = lazy(() => import("./PrismScene"));
+const canDraw3d = () => {
+  try { return Boolean(document.createElement("canvas").getContext("webgl2")); } catch { return false; }
+};
 
 // The page's calls to action: the shared buttons at their large size.
 const solidCta = buttonClass({ size: "lg" }, "landing-button");
@@ -91,9 +97,10 @@ export default function Landing() {
   const agent = getStartedPath(Boolean(user), true);
   const page = useRef<HTMLDivElement>(null);
   const [prismPaused, setPrismPaused] = useState(false);
-  const prismImage = mode === "dark"
-    ? "/brand/tokencraft-hero-centered-prism.webp"
-    : "/brand/tokencraft-hero-centered-prism-light.webp";
+  const [heroInView, setHeroInView] = useState(true);
+  const [webgl] = useState(canDraw3d);
+  // The art holds still for people who ask for less motion, and on phones.
+  const [stillMotion] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce), (width < 48rem)").matches);
   const prismAction = prismPaused ? "Resume prism animation" : "Pause prism animation";
   const PrismIcon = prismPaused ? Play : Pause;
 
@@ -102,14 +109,10 @@ export default function Landing() {
     if (!root || !("IntersectionObserver" in window)) return;
 
     const heroArt = root.querySelector(".landing-hero-art");
-    const updateTabVisibility = () => {
-      heroArt?.toggleAttribute("data-tab-hidden", document.hidden);
-    };
-
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (entry.target === heroArt) {
-          heroArt.toggleAttribute("data-in-view", entry.isIntersecting);
+          setHeroInView(entry.isIntersecting);
           continue;
         }
         if (!entry.isIntersecting) continue;
@@ -118,18 +121,10 @@ export default function Landing() {
       }
     }, { rootMargin: "0px 0px -6% 0px" });
 
-    if (heroArt) {
-      heroArt.setAttribute("data-motion-observed", "");
-      observer.observe(heroArt);
-      updateTabVisibility();
-      document.addEventListener("visibilitychange", updateTabVisibility);
-    }
+    if (heroArt) observer.observe(heroArt);
     root.querySelectorAll(".landing-reveal:not([data-visible])").forEach((element) => observer.observe(element));
-    return () => {
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", updateTabVisibility);
-    };
-  }, [prismImage]);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div className="landing-page" ref={page}>
@@ -147,40 +142,32 @@ export default function Landing() {
             <Link to="/models" className={outlineCta}>Explore models</Link>
           </div>
         </Container>
-        <div
-          key={prismImage}
-          className="landing-hero-art"
-          data-motion-paused={prismPaused ? "" : undefined}
-        >
-          <img
-            className="landing-hero-image"
-            src={prismImage}
-            alt="A centered diamond prism in a square amber-glass frame fans one beam into four copper rays."
-            width={1536}
-            height={1024}
-            fetchPriority="high"
-            onLoad={(event) => { event.currentTarget.parentElement?.setAttribute("data-loaded", ""); }}
-          />
-          <div className="landing-prism-flow" aria-hidden="true">
-            <span className="landing-prism-glow" />
-            <span className="landing-prism-halo landing-prism-halo-inlet" />
-            <span className="landing-prism-halo landing-prism-halo-outlet" />
-            <span className="landing-prism-fleck landing-prism-inlet" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-upper" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-upper-inner" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-lower-inner" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-lower" />
-          </div>
+        <div className="landing-hero-art">
+          {webgl ? (
+            <Suspense fallback={null}>
+              <PrismScene light={mode !== "dark"} running={!stillMotion && !prismPaused && heroInView} />
+            </Suspense>
+          ) : (
+            <img
+              className="landing-hero-image"
+              src={mode === "dark" ? "/brand/tokencraft-hero-centered-prism.webp" : "/brand/tokencraft-hero-centered-prism-light.webp"}
+              alt="A centered diamond prism in a square glass frame fans one beam into four rays."
+              width={1536}
+              height={1024}
+            />
+          )}
         </div>
-        <button
-          className="landing-prism-toggle"
-          type="button"
-          aria-label={prismAction}
-          title={prismAction}
-          onClick={() => setPrismPaused((paused) => !paused)}
-        >
-          <PrismIcon size={17} strokeWidth={1.85} aria-hidden />
-        </button>
+        {webgl && !stillMotion && (
+          <button
+            className="landing-prism-toggle"
+            type="button"
+            aria-label={prismAction}
+            title={prismAction}
+            onClick={() => setPrismPaused((paused) => !paused)}
+          >
+            <PrismIcon size={17} strokeWidth={1.85} aria-hidden />
+          </button>
+        )}
       </section>
 
       <section id="how-routing-works" className="landing-section" aria-labelledby="landing-routing-title">
