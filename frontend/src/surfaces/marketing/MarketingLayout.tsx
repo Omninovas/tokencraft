@@ -111,7 +111,7 @@ function HeaderAuth() {
   if (loading || signOutStatus) return <div className="w-19 border-l border-border" aria-hidden />;
   if (!user) {
     return (
-      <Link to={entryPath("/login", connectPath)} className="flex items-center border-l border-border px-3 font-mono text-xs font-semibold uppercase tracking-wide hover:bg-surface2 sm:px-4">Sign in</Link>
+      <Link to={entryPath("/login", connectPath)} className="flex items-center bg-fg px-3 font-mono text-xs font-semibold uppercase tracking-wide text-bg transition-colors hover:bg-brand-fill hover:text-brand-fg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand sm:px-4">Sign in</Link>
     );
   }
   return <UserMenu />;
