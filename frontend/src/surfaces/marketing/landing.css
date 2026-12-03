@@ -687,8 +687,11 @@
   .landing-explorer-controls button { transition: background-color 150ms, border-color 150ms, color 150ms, opacity 150ms; }
 }
 
-@media (min-width: 80rem) {
+/* Side rails sit one gutter outside the column, so content keeps the header's edge and never touches a rail. */
+@media (min-width: 86rem) {
   :is(.landing-section, .landing-open-source) > div {
+    width: min(100%, 1280px + var(--gutter) * 2);
+    padding-inline: var(--gutter);
     border-inline: 1px solid hsl(var(--border));
   }
 }
