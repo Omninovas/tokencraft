@@ -74,7 +74,7 @@ export default function ArtcraftModels() {
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Input aria-label="Search ArtCraft models" className="w-full sm:w-80" type="search" placeholder="Search model or supplier"
               value={query} onChange={(event) => setQuery(event.target.value)} />
-            <Select aria-label="Output type" value={kind} onChange={(event) => setKind(event.target.value)}>
+            <Select aria-label="Output type" value={kind} onValueChange={setKind}>
               <option value="all">All output types</option>
               {Object.entries(kinds).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </Select>
