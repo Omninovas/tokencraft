@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigationType } from "react-router-dom";
-import { Github, LayoutDashboard, LogOut, Settings } from "lucide-react";
+import { Github, LayoutDashboard, LogOut, Menu as MenuIcon, Settings, X } from "lucide-react";
 import { Container, Logo, Menu, MenuItem, MenuSeparator, ThemeToggle } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { useAuth } from "@/lib/auth";
@@ -33,15 +33,16 @@ export default function MarketingLayout() {
   return (
     <div className="min-h-screen bg-bg text-fg">
       <header className="border-b border-border bg-bg">
-        <Container className="flex max-w-none flex-wrap px-0 sm:px-0 md:flex-nowrap">
+        <Container className="flex max-w-none px-0 sm:px-0">
           <Logo className="h-12 shrink-0 border-r border-border pe-4 sm:pe-5" />
-          <nav aria-label="Main navigation" className="order-last flex w-full flex-wrap items-stretch border-t border-border md:order-0 md:w-auto md:flex-1 md:border-t-0">
+          {/* The page links sit in the bar from 768px; below that they move into the menu at its end, so the bar stays one row. */}
+          <nav aria-label="Main navigation" className="hidden flex-1 items-stretch md:flex">
             {navigation.map((n) => (
               <NavLink
                 key={n.to}
                 to={n.to}
                 className={({ isActive }) => cn(
-                  "flex min-h-11 items-center border-r border-border px-2.5 font-mono text-xs font-medium uppercase tracking-wide sm:px-3",
+                  "flex items-center border-r border-border px-3 font-mono text-xs font-medium uppercase tracking-wide",
                   isActive ? "bg-brand-fill text-brand-fg" : "text-muted hover:bg-surface2 hover:text-fg",
                 )}
               >
@@ -52,6 +53,26 @@ export default function MarketingLayout() {
           <div className="ml-auto flex items-stretch">
             <ThemeToggle className="h-12 w-12 border-0 border-l bg-transparent hover:border-border hover:bg-surface2" />
             {!staticPreview && <HeaderAuth />}
+            <Menu
+              className="w-[calc(100vw-1.5rem)] p-2 transition-[opacity,scale,translate] data-ending-style:-translate-y-2 data-starting-style:-translate-y-2"
+              trigger={
+                <button type="button" aria-label="Main navigation" className="group relative grid h-12 w-12 place-items-center border-l border-border transition hover:bg-surface2 data-popup-open:bg-surface2 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand md:hidden">
+                  <MenuIcon className="h-5 w-5 transition duration-base group-data-popup-open:rotate-90 group-data-popup-open:scale-50 group-data-popup-open:opacity-0" aria-hidden />
+                  <X className="absolute h-5 w-5 -rotate-90 scale-50 opacity-0 transition duration-base group-data-popup-open:rotate-0 group-data-popup-open:scale-100 group-data-popup-open:opacity-100" aria-hidden />
+                </button>
+              }
+            >
+              {navigation.map((n, index) => (
+                <MenuItem
+                  key={n.to}
+                  render={<NavLink to={n.to} />}
+                  className="min-h-12 px-3 font-mono text-sm font-medium uppercase tracking-wide aria-[current=page]:text-brand data-highlighted:aria-[current=page]:text-bg motion-safe:animate-fade-up"
+                  style={{ animationDelay: `${index * 40}ms` }}
+                >
+                  {n.label}
+                </MenuItem>
+              ))}
+            </Menu>
           </div>
         </Container>
       </header>
