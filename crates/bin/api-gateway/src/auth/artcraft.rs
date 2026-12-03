@@ -65,8 +65,15 @@ struct Claims {
 
 pub struct Identity {
   pub subject: String,
-  pub verified_email: Option<String>,
+  pub email: Option<String>,
+  pub email_verified: bool,
   pub name: Option<String>,
+}
+
+impl Identity {
+  pub fn verified_email(&self) -> Option<&str> {
+    self.email.as_deref().filter(|_| self.email_verified)
+  }
 }
 
 impl ArtcraftAuth {
@@ -225,9 +232,8 @@ impl ArtcraftAuth {
       !claims.sub.is_empty() && claims.sub.len() <= 255 && claims.sub.bytes().all(|byte| byte.is_ascii_graphic()),
       "invalid ArtCraft ID token subject"
     );
-    let verified_email = claims.email.filter(|email| {
-      claims.email_verified == Some(true)
-        && email.len() <= 254
+    let email = claims.email.filter(|email| {
+      email.len() <= 254
         && !email.chars().any(char::is_whitespace)
         && email
           .split_once('@')
@@ -235,7 +241,8 @@ impl ArtcraftAuth {
     });
     Ok(Identity {
       subject: format!("{}#{}", self.issuer, claims.sub),
-      verified_email,
+      email,
+      email_verified: claims.email_verified == Some(true),
       name: claims
         .name
         .filter(|name| !name.is_empty() && name.chars().count() <= 100),

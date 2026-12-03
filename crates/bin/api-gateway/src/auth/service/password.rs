@@ -70,6 +70,9 @@ pub async fn change_password(
   if identity.password_hash != user.password_hash {
     return Err(ApiError::Unauthorized("the current password has changed. Try again.".into()));
   }
+  if first_password && identity.email_verified_at.is_none() {
+    return Err(ApiError::BadRequest("Verify your email before setting a password".into()));
+  }
   users::set_password_hash(&mut *tx, &user.id, &new_hash).await?;
   let data = first_password.then(|| serde_json::json!({ "first_password": true }));
   write_user_event(&mut *tx, &user.id, AuditEvent::PasswordChanged, data, ip).await?;

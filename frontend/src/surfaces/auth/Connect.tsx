@@ -10,6 +10,7 @@ import { OrgProvider, useOrg } from "@/lib/org";
 import { projectsApi } from "@/surfaces/projects/api";
 import { ProjectPicker, ProjectProvider, ProjectStatus, useProject } from "@/surfaces/projects/ProjectScope";
 import { agentSetup, secureGatewayUrl, shellSetup } from "./connect-setup";
+import { EmailVerificationPrompt } from "./EmailVerificationPrompt";
 
 const keyLifetimeDays = 30;
 const keyCreationTimeoutMs = 15_000;
@@ -51,6 +52,7 @@ function ConnectWorkspace() {
           </fieldset>
         )}
       </header>
+      <EmailVerificationPrompt />
       {loading ? (
         <p role="status" className="text-sm text-muted">Loading your workspace…</p>
       ) : current ? (

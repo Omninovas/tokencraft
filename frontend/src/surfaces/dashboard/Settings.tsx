@@ -11,6 +11,7 @@ import { MONOGRAM_GRADIENTS, monogramGradientCss } from "@/lib/gradients";
 import { githubSsoEnabled, startGithubSignIn } from "@/lib/github";
 import { googleSsoEnabled, requestGoogleAccessToken } from "@/lib/google";
 import { ConnectedProviders } from "@/surfaces/providers/ConnectedProviders";
+import { EmailVerificationPrompt } from "@/surfaces/auth/EmailVerificationPrompt";
 
 export default function Settings() {
   const { user, ssoProviders } = useAuth();
@@ -67,7 +68,7 @@ export default function Settings() {
         </div>
       </Card>
 
-      {!user.email_verified && <VerifyEmailRow />}
+      <EmailVerificationPrompt />
       <ConnectedProviders />
 
       {/* ── Name ── */}
@@ -83,40 +84,6 @@ export default function Settings() {
       <ChangePasswordCard />
       <LoginMethodsCard />
       <SessionsCard />
-    </div>
-  );
-}
-
-/* ── Email verification ── */
-
-function VerifyEmailRow() {
-  const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<Notice>(null);
-
-  const send = async () => {
-    setBusy(true);
-    setNotice(null);
-    try {
-      const r = await api.requestEmailVerification();
-      setNotice({ tone: "ok", text: r.message });
-    } catch (err) {
-      setNotice({ tone: "err", text: err instanceof ApiError ? err.message : "Something went wrong." });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="mt-4 rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm text-muted">
-          Your email isn't verified yet — we'll send a one-click confirmation link.
-        </p>
-        <Button variant="outline" size="sm" onClick={send} disabled={busy}>
-          {busy ? "Sending…" : "Send verification email"}
-        </Button>
-      </div>
-      <NoticeRow notice={notice} />
     </div>
   );
 }

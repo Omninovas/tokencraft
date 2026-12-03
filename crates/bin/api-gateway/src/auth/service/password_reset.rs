@@ -37,7 +37,9 @@ pub async fn begin_password_reset(pool: &db::PgPool, email: &str) -> ApiResult<O
   let Some(identity) = users::lock_user_identity(&mut tx, &user.id).await? else {
     return Ok(None);
   };
-  if identity.email != email_canon || identity.password_hash != user.password_hash {
+  if identity.email != email_canon || identity.password_hash != user.password_hash
+    || (identity.password_hash.is_none() && identity.email_verified_at.is_none())
+  {
     return Ok(None);
   }
   let recent = password_resets::list_recent_issues(
@@ -77,7 +79,10 @@ pub async fn consume_password_reset(
 
   let new_hash = hash_password(new_password).await?;
   let mut tx = pool.begin().await?;
-  users::lock_user_identity(&mut tx, &reset.user_id).await?.ok_or_else(invalid)?;
+  let identity = users::lock_user_identity(&mut tx, &reset.user_id).await?.ok_or_else(invalid)?;
+  if identity.password_hash.is_none() && identity.email_verified_at.is_none() {
+    return Err(invalid());
+  }
   if !password_resets::mark_password_reset_used(&mut *tx, &reset.id).await? {
     return Err(invalid());
   }

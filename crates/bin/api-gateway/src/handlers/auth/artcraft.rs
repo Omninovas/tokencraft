@@ -17,6 +17,7 @@ use crate::state::AppState;
 
 const FLOW_COOKIE: &str = "tokencraft_artcraft_flow";
 const SETTINGS: &str = "/dashboard/user/settings";
+const VERIFY_STATE_PREFIX: &str = "verify.";
 
 #[derive(Serialize, ToSchema)]
 pub struct ArtcraftAvailability {
@@ -29,6 +30,9 @@ pub struct ArtcraftStart {
   return_to: Option<String>,
   #[serde(default)]
   link: bool,
+  /// Verify the current account's email through its connected ArtCraft ID.
+  #[serde(default)]
+  verify_email: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -77,34 +81,48 @@ pub async fn artcraft_start(
       "Open TokenCraft to start ArtCraft ID sign-in".into(),
     ));
   }
-  let (return_to, initiating_session_id) = if input.link {
+  if input.link && input.verify_email {
+    return Err(ApiError::BadRequest("Choose one ArtCraft ID action".into()));
+  }
+  let account_action = input.link || input.verify_email;
+  let initiating_session_id = if account_action {
     let auth = AuthContext::authenticate(&headers, &state).await?;
     if auth.is_impersonation() {
       return Err(ApiError::Unauthorized(
         "Use your own TokenCraft session to connect ArtCraft ID".into(),
       ));
     }
-    (SETTINGS.to_owned(), Some(auth.session_id.to_string()))
+    Some(auth.session_id.to_string())
   } else {
-    let path = provider
+    None
+  };
+  let return_to = if input.link {
+    SETTINGS.to_owned()
+  } else {
+    provider
       .return_path(input.return_to.as_deref().unwrap_or("/dashboard"))
-      .ok_or_else(|| ApiError::BadRequest("Choose a TokenCraft page to return to".into()))?;
-    (path, None)
+      .ok_or_else(|| ApiError::BadRequest("Choose a TokenCraft page to return to".into()))?
   };
   let browser = artcraft::random_parameter();
-  let flow_state = artcraft::random_parameter();
+  let flow_state = if input.verify_email {
+    format!("{VERIFY_STATE_PREFIX}{}", artcraft::random_parameter())
+  } else {
+    artcraft::random_parameter()
+  };
   let flow = OidcFlow {
     verifier: artcraft::random_parameter(),
     nonce: artcraft::random_parameter(),
     return_to,
     initiating_session_id,
   };
-  let authorization_url = provider
-    .authorization_url(&flow_state, &flow.verifier, &flow.nonce, input.link)
-    .map_err(|_| unavailable())?
-    .to_string();
+  let mut authorization_url = provider
+    .authorization_url(&flow_state, &flow.verifier, &flow.nonce, account_action)
+    .map_err(|_| unavailable())?;
+  if input.verify_email {
+    authorization_url.query_pairs_mut().append_pair("kc_action", "VERIFY_EMAIL");
+  }
   artcraft_oidc::save_flow(&state.pool, &artcraft::state_digest(&flow_state, &browser), &flow).await?;
-  let mut response = Json(ArtcraftAuthorization { authorization_url }).into_response();
+  let mut response = Json(ArtcraftAuthorization { authorization_url: authorization_url.to_string() }).into_response();
   set_cookie_header(&mut response, &flow_cookie(&browser, state.cookie_secure, 600));
   Ok(private(response))
 }
@@ -122,7 +140,8 @@ pub async fn artcraft_callback(
 ) -> ApiResult<Response> {
   let provider = state.artcraft.as_ref().ok_or_else(unavailable)?;
   let flow = if let (Ok(Query(query)), Some(browser)) = (&query, browser_binding(&headers)) {
-    match query.state.as_deref().filter(|value| artcraft::valid_parameter(value)) {
+    // The action prefix is included in the digest, along with the random state and browser binding.
+    match query.state.as_deref().filter(|value| artcraft::valid_parameter(value.strip_prefix(VERIFY_STATE_PREFIX).unwrap_or(value))) {
       Some(value) => artcraft_oidc::take_flow(&state.pool, &artcraft::state_digest(value, browser)).await?,
       None => None,
     }
@@ -146,7 +165,8 @@ async fn finish(
   flow: OidcFlow,
 ) -> Response {
   let linking = flow.initiating_session_id.is_some();
-  let failed = |status| status_redirect(provider, linking, status, &flow.return_to);
+  let verifying = query.state.as_deref().is_some_and(|state| state.starts_with(VERIFY_STATE_PREFIX));
+  let failed = |status| status_redirect(provider, linking, verifying, status, &flow.return_to);
   let Some(code) = query
     .code
     .filter(|code| !code.is_empty() && code.len() <= 4096 && query.error.is_none())
@@ -175,7 +195,16 @@ async fn finish(
   };
   let meta = req_meta(headers);
   if let Some(auth) = auth {
-    let Some(email) = &identity.verified_email else {
+    if verifying {
+      return match service::verify_artcraft_email(&state.pool, &auth, &identity, meta.ip.as_deref()).await {
+        Ok(()) => failed("email_verified"),
+        Err(ApiError::Forbidden(_)) => failed("verification_pending"),
+        Err(ApiError::Conflict(_)) => failed("verification_account"),
+        Err(ApiError::Unauthorized(_)) => failed("expired"),
+        Err(_) => failed("failed"),
+      };
+    }
+    let Some(email) = identity.verified_email() else {
       return failed("verify_email");
     };
     return match service::link_sso(
@@ -215,17 +244,23 @@ async fn finish(
       response
     }
     Err(ApiError::Conflict(_)) => failed("link_required"),
-    Err(ApiError::Forbidden(_)) => failed("verify_email"),
+    Err(ApiError::Forbidden(_)) => failed("email_required"),
     Err(_) => failed("failed"),
   }
 }
 
-fn status_redirect(provider: &ArtcraftAuth, linking: bool, status: &str, return_to: &str) -> Response {
-  let path = if linking { SETTINGS } else { "/login" };
+fn status_redirect(provider: &ArtcraftAuth, linking: bool, verifying: bool, status: &str, return_to: &str) -> Response {
+  let path = if verifying {
+    provider.return_path(return_to).unwrap_or_else(|| SETTINGS.into())
+  } else if linking {
+    SETTINGS.into()
+  } else {
+    "/login".into()
+  };
   let origin = provider.origin();
   let mut url = reqwest::Url::parse(&format!("{origin}{path}")).expect("validated console URL");
   url.query_pairs_mut().append_pair("artcraft", status);
-  if !linking {
+  if !linking && !verifying {
     url.query_pairs_mut().append_pair("redirect_to", return_to);
   }
   Redirect::to(url.as_str()).into_response()

@@ -20,7 +20,7 @@ use tokio::sync::Mutex;
 use tower::ServiceExt;
 
 use api_gateway::auth::artcraft::{ArtcraftAuth, CALLBACK};
-use common::{body_json, get, post, session_cookie, test_state, unique_email};
+use common::{body_json, get, post, post_empty, put, session_cookie, test_state, unique_email};
 
 const CONSOLE: &str = "http://localhost:3000";
 const CLIENT: &str = "craft-tokencraft";
@@ -113,7 +113,13 @@ fn start_request(origin: &'static str, destination: &str, link: bool, session: O
 }
 
 async fn start(app: &Router, fixture: &Fixture, link: bool, session: Option<&str>) -> Attempt {
-  let response = send(app, start_request(CONSOLE, RETURN, link, session)).await;
+  start_action(app, fixture, link, false, session).await
+}
+
+async fn start_action(app: &Router, fixture: &Fixture, link: bool, verify: bool, session: Option<&str>) -> Attempt {
+  let mut request = post(START, json!({"return_to": RETURN, "link": link, "verify_email": verify}), session);
+  request.headers_mut().insert(header::ORIGIN, CONSOLE.parse().unwrap());
+  let response = send(app, request).await;
   assert_eq!(response.status(), StatusCode::OK);
   assert_eq!(response.headers()[header::CACHE_CONTROL], "private, no-store");
   let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
@@ -130,7 +136,8 @@ async fn start(app: &Router, fixture: &Fixture, link: bool, session: Option<&str
   assert_eq!(params["redirect_uri"], format!("{CONSOLE}{CALLBACK}"));
   assert_eq!(params["code_challenge_method"], "S256");
   assert_eq!(params["scope"], "openid email");
-  assert_eq!(params.get("max_age").map(String::as_str), link.then_some("0"));
+  assert_eq!(params.get("max_age").map(String::as_str), (link || verify).then_some("0"));
+  assert_eq!(params.get("kc_action").map(String::as_str), verify.then_some("VERIFY_EMAIL"));
   Attempt {
     callback: format!("{CALLBACK}?state={}&code=fixture-code", params["state"]),
     binding,
@@ -180,7 +187,7 @@ async fn verified_sign_in_and_explicit_account_linking() {
       )
       .unwrap(),
     )),
-    ..test_state(pool)
+    ..test_state(pool.clone())
   });
   assert_eq!(
     body_json(send(&app, get("/v1/auth/craft", None)).await).await,
@@ -290,10 +297,79 @@ async fn verified_sign_in_and_explicit_account_linking() {
   let unverified = start(&app, &fixture, false, None).await;
   let stale = send(&app, get(&first.callback, Some(&unverified.binding))).await;
   assert!(!stale.headers().contains_key(header::SET_COOKIE));
-  let denied = finish(&app, &fixture, &unverified, "unverified", &unique_email(), false, None).await;
+  let email = unique_email();
+  let signup = finish(&app, &fixture, &unverified, "unverified", &email, false, None).await;
+  assert_eq!(signup.headers()[header::LOCATION], RETURN);
+  let session = session_cookie(&signup).expect("new account can enter before email verification");
+  let me = body_json(send(&app, get("/v1/auth/me", Some(&session))).await).await;
+  assert_eq!(me["user"]["email"], email);
+  assert_eq!(me["user"]["email_verified"], false);
+  let user_id = me["user"]["id"].as_str().unwrap();
+
+  let reset = post("/v1/auth/password-reset", json!({ "email": email }), None);
+  assert_eq!(send(&app, reset).await.status(), StatusCode::OK);
+  let resets: i64 = sqlx::query_scalar("SELECT count(*) FROM password_resets WHERE user_id = $1")
+    .bind(user_id).fetch_one(&pool).await.unwrap();
+  assert_eq!(resets, 0, "email alone cannot add a password before verification");
+  let set_password = put("/v1/auth/password", json!({ "new_password": "new-fixture-password" }), Some(&session));
+  assert_eq!(send(&app, set_password).await.status(), StatusCode::BAD_REQUEST);
+
+  let other = start(&app, &fixture, false, None).await;
+  let collision = finish(&app, &fixture, &other, "different-subject", &email, false, None).await;
+  assert!(collision.headers()[header::LOCATION]
+    .to_str()
+    .unwrap()
+    .contains("artcraft=link_required"));
+  assert!(session_cookie(&collision).is_none());
+  let link = start(&app, &fixture, true, Some(&existing_session)).await;
+  let denied = finish(&app, &fixture, &link, "unverified-link", &existing_email, false, Some(&existing_session)).await;
   assert!(denied.headers()[header::LOCATION]
     .to_str()
     .unwrap()
     .contains("artcraft=verify_email"));
   assert!(session_cookie(&denied).is_none());
+
+  let request = post_empty("/v1/auth/email/verification", Some(&session));
+  assert_eq!(send(&app, request).await.status(), StatusCode::OK);
+  // The usual email contains the plaintext token. The fixture supplies it without sending mail.
+  let token = format!("fixture-verify-{user_id}");
+  sqlx::query("UPDATE email_verifications SET token_hash = $1 WHERE user_id = $2")
+    .bind(hex::encode(Sha256::digest(token.as_bytes()))).bind(user_id).execute(&pool).await.unwrap();
+  let confirm = post("/v1/auth/email/verification/confirm", json!({ "token": token }), None);
+  assert_eq!(send(&app, confirm).await.status(), StatusCode::OK);
+  let verified = body_json(send(&app, get("/v1/auth/me", Some(&session))).await).await;
+  assert_eq!(verified["user"]["email_verified"], true);
+  assert_eq!(verified["user"]["id"], user_id);
+
+  let email = unique_email();
+  let first = start(&app, &fixture, false, None).await;
+  let response = finish(&app, &fixture, &first, "verify-at-artcraft", &email, false, None).await;
+  let session = session_cookie(&response).expect("unverified ArtCraft session");
+  let me = body_json(send(&app, get("/v1/auth/me", Some(&session))).await).await;
+  for (claim_email, expected) in [(unique_email(), false), (email.clone(), true)] {
+    let attempt = start(&app, &fixture, false, None).await;
+    let signed_in = finish(&app, &fixture, &attempt, "verify-at-artcraft", &claim_email, true, None).await;
+    let current = session_cookie(&signed_in).expect("existing ArtCraft account");
+    let current = body_json(send(&app, get("/v1/auth/me", Some(&current))).await).await;
+    assert_eq!(current["user"]["id"], me["user"]["id"]);
+    assert_eq!(current["user"]["email"], email);
+    assert_eq!(current["user"]["email_verified"], expected);
+  }
+
+  let email = unique_email();
+  let first = start(&app, &fixture, false, None).await;
+  let response = finish(&app, &fixture, &first, "verify-from-onboarding", &email, false, None).await;
+  let session = session_cookie(&response).expect("new onboarding session");
+  for (subject, verified, status) in [
+    ("verify-from-onboarding", false, "verification_pending"),
+    ("existing", true, "verification_account"),
+    ("verify-from-onboarding", true, "email_verified"),
+  ] {
+    let verify = start_action(&app, &fixture, false, true, Some(&session)).await;
+    let response = finish(&app, &fixture, &verify, subject, &email, verified, Some(&session)).await;
+    assert_eq!(response.headers()[header::LOCATION], format!("{CONSOLE}{RETURN}&artcraft={status}").as_str());
+    assert!(session_cookie(&response).is_none(), "verification must not replace the existing session");
+    let me = body_json(send(&app, get("/v1/auth/me", Some(&session))).await).await;
+    assert_eq!(me["user"]["email_verified"], status == "email_verified");
+  }
 }

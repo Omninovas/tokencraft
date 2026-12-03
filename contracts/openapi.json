@@ -10295,6 +10295,10 @@
               "string",
               "null"
             ]
+          },
+          "verify_email": {
+            "type": "boolean",
+            "description": "Verify the current account's email through its connected ArtCraft ID."
           }
         },
         "additionalProperties": false

@@ -495,8 +495,10 @@ export const api = {
   artcraftAvailability: (signal: AbortSignal) =>
     request<{ enabled: boolean }>("GET", "/v1/auth/craft", undefined, signal),
 
-  startArtcraft: (returnTo: string, link: boolean, signal?: AbortSignal) =>
-    request<{ authorization_url: string }>("POST", "/v1/auth/craft/start", { return_to: returnTo, link }, signal),
+  startArtcraft: (returnTo: string, link: boolean, signal?: AbortSignal, verifyEmail?: boolean) =>
+    request<{ authorization_url: string }>("POST", "/v1/auth/craft/start", {
+      return_to: returnTo, link, verify_email: verifyEmail || undefined,
+    }, signal),
 
   /** Link Google to the CURRENT user (verified server-side; 409 if linked elsewhere). */
   linkGoogle: (credential: string) =>

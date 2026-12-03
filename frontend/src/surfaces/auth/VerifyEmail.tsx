@@ -3,10 +3,12 @@ import { Link, useSearchParams } from "react-router-dom";
 import { CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
+import { useAuth } from "@/lib/auth";
 
 /** Where the emailed verification link lands: `/verify-email?token=…`. Confirmation is behind
  * a button (not on page load) so email scanners that prefetch links can't consume the token. */
 export default function VerifyEmail() {
+  const { refresh } = useAuth();
   const [params] = useSearchParams();
   const token = params.get("token") ?? "";
   const [state, setState] = useState<"idle" | "busy" | "done">("idle");
@@ -18,6 +20,7 @@ export default function VerifyEmail() {
     try {
       await api.confirmEmailVerification(token);
       setState("done");
+      void refresh();
     } catch (err) {
       setState("idle");
       setError(err instanceof ApiError ? err.message : "Something went wrong — try again.");
@@ -32,10 +35,10 @@ export default function VerifyEmail() {
           <>
             <div className="mt-4 flex items-start justify-center gap-2 rounded-lg bg-emerald-500/10 p-4 text-sm text-emerald-500">
               <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
-              <p>Your email is verified. Ya ha ha!</p>
+              <p>Your email is verified.</p>
             </div>
-            <Link to="/dashboard/settings" className="mt-5 inline-block text-sm font-medium text-brand hover:underline">
-              Back to settings →
+            <Link to="/dashboard/user/settings" className="mt-5 inline-block text-sm font-medium text-brand hover:underline">
+              Back to user settings
             </Link>
           </>
         ) : !token ? (

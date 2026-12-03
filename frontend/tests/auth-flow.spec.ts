@@ -99,3 +99,23 @@ test("the local signup form stays available when shared sign-in is disabled", as
   await expect(page.getByRole("button", { name: "Create account" })).toBeVisible();
   expect(starts).toEqual([{ return_to: returnTo, link: false }]);
 });
+
+test("an unverified ArtCraft user reaches onboarding and can start email verification", async ({ page }) => {
+  const starts = await mockIdentity(page);
+  const email = "new-craft@example.test";
+  await page.route("**/v1/auth/me", route => route.fulfill({
+    json: {
+      session_id: "session-fixture",
+      user: { id: "user-fixture", email, display_name: null, email_verified: false, is_staff: false, has_password: false },
+      sso_providers: ["artcraft"],
+    },
+  }));
+  await page.route("**/v1/accounts", route => route.fulfill({ json: { accounts: [] } }));
+
+  await page.goto(returnTo);
+  await expect(page.getByRole("heading", { name: "Get your API key" })).toBeVisible();
+  await expect(page.getByText(`Confirm ${email}.`)).toBeVisible();
+  await page.getByRole("button", { name: "Verify with ArtCraft ID" }).click();
+  await expect(page).toHaveURL(authorizationUrl);
+  expect(starts).toEqual([{ return_to: returnTo, link: false, verify_email: true }]);
+});
