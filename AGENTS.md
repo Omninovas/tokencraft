@@ -16,7 +16,7 @@ These instructions apply across the repository. Read the closest `AGENTS.md` for
 | Local startup, package use, and database administration | [Launcher](crates/bin/tokencraft), [admin CLI](crates/bin/admin-cli), and [local setup](docs/setup.md) |
 | PostgreSQL queries, migrations, and runtime grants | [Query crate](crates/db-queries/AGENTS.md), [migrations](crates/db/migrations), and [grants](deploy/postgres) |
 | Provider integrations and tool runners | [Provider plugins](plugins/providers/README.md), [connector protocol](docs/provider-connectors.md#queued-media-protocol-version-1), and [media runner](plugins/tools/media/README.md) |
-| Browser console and client libraries | [Frontend](frontend/README.md), [Rust SDK](sdk/rust/README.md), and [TypeScript SDK](sdk/typescript/README.md) |
+| Browser console and client libraries | [Frontend](frontend/README.md), its [design system](frontend/design-system.md), [Rust SDK](sdk/rust/README.md), and [TypeScript SDK](sdk/typescript/README.md) |
 | Deployment, packaging, and operator guidance | [Deployment guide](docs/deployment.md), [native packager](scripts/native_package.py), and [CI workflows](.github/workflows) |
 
 ## Preserve behavior across boundaries
@@ -27,6 +27,16 @@ These instructions apply across the repository. Read the closest `AGENTS.md` for
 - Use the existing transaction, claim, and lease patterns for durable mutations. Check what happens under concurrent requests, cancellation, retries, and worker restart. Keep slow network work outside database transactions where the existing claim and completion flow permits it.
 - Use a disposable local database, synthetic inputs, and fixture credentials for runtime checks. Keep real credentials, customer content, private traces, local state, and build output out of commits. Keep vendor keys in the provider service when the gateway only needs a connector credential.
 - Keep fixture and prototype behavior clearly identified in the UI. Check loading, empty, error, and permission states for user-facing changes. Verify that assets referenced by a changed surface ship in the intended build.
+
+## Build the UI from the design system
+
+Follow the [design system](frontend/design-system.md) for any change under `frontend/`.
+
+- Build interactive controls from the Base UI kit in `frontend/src/components/ui.tsx`: `Button`, `ToggleChips`, `Input`, `Textarea`, `Checkbox`, `Select`, `Slider`, `Menu`, `Popover`, and `Modal`. A link that looks like a button takes its classes from `buttonClass`. If the kit lacks a control, add it to the kit.
+- Style with Tailwind classes that use the theme's tokens in `frontend/src/index.css`: colours (`bg-surface`, `text-muted`, `border-border`), the page rhythm (`pt-page`, `gap-list`, `p-card`), control sizes, `shadow-pop`, and `hud`. Combine classes with `cn()` from `frontend/src/lib/cn.ts`.
+- Keep corners square and motion quiet: `transition-colors` for hover and press, and `motion-safe:` for anything that loops or enters.
+- Give every control its hover, keyboard focus, pressed, disabled, and invalid states. Icon-only controls need an `aria-label`.
+- Make every view work by keyboard and touch, in light and dark themes, from 320px wide. Shape a loading placeholder like the content that replaces it.
 
 ## Keep contracts and releases reproducible
 

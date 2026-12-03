@@ -15,6 +15,10 @@ Open `http://localhost:3000`. The default gateway is `http://localhost:4000`. Se
 
 Set `VITE_TOKENCRAFT_PACKAGED=true` for a native launcher build, `VITE_TOKENCRAFT_FIXTURES=true` to use fixture data, or `VITE_TOKENCRAFT_LEGAL_DRAFTS=true` to review the draft policies.
 
+## Design system
+
+Pages are built from the tokens and component kit described in the [design system](design-system.md).
+
 ## Shared example prompts
 
 Use the exact prompt and settings from the [image suite](content/benchmark-suites/image-1.json) or the [video, mesh, and world suites](src/lib/model-examples.ts). Confirm the request, model, provider, and output before publishing approved media. Create a new suite revision when a prompt or comparison setting changes.
