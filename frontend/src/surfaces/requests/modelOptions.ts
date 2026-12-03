@@ -5,6 +5,7 @@ export const modelNames: Record<string, string> = {
   studio_chat_demo: "Studio Chat",
   studio_text_chat: "Studio Chat",
   studio_flux_image: "FLUX Image",
+  flux_schnell: "FLUX.1 Schnell",
   flux_general_edit: "FLUX General",
   studio_video_demo: "Studio Video",
   studio_seedance_20: "Seedance 2.0",
@@ -27,6 +28,7 @@ export type ModelChoice = {
   kind: Modality;
   aspectRatios: string[];
   imageEdit?: true;
+  imageCountLimit?: number;
   video?: VideoCapability[];
   audio?: AudioCapability[];
   meshFormats?: string[];
@@ -40,6 +42,14 @@ function supportsLegacyImageEdit(model: ModelCatalog["models"][number]) {
       : limits.min_count === 0));
 }
 
+function imageCountLimit(model: ModelCatalog["models"][number], editing: boolean) {
+  const fallback = editing ? 4 : 8;
+  const operation = editing ? "image_edit" : "text_to_image";
+  const limits = model.capabilities?.filter(({ kind }) => kind === operation)
+    .map(({ max_output_count }) => max_output_count ?? fallback) ?? [];
+  return limits.length ? Math.min(fallback, Math.max(...limits)) : fallback;
+}
+
 export function modelChoices(catalog: ModelCatalog | null, assets?: "scoped" | "legacy") {
   const choices = new Map<string, ModelChoice>();
   for (const model of catalog?.models ?? []) {
@@ -48,11 +58,13 @@ export function modelChoices(catalog: ModelCatalog | null, assets?: "scoped" | "
     if (model.image || scopedEditRatios.length) {
       choices.set(`${model.id}/image`, {
         ...base, kind: "image", aspectRatios: [...new Set([...model.aspect_ratios, ...scopedEditRatios])],
+        imageCountLimit: imageCountLimit(model, false),
       });
     }
     if (assets === "legacy" && model.image_edit_aspect_ratios?.length && supportsLegacyImageEdit(model)) {
       choices.set(`${model.id}/image-edit`, {
         ...base, kind: "image", imageEdit: true, aspectRatios: model.image_edit_aspect_ratios,
+        imageCountLimit: imageCountLimit(model, true),
       });
     }
     if (model.text) choices.set(`${model.id}/text`, { ...base, kind: "text" });
