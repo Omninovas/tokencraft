@@ -9,6 +9,8 @@ import { SignOutStatus } from "@/components/SignOutStatus";
 import MarketingLayout from "@/surfaces/marketing/MarketingLayout";
 import Landing from "@/surfaces/marketing/Landing";
 import AuthLayout from "@/surfaces/auth/AuthLayout";
+import Login from "@/surfaces/auth/Login";
+import Signup from "@/surfaces/auth/Signup";
 import { gatewayEnabled } from "@/lib/gateway";
 import { useCommerce } from "@/lib/commerce";
 import { legalDraftsEnabled } from "@/lib/legalDrafts";
@@ -29,8 +31,6 @@ const RankingsOverview = lazy(() => import("@/surfaces/rankings/Overview"));
 const MediaRankings = lazy(() => import("@/surfaces/rankings/MediaRankings"));
 const RankingModel = lazy(() => import("@/surfaces/rankings/RankingModel"));
 
-const Login = lazy(() => import("@/surfaces/auth/Login"));
-const Signup = lazy(() => import("@/surfaces/auth/Signup"));
 const Connect = lazy(() => import("@/surfaces/auth/Connect"));
 const ConnectAgents = lazy(() => import("@/surfaces/auth/ConnectAgents"));
 const GithubCallback = lazy(() => import("@/surfaces/auth/GithubCallback"));

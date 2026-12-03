@@ -28,13 +28,34 @@ async function expectHandoff(page: Page, starts: unknown[], prompt?: "login" | "
 for (const entry of ["/login", "/signup"]) {
   test(`${entry} takes the visitor directly to shared sign-in`, async ({ page }) => {
     const starts = await mockIdentity(page);
-    const availability = page.waitForRequest(request => new URL(request.url()).pathname === "/v1/auth/craft",
-      { timeout: 600 }).catch(() => undefined);
+    const availability: string[] = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/v1/auth/craft") availability.push(request.url());
+    });
     await page.goto(`${entry}?${redirectQuery}`);
     await expectHandoff(page, starts);
-    expect(await availability).toBeUndefined();
+    expect(availability).toEqual([]);
   });
 }
+
+test("a slow handoff does not show an interstitial", async ({ page }) => {
+  const starts = await mockIdentity(page);
+  const { promise: release, resolve } = Promise.withResolvers<void>();
+  await page.route("**/v1/auth/craft/start", async route => {
+    await release;
+    await route.fallback();
+  });
+  const request = page.waitForRequest("**/v1/auth/craft/start");
+  await page.goto(`/login?${redirectQuery}`);
+  await request;
+  try {
+    await expect(page.getByRole("heading", { name: "Sign in to TokenCraft" })).toHaveCount(0);
+    await expect(page.getByText("Opening ArtCraft ID", { exact: false })).toHaveCount(0);
+  } finally {
+    resolve();
+  }
+  await expectHandoff(page, starts);
+});
 
 test("Back from shared sign-in returns to the page that opened it", async ({ page }) => {
   const starts = await mockIdentity(page);
