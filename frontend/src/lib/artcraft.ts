@@ -15,10 +15,16 @@ export function useArtcraftAvailability(check = true) {
   return check && enabled;
 }
 
+export function tokenCraftLoginPath(destination?: string) {
+  const params = new URLSearchParams({ method: "tokencraft" });
+  if (destination) params.set("redirect_to", destination);
+  return `/login?${params}`;
+}
+
 export async function startArtcraftSignIn(
   returnTo: string,
   link = false,
-  options: { signal?: AbortSignal; intent?: "login" | "register" | "google" } = {},
+  options: { signal?: AbortSignal; prompt?: "login" | "create"; replace?: boolean } = {},
 ) {
   const { authorization_url } = await api.startArtcraft(returnTo, link, options.signal);
   if (options.signal?.aborted) return;
@@ -28,9 +34,9 @@ export async function startArtcraftSignIn(
   if (destination.protocol !== "https:" && !loopback) {
     throw new Error("The ArtCraft ID sign-in link was invalid. Try again.");
   }
-  if (options.intent === "register") destination.searchParams.set("prompt", "create");
-  if (options.intent === "google") destination.searchParams.set("kc_idp_hint", "google");
-  window.location.assign(destination.href);
+  if (options.prompt) destination.searchParams.set("prompt", options.prompt);
+  if (options.replace) window.location.replace(destination.href);
+  else window.location.assign(destination.href);
 }
 
 export function artcraftNotice(status: string | null) {

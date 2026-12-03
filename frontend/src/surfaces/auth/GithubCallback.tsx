@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError } from "@/lib/api";
+import { tokenCraftLoginPath } from "@/lib/artcraft";
 import { useAuth } from "@/lib/auth";
 import { consumeGithubFlow } from "@/lib/github";
 import { safeRedirectPath } from "@/lib/redirect";
@@ -56,7 +57,7 @@ export default function GithubCallback() {
       subtitle={error ? "That didn't work." : "One moment — completing sign-in…"}
       footer={
         <>
-          <Link to="/login" className="font-medium text-brand hover:underline">
+          <Link to={tokenCraftLoginPath()} className="font-medium text-brand hover:underline">
             Back to sign in
           </Link>
         </>
