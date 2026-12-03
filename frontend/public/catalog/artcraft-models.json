@@ -1,0 +1,4797 @@
+{
+  "version": 1,
+  "observed_at": "2026-12-03T05:18:20Z",
+  "artcraft_backend_revision": "15613857ef57ef00854450fc7e16576977434d7b",
+  "models": [
+    {
+      "id": "flux_1_dev",
+      "kind": "image",
+      "name": "FLUX.1 [dev]",
+      "creator": "black_forest_labs",
+      "variants": [
+        {
+          "model": "flux_1_dev",
+          "model_creator": "black_forest_labs",
+          "full_name": "FLUX.1 [dev]",
+          "text_prompt_supported": true,
+          "aspect_ratio_options": [
+            "square_hd",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 4
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/flux/dev",
+        "source_url": "https://fal.ai/models/fal-ai/flux/dev",
+        "rates": [
+          {
+            "usd_nanos": 25000000,
+            "unit": "megapixels",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "flux_1_dev",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 2,
+          "credits_per_request": 2
+        }
+      ]
+    },
+    {
+      "id": "flux_1_schnell",
+      "kind": "image",
+      "name": "FLUX.1 [schnell]",
+      "creator": "black_forest_labs",
+      "variants": [
+        {
+          "model": "flux_1_schnell",
+          "model_creator": "black_forest_labs",
+          "full_name": "FLUX.1 [schnell]",
+          "text_prompt_supported": true,
+          "aspect_ratio_options": [
+            "square_hd",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 4
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/flux/schnell",
+        "source_url": "https://fal.ai/models/fal-ai/flux/schnell",
+        "rates": [
+          {
+            "usd_nanos": 3000000,
+            "unit": "megapixels",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "flux_1_schnell",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "status": "free_on_artcraft"
+        }
+      ]
+    },
+    {
+      "id": "flux_pro_1p1",
+      "kind": "image",
+      "name": "FLUX 1.1 [pro]",
+      "creator": "black_forest_labs",
+      "variants": [
+        {
+          "model": "flux_pro_1p1",
+          "model_creator": "black_forest_labs",
+          "full_name": "FLUX 1.1 [pro]",
+          "text_prompt_supported": true,
+          "aspect_ratio_options": [
+            "square_hd",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/flux-pro/v1.1",
+        "source_url": "https://fal.ai/models/fal-ai/flux-pro/v1.1",
+        "rates": [
+          {
+            "usd_nanos": 40000000,
+            "unit": "megapixels",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "flux_pro_1p1",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 4,
+          "credits_per_request": 4
+        }
+      ]
+    },
+    {
+      "id": "flux_pro_1p1_ultra",
+      "kind": "image",
+      "name": "FLUX 1.1 [pro] ultra",
+      "creator": "black_forest_labs",
+      "variants": [
+        {
+          "model": "flux_pro_1p1_ultra",
+          "model_creator": "black_forest_labs",
+          "full_name": "FLUX 1.1 [pro] ultra",
+          "text_prompt_supported": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "tall_three_by_four",
+            "tall_two_by_three",
+            "tall_nine_by_sixteen",
+            "tall_nine_by_twenty_one"
+          ],
+          "aspect_ratio_default": "square",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/flux-pro/v1.1-ultra",
+        "source_url": "https://fal.ai/models/fal-ai/flux-pro/v1.1-ultra",
+        "rates": [
+          {
+            "usd_nanos": 60000000,
+            "unit": "images",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "flux_pro_1p1_ultra",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 6,
+          "credits_per_request": 6
+        }
+      ]
+    },
+    {
+      "id": "midjourney_7",
+      "kind": "image",
+      "name": "Midjourney v7",
+      "creator": "midjourney",
+      "variants": [
+        {
+          "model": "midjourney_7",
+          "model_creator": "midjourney",
+          "full_name": "Midjourney v7",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "image_refs_max": 1,
+          "aspect_ratio_options": [
+            "auto",
+            "tall_two_by_three",
+            "tall_three_by_four",
+            "tall_four_by_five",
+            "tall_nine_by_sixteen",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "wide_five_by_four",
+            "wide_sixteen_by_nine",
+            "wide_twenty_one_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "batch_size_min": 1,
+          "batch_size_max": 2,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "midjourney_7",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 6,
+          "credits_per_request": 6
+        }
+      ]
+    },
+    {
+      "id": "midjourney_7_niji",
+      "kind": "image",
+      "name": "Midjourney v7 Niji (Anime)",
+      "creator": "midjourney",
+      "variants": [
+        {
+          "model": "midjourney_7_niji",
+          "model_creator": "midjourney",
+          "full_name": "Midjourney v7 Niji (Anime)",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "image_refs_max": 1,
+          "aspect_ratio_options": [
+            "auto",
+            "tall_two_by_three",
+            "tall_three_by_four",
+            "tall_four_by_five",
+            "tall_nine_by_sixteen",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "wide_five_by_four",
+            "wide_sixteen_by_nine",
+            "wide_twenty_one_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "batch_size_min": 1,
+          "batch_size_max": 2,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "midjourney-v7-niji",
+        "source_url": "https://kinovi.ai/docs/models/midjourney-v7-niji",
+        "rates": [
+          {
+            "usd_nanos": 56500000,
+            "unit": "4-image batch",
+            "terms": "Starting published rate"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "midjourney_7_niji",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 6,
+          "credits_per_request": 6
+        }
+      ]
+    },
+    {
+      "id": "midjourney_8",
+      "kind": "image",
+      "name": "Midjourney v8",
+      "creator": "midjourney",
+      "variants": [
+        {
+          "model": "midjourney_8",
+          "model_creator": "midjourney",
+          "full_name": "Midjourney v8",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "image_refs_max": 1,
+          "aspect_ratio_options": [
+            "auto",
+            "tall_two_by_three",
+            "tall_three_by_four",
+            "tall_four_by_five",
+            "tall_nine_by_sixteen",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "wide_five_by_four",
+            "wide_sixteen_by_nine",
+            "wide_twenty_one_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "batch_size_min": 1,
+          "batch_size_max": 2,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "midjourney-v8",
+        "source_url": "https://kinovi.ai/docs/models/midjourney-v8",
+        "rates": [
+          {
+            "usd_nanos": 56500000,
+            "unit": "4-image batch",
+            "terms": "Starting published rate"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "midjourney_8",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 6,
+          "credits_per_request": 6
+        }
+      ]
+    },
+    {
+      "id": "nano_banana",
+      "kind": "image",
+      "name": "Nano Banana",
+      "creator": "artcraft",
+      "variants": [
+        {
+          "model": "nano_banana",
+          "model_creator": "artcraft",
+          "full_name": "Nano Banana",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "wide_five_by_four",
+            "square",
+            "tall_four_by_five",
+            "tall_three_by_four",
+            "tall_two_by_three",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 4
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/nano-banana",
+        "source_url": "https://fal.ai/models/fal-ai/nano-banana",
+        "rates": [
+          {
+            "usd_nanos": 39800000,
+            "unit": "images",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "nano_banana",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 4,
+          "credits_per_request": 4
+        }
+      ]
+    },
+    {
+      "id": "nano_banana_2",
+      "kind": "image",
+      "name": "Nano Banana 2",
+      "creator": "artcraft",
+      "variants": [
+        {
+          "model": "nano_banana_2",
+          "model_creator": "artcraft",
+          "full_name": "Nano Banana 2",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "wide_five_by_four",
+            "square",
+            "tall_four_by_five",
+            "tall_three_by_four",
+            "tall_two_by_three",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "resolution_options": [
+            "half_k",
+            "one_k",
+            "two_k",
+            "four_k"
+          ],
+          "resolution_default": "one_k",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 4
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/nano-banana-2",
+        "source_url": "https://fal.ai/models/fal-ai/nano-banana-2",
+        "rates": [
+          {
+            "usd_nanos": 80000000,
+            "unit": "images",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "nano_banana_2",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "resolution": "one_k",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 8,
+          "credits_per_request": 8
+        }
+      ]
+    },
+    {
+      "id": "nano_banana_pro",
+      "kind": "image",
+      "name": "Nano Banana Pro",
+      "creator": "artcraft",
+      "variants": [
+        {
+          "model": "nano_banana_pro",
+          "model_creator": "artcraft",
+          "full_name": "Nano Banana Pro",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "wide_five_by_four",
+            "square",
+            "tall_four_by_five",
+            "tall_three_by_four",
+            "tall_two_by_three",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "resolution_options": [
+            "one_k",
+            "two_k",
+            "four_k"
+          ],
+          "resolution_default": "one_k",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 4
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/nano-banana-pro",
+        "source_url": "https://fal.ai/models/fal-ai/nano-banana-pro",
+        "rates": [
+          {
+            "usd_nanos": 150000000,
+            "unit": "images",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "nano_banana_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "resolution": "one_k",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 15,
+          "credits_per_request": 15
+        }
+      ]
+    },
+    {
+      "id": "gpt_image_1",
+      "kind": "image",
+      "name": "GPT Image 1",
+      "creator": "open_ai",
+      "variants": [
+        {
+          "model": "gpt_image_1",
+          "model_creator": "open_ai",
+          "full_name": "GPT Image 1",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_three_by_two",
+            "tall_two_by_three"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "quality_options": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_quality": "high",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/gpt-image-1/text-to-image",
+        "source_url": "https://fal.ai/models/fal-ai/gpt-image-1/text-to-image",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "gpt_image_1",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "quality": "high",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 17,
+          "credits_per_request": 17
+        }
+      ]
+    },
+    {
+      "id": "gpt_image_1p5",
+      "kind": "image",
+      "name": "GPT Image 1.5",
+      "creator": "open_ai",
+      "variants": [
+        {
+          "model": "gpt_image_1p5",
+          "model_creator": "open_ai",
+          "full_name": "GPT Image 1.5",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_three_by_two",
+            "tall_two_by_three"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "quality_options": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_quality": "high",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/gpt-image-1.5",
+        "source_url": "https://fal.ai/models/fal-ai/gpt-image-1.5",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "gpt_image_1p5",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "quality": "high",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 14,
+          "credits_per_request": 14
+        }
+      ]
+    },
+    {
+      "id": "gpt_image_2",
+      "kind": "image",
+      "name": "GPT Image 2",
+      "creator": "open_ai",
+      "variants": [
+        {
+          "model": "gpt_image_2",
+          "model_creator": "open_ai",
+          "full_name": "GPT Image 2",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "square",
+            "square_hd",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "resolution_options": [
+            "one_k",
+            "two_k",
+            "three_k",
+            "four_k"
+          ],
+          "resolution_default": "one_k",
+          "quality_options": [
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_quality": "high",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "openai/gpt-image-2",
+        "source_url": "https://fal.ai/models/openai/gpt-image-2",
+        "rates": [
+          {
+            "usd_nanos": 1000000000,
+            "unit": "units",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "gpt_image_2",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "resolution": "one_k",
+            "quality": "high",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 22,
+          "credits_per_request": 22
+        }
+      ]
+    },
+    {
+      "id": "gpt_image_2p5_flare",
+      "kind": "image",
+      "name": "GPT Image 2.5 Flare",
+      "creator": "open_ai",
+      "variants": [
+        {
+          "model": "gpt_image_2p5_flare",
+          "model_creator": "open_ai",
+          "full_name": "GPT Image 2.5 Flare",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "square",
+            "square_hd",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "resolution_options": [
+            "one_k",
+            "two_k",
+            "three_k",
+            "four_k"
+          ],
+          "resolution_default": "one_k",
+          "quality_options": [
+            "auto",
+            "max",
+            "xhigh",
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_quality": "high",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "openai/gpt-image-2.5/flare/text-to-image",
+        "source_url": "https://fal.ai/models/openai/gpt-image-2.5/flare/text-to-image",
+        "rates": [
+          {
+            "usd_nanos": 1000000000,
+            "unit": "units",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "gpt_image_2p5_flare",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "resolution": "one_k",
+            "quality": "high",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 6,
+          "credits_per_request": 6
+        }
+      ]
+    },
+    {
+      "id": "gpt_image_2p5_sunburst",
+      "kind": "image",
+      "name": "GPT Image 2.5 Sunburst",
+      "creator": "open_ai",
+      "variants": [
+        {
+          "model": "gpt_image_2p5_sunburst",
+          "model_creator": "open_ai",
+          "full_name": "GPT Image 2.5 Sunburst",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "square",
+            "square_hd",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "resolution_options": [
+            "one_k",
+            "two_k",
+            "three_k",
+            "four_k"
+          ],
+          "resolution_default": "one_k",
+          "quality_options": [
+            "auto",
+            "max",
+            "xhigh",
+            "high",
+            "medium",
+            "low"
+          ],
+          "default_quality": "high",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "openai/gpt-image-2.5/sunburst/text-to-image",
+        "source_url": "https://fal.ai/models/openai/gpt-image-2.5/sunburst/text-to-image",
+        "rates": [
+          {
+            "usd_nanos": 1000000000,
+            "unit": "units",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "gpt_image_2p5_sunburst",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "resolution": "one_k",
+            "quality": "high",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 6,
+          "credits_per_request": 6
+        }
+      ]
+    },
+    {
+      "id": "seedream_4",
+      "kind": "image",
+      "name": "Seedream 4",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedream_4",
+          "model_creator": "bytedance",
+          "full_name": "Seedream 4",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "auto_2k",
+            "auto_4k",
+            "square",
+            "square_hd",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/bytedance/seedream/v4/text-to-image",
+        "source_url": "https://fal.ai/models/fal-ai/bytedance/seedream/v4/text-to-image",
+        "rates": [
+          {
+            "usd_nanos": 30000000,
+            "unit": "images",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "seedream_4",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 3,
+          "credits_per_request": 3
+        }
+      ]
+    },
+    {
+      "id": "seedream_4p5",
+      "kind": "image",
+      "name": "Seedream 4.5",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedream_4p5",
+          "model_creator": "bytedance",
+          "full_name": "Seedream 4.5",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto_2k",
+            "auto_4k",
+            "square",
+            "square_hd",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto_2k",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/bytedance/seedream/v4.5/text-to-image",
+        "source_url": "https://fal.ai/models/fal-ai/bytedance/seedream/v4.5/text-to-image",
+        "rates": [
+          {
+            "usd_nanos": 40000000,
+            "unit": "images",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "seedream_4p5",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 4,
+          "credits_per_request": 4
+        }
+      ]
+    },
+    {
+      "id": "seedream_5_lite",
+      "kind": "image",
+      "name": "Seedream 5 Lite",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedream_5_lite",
+          "model_creator": "bytedance",
+          "full_name": "Seedream 5 Lite",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "aspect_ratio_options": [
+            "auto_2k",
+            "auto_3k",
+            "square",
+            "square_hd",
+            "wide_four_by_three",
+            "wide_sixteen_by_nine",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto_3k",
+          "batch_size_min": 1,
+          "batch_size_max": 4,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/bytedance/seedream/v5/lite/text-to-image",
+        "source_url": "https://fal.ai/models/fal-ai/bytedance/seedream/v5/lite/text-to-image",
+        "rates": [
+          {
+            "usd_nanos": 35000000,
+            "unit": "images",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "seedream_5_lite",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 4,
+          "credits_per_request": 4
+        }
+      ]
+    },
+    {
+      "id": "seedream_5p0_pro",
+      "kind": "image",
+      "name": "Seedream 5.0 Pro",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedream_5p0_pro",
+          "model_creator": "bytedance",
+          "full_name": "Seedream 5.0 Pro",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "image_refs_max": 14,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_two_by_three",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "resolution_options": [
+            "one_k",
+            "two_k"
+          ],
+          "resolution_default": "two_k",
+          "batch_size_min": 1,
+          "batch_size_max": 8,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "seedream-5.0-pro",
+        "source_url": "https://kinovi.ai/docs/models/seedream-5.0-pro",
+        "rates": [
+          {
+            "usd_nanos": 65900000,
+            "unit": "image",
+            "terms": "Starting published rate"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "seedream_5p0_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "resolution": "two_k",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 12,
+          "credits_per_request": 12
+        }
+      ]
+    },
+    {
+      "id": "seedream_5p0_pro_u",
+      "kind": "image",
+      "name": "Seedream 5.0 Pro Ultra",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedream_5p0_pro_u",
+          "model_creator": "bytedance",
+          "full_name": "Seedream 5.0 Pro Ultra",
+          "text_prompt_supported": true,
+          "image_refs_supported": true,
+          "image_refs_max": 14,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_three_by_two",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_two_by_three",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "square",
+          "aspect_ratio_default_when_editing": "auto",
+          "resolution_options": [
+            "one_k",
+            "two_k"
+          ],
+          "resolution_default": "two_k",
+          "batch_size_min": 1,
+          "batch_size_max": 8,
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/image",
+          "request": {
+            "model": "seedream_5p0_pro_u",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "square",
+            "resolution": "two_k",
+            "image_batch_count": 1
+          },
+          "usd_cents_per_request": 30,
+          "credits_per_request": 30
+        }
+      ]
+    },
+    {
+      "id": "flux_3",
+      "kind": "video",
+      "name": "Flux 3",
+      "creator": "black_forest_labs",
+      "variants": [
+        {
+          "model": "flux_3",
+          "model_creator": "black_forest_labs",
+          "full_name": "Flux 3",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "auto",
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 5,
+          "duration_seconds_max": 20,
+          "duration_seconds_default": 5
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "blackforestlabs/flux-3/text-to-video",
+        "source_url": "https://fal.ai/models/blackforestlabs/flux-3/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 85000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "flux_3",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "auto",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 98,
+          "credits_per_request": 98
+        }
+      ]
+    },
+    {
+      "id": "flux_3_draft",
+      "kind": "video",
+      "name": "Flux 3 Draft",
+      "creator": "black_forest_labs",
+      "variants": [
+        {
+          "model": "flux_3_draft",
+          "model_creator": "black_forest_labs",
+          "full_name": "Flux 3 Draft",
+          "extra_info_short": "Fast low-cost drafts",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "auto",
+          "resolution_options": [
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 5,
+          "duration_seconds_max": 20,
+          "duration_seconds_default": 5
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "blackforestlabs/flux-3/text-to-video/draft",
+        "source_url": "https://fal.ai/models/blackforestlabs/flux-3/text-to-video/draft",
+        "rates": [
+          {
+            "usd_nanos": 30000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "flux_3_draft",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "auto",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 35,
+          "credits_per_request": 35
+        }
+      ]
+    },
+    {
+      "id": "grok_imagine_video",
+      "kind": "video",
+      "name": "Grok Imagine",
+      "creator": "grok",
+      "variants": [
+        {
+          "model": "grok_imagine_video",
+          "model_creator": "grok",
+          "full_name": "Grok Imagine",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": false,
+          "image_references_supported": true,
+          "image_references_max": 7,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "wide_three_by_two",
+            "square",
+            "tall_two_by_three",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 1,
+          "duration_seconds_max": 15,
+          "duration_seconds_max_with_image_references": 10,
+          "duration_seconds_default": 8
+        }
+      ],
+      "supplier": {
+        "provider": "xai",
+        "endpoint": "grok-imagine-video",
+        "source_url": "https://docs.x.ai/developers/pricing",
+        "rates": [
+          {
+            "usd_nanos": 50000000,
+            "unit": "second",
+            "terms": "Starting output rate"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "grok_imagine_video",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 73,
+          "credits_per_request": 73
+        }
+      ]
+    },
+    {
+      "id": "grok_imagine_video_1p5",
+      "kind": "video",
+      "name": "Grok Imagine 1.5",
+      "creator": "grok",
+      "variants": [
+        {
+          "model": "grok_imagine_video_1p5",
+          "model_creator": "grok",
+          "full_name": "Grok Imagine 1.5",
+          "extra_info": "Fast and high quality. Requires a starting frame.",
+          "extra_info_short": "Fast and high quality",
+          "text_to_video_supported": false,
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 4096,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": false,
+          "image_references_supported": false,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "wide_three_by_two",
+            "square",
+            "tall_two_by_three",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 1,
+          "duration_seconds_max": 15,
+          "duration_seconds_max_with_image_references": 10,
+          "duration_seconds_default": 8
+        }
+      ],
+      "supplier": {
+        "provider": "xai",
+        "endpoint": "grok-imagine-video-1.5",
+        "source_url": "https://docs.x.ai/developers/pricing",
+        "rates": [
+          {
+            "usd_nanos": 80000000,
+            "unit": "second",
+            "terms": "Starting output rate"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "grok_imagine_video_1p5",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 118,
+          "credits_per_request": 118
+        }
+      ]
+    },
+    {
+      "id": "happy_horse_1p0",
+      "kind": "video",
+      "name": "Happy Horse 1.0",
+      "creator": "alibaba",
+      "variants": [
+        {
+          "model": "happy_horse_1p0",
+          "model_creator": "alibaba",
+          "full_name": "Happy Horse 1.0",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 3,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "happy_horse_1p0",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 85,
+          "credits_per_request": 85
+        }
+      ]
+    },
+    {
+      "id": "kling_1p6_pro",
+      "kind": "video",
+      "name": "Kling 1.6 Pro",
+      "creator": "kling",
+      "variants": [
+        {
+          "model": "kling_1p6_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 1.6 Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 4,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "square",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5
+        },
+        {
+          "model": "kling_1p6_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 1.6 Pro",
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/kling-video/v1.6/pro/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/kling-video/v1.6/pro/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 98000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_1p6_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 57,
+          "credits_per_request": 57
+        },
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_1p6_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 57,
+          "credits_per_request": 57
+        }
+      ]
+    },
+    {
+      "id": "kling_2p5_turbo_pro",
+      "kind": "video",
+      "name": "Kling 2.5 Turbo Pro",
+      "creator": "kling",
+      "variants": [
+        {
+          "model": "kling_2p5_turbo_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 2.5 Turbo Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "square",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5
+        },
+        {
+          "model": "kling_2p5_turbo_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 2.5 Turbo Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/kling-video/v2.5-turbo/pro/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/kling-video/v2.5-turbo/pro/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 70000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_2p5_turbo_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 41,
+          "credits_per_request": 41
+        },
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_2p5_turbo_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 41,
+          "credits_per_request": 41
+        }
+      ]
+    },
+    {
+      "id": "kling_2p6_pro",
+      "kind": "video",
+      "name": "Kling 2.6 Pro",
+      "creator": "kling",
+      "variants": [
+        {
+          "model": "kling_2p6_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 2.6 Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "square",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5
+        },
+        {
+          "model": "kling_2p6_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 2.6 Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/kling-video/v2.6/pro/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/kling-video/v2.6/pro/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 70000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_2p6_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 81,
+          "credits_per_request": 81
+        },
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_2p6_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 81,
+          "credits_per_request": 81
+        }
+      ]
+    },
+    {
+      "id": "kling_2p1_pro",
+      "kind": "video",
+      "name": "Kling 2.1 Pro",
+      "creator": "kling",
+      "variants": [
+        {
+          "model": "kling_2p1_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 2.1 Pro",
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/kling-video/v2.1/pro/image-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/kling-video/v2.1/pro/image-to-video",
+        "rates": [
+          {
+            "usd_nanos": 98000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_2p1_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 52,
+          "credits_per_request": 52
+        }
+      ]
+    },
+    {
+      "id": "kling_2p1_master",
+      "kind": "video",
+      "name": "Kling 2.1 Master",
+      "creator": "kling",
+      "variants": [
+        {
+          "model": "kling_2p1_master",
+          "model_creator": "kling",
+          "full_name": "Kling 2.1 Master",
+          "starting_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/kling-video/v2.1/master/image-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/kling-video/v2.1/master/image-to-video",
+        "rates": [
+          {
+            "usd_nanos": 280000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_2p1_master",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 161,
+          "credits_per_request": 161
+        }
+      ]
+    },
+    {
+      "id": "kling_3p0_pro",
+      "kind": "video",
+      "name": "Kling 3.0 Pro",
+      "creator": "kling",
+      "variants": [
+        {
+          "model": "kling_3p0_pro",
+          "model_creator": "kling",
+          "full_name": "Kling 3.0 Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_min": 3,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/kling-video/v3/pro/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/kling-video/v3/pro/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 140000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_3p0_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 194,
+          "credits_per_request": 194
+        }
+      ]
+    },
+    {
+      "id": "kling_3p0_standard",
+      "kind": "video",
+      "name": "Kling 3.0 Standard",
+      "creator": "kling",
+      "variants": [
+        {
+          "model": "kling_3p0_standard",
+          "model_creator": "kling",
+          "full_name": "Kling 3.0 Standard",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "square",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_min": 3,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/kling-video/v3/standard/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/kling-video/v3/standard/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 140000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "kling_3p0_standard",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 145,
+          "credits_per_request": 145
+        }
+      ]
+    },
+    {
+      "id": "minimax_h3",
+      "kind": "video",
+      "name": "MiniMax H3",
+      "creator": "hailuo",
+      "variants": [
+        {
+          "model": "minimax_h3",
+          "model_creator": "hailuo",
+          "full_name": "MiniMax H3",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 7000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p",
+            "two_k"
+          ],
+          "resolution_default": "two_k",
+          "duration_seconds_min": 5,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "minimax/h3/text-to-video",
+        "source_url": "https://fal.ai/models/minimax/h3/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 50000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "minimax_h3",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "two_k",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 150,
+          "credits_per_request": 150
+        }
+      ]
+    },
+    {
+      "id": "seedance_1p0_lite",
+      "kind": "video",
+      "name": "Seedance 1.0 Lite",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_1p0_lite",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 1.0 Lite",
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_options": [
+            5,
+            10
+          ],
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/bytedance/seedance/v1/lite/image-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/bytedance/seedance/v1/lite/image-to-video",
+        "rates": [
+          {
+            "usd_nanos": 1000000000,
+            "unit": "1m tokens",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_1p0_lite",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 19,
+          "credits_per_request": 19
+        }
+      ]
+    },
+    {
+      "id": "seedance_1p5_pro",
+      "kind": "video",
+      "name": "Seedance 1.5 Pro",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_1p5_pro",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 1.5 Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen",
+            "auto"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "ten_eighty_p",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 12,
+          "duration_seconds_default": 8
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/bytedance/seedance/v1.5/pro/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/bytedance/seedance/v1.5/pro/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 1200000000,
+            "unit": "1m tokens",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_1p5_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "ten_eighty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 135,
+          "credits_per_request": 135
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0",
+      "kind": "video",
+      "name": "Seedance 2.0",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0",
+          "extra_info": "The Chinese Volcengine (ByteDance China API platform) version of Seedance 2.0. Checkpoint is from January 2026. This may be better at some characters than the other Seedance models.",
+          "extra_info_short": "Original Seedance 2.0",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": true,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p",
+            "four_k"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "seedance-20",
+        "source_url": "https://kinovi.ai/docs/models/seedance-20",
+        "rates": [
+          {
+            "usd_nanos": 70700000,
+            "unit": "second",
+            "terms": "480p, per second"
+          },
+          {
+            "usd_nanos": 188400000,
+            "unit": "second",
+            "terms": "720p, per second"
+          },
+          {
+            "usd_nanos": 423900000,
+            "unit": "second",
+            "terms": "1080p, per second"
+          },
+          {
+            "usd_nanos": 942000000,
+            "unit": "second",
+            "terms": "4K, per second"
+          },
+          {
+            "usd_nanos": 89500000,
+            "unit": "second",
+            "terms": "480p, per second, with reference video"
+          },
+          {
+            "usd_nanos": 226100000,
+            "unit": "second",
+            "terms": "720p, per second, with reference video"
+          },
+          {
+            "usd_nanos": 508700000,
+            "unit": "second",
+            "terms": "1080p, per second, with reference video"
+          },
+          {
+            "usd_nanos": 1130500000,
+            "unit": "second",
+            "terms": "4K, per second, with reference video"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 93,
+          "credits_per_request": 93
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_fast",
+      "kind": "video",
+      "name": "Seedance 2.0 Fast",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_fast",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Fast",
+          "extra_info": "The Chinese Volcengine (ByteDance China API platform) version of Seedance 2.0 Fast. Checkpoint is from January 2026. This may be better at some characters than the other Seedance models.",
+          "extra_info_short": "Original Seedance 2.0 Fast",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": true,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "seedance2-fast",
+        "source_url": "https://kinovi.ai/docs/models/seedance2-fast",
+        "rates": [
+          {
+            "usd_nanos": 65900000,
+            "unit": "second",
+            "terms": "480p, per second"
+          },
+          {
+            "usd_nanos": 131900000,
+            "unit": "second",
+            "terms": "720p, per second"
+          },
+          {
+            "usd_nanos": 84800000,
+            "unit": "second",
+            "terms": "480p, per second, with reference video"
+          },
+          {
+            "usd_nanos": 160200000,
+            "unit": "second",
+            "terms": "720p, per second, with reference video"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_fast",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 64,
+          "credits_per_request": 64
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_bp",
+      "kind": "video",
+      "name": "Seedance 2.0 Plus",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_bp",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Plus",
+          "extra_info": "The Chinese BytePlus (ByteDance's Western API platform) version of Seedance 2.0. This has fewer restrictions on faces and IP.",
+          "extra_info_short": "Seedance 2.0 (BytePlus version)",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": false,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p",
+            "four_k"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_bp",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 125,
+          "credits_per_request": 125
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_bp_fast",
+      "kind": "video",
+      "name": "Seedance 2.0 Plus Fast",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_bp_fast",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Plus Fast",
+          "extra_info": "The Chinese BytePlus (ByteDance's Western API platform) version of Seedance 2.0 Fast. This has fewer restrictions on faces and IP.",
+          "extra_info_short": "Seedance 2.0 Fast (BytePlus version)",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": false,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_bp_fast",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 100,
+          "credits_per_request": 100
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_bpu",
+      "kind": "video",
+      "name": "Seedance 2.0 Plus Ultra",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_bpu",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Plus Ultra",
+          "extra_info": "This is the same BytePlus version of Seedance 2.0, but with even fewer restrictions around content. Horror movies, action movie violence, and more is possible.",
+          "extra_info_short": "Seedance 2.0 (BytePlus version); less filtered",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": false,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p",
+            "four_k"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_bpu",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 125,
+          "credits_per_request": 125
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_bpu_fast",
+      "kind": "video",
+      "name": "Seedance 2.0 Plus Ultra Fast",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_bpu_fast",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Plus Ultra Fast",
+          "extra_info": "This is the same BytePlus version of Seedance 2.0 Fast, but with even fewer restrictions around content. Horror movies, action movie violence, and more is possible.",
+          "extra_info_short": "Seedance 2.0 Fast (BytePlus version); less filtered",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": false,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_bpu_fast",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 100,
+          "credits_per_request": 100
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_mini",
+      "kind": "video",
+      "name": "Seedance 2.0 Mini",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_mini",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Mini",
+          "extra_info": "The Chinese Volcengine (ByteDance China API platform) version of Seedance 2.0 Mini. This may be better at some characters than the other Seedance models.",
+          "extra_info_short": "Chinese Volcengine Version",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": true,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "seedance2.0-mini",
+        "source_url": "https://kinovi.ai/docs/models/seedance2.0-mini",
+        "rates": [
+          {
+            "usd_nanos": 35300000,
+            "unit": "second",
+            "terms": "480p, per second"
+          },
+          {
+            "usd_nanos": 94200000,
+            "unit": "second",
+            "terms": "720p, per second"
+          },
+          {
+            "usd_nanos": 44700000,
+            "unit": "second",
+            "terms": "480p, per second, with reference video"
+          },
+          {
+            "usd_nanos": 113000000,
+            "unit": "second",
+            "terms": "720p, per second, with reference video"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_mini",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 45,
+          "credits_per_request": 45
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_bp_mini",
+      "kind": "video",
+      "name": "Seedance 2.0 Plus Mini",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_bp_mini",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Plus Mini",
+          "extra_info": "The Chinese BytePlus (ByteDance's Western API platform) version of Seedance 2.0 Mini. This has fewer restrictions on faces and IP.",
+          "extra_info_short": "BytePlus Version",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": false,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_bp_mini",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 46,
+          "credits_per_request": 46
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p0_bpu_mini",
+      "kind": "video",
+      "name": "Seedance 2.0 Plus Ultra Mini",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p0_bpu_mini",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.0 Plus Ultra Mini",
+          "extra_info": "This is the same BytePlus version of Seedance 2.0 Mini, but with even fewer restrictions around content. Horror movies, action movie violence, and more is possible.",
+          "extra_info_short": "BytePlus Version",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 9,
+          "video_references_supported": true,
+          "video_references_max": 3,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "audio_references_max_total_duration_seconds": 15,
+          "character_references_supported": false,
+          "character_references_max": 9,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 15,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p0_bpu_mini",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 46,
+          "credits_per_request": 46
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p5",
+      "kind": "video",
+      "name": "Seedance 2.5",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p5",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.5",
+          "extra_info": "Seedance 2.5. Supports videos up to 30 seconds, start/end keyframes (adaptive aspect ratio), and image/video/audio references, with 480p/720p/1080p output. Video references bill their input seconds on top of the output duration.",
+          "extra_info_short": "Seedance 2.5; up to 30s videos",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 30,
+          "video_references_supported": true,
+          "video_references_max": 10,
+          "video_references_max_total_duration_seconds": 30,
+          "audio_references_supported": true,
+          "audio_references_max": 10,
+          "audio_references_max_total_duration_seconds": 30,
+          "character_references_supported": false,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 30,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "seedance2-5",
+        "source_url": "https://kinovi.ai/docs/models/seedance2-5",
+        "rates": [
+          {
+            "usd_nanos": 119700000,
+            "unit": "second",
+            "terms": "480p, per second"
+          },
+          {
+            "usd_nanos": 271700000,
+            "unit": "second",
+            "terms": "720p, per second"
+          },
+          {
+            "usd_nanos": 660500000,
+            "unit": "second",
+            "terms": "1080p, per second"
+          },
+          {
+            "usd_nanos": 73700000,
+            "unit": "second",
+            "terms": "480p, per second, with reference video"
+          },
+          {
+            "usd_nanos": 161200000,
+            "unit": "second",
+            "terms": "720p, per second, with reference video"
+          },
+          {
+            "usd_nanos": 394700000,
+            "unit": "second",
+            "terms": "1080p, per second, with reference video"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p5",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 134,
+          "credits_per_request": 134
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p5_u",
+      "kind": "video",
+      "name": "Seedance 2.5 Ultra",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p5_u",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.5 Ultra",
+          "extra_info": "Seedance 2.5 Ultra. Supports videos up to 30 seconds, start/end keyframes (adaptive aspect ratio), and image/video/audio references, with 480p/720p/1080p output. Video references bill their input seconds on top of the output duration.",
+          "extra_info_short": "Seedance 2.5 Ultra; up to 30s videos",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 30,
+          "video_references_supported": true,
+          "video_references_max": 10,
+          "video_references_max_total_duration_seconds": 30,
+          "audio_references_supported": true,
+          "audio_references_max": 10,
+          "audio_references_max_total_duration_seconds": 30,
+          "character_references_supported": false,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 30,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p5_u",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 158,
+          "credits_per_request": 158
+        }
+      ]
+    },
+    {
+      "id": "seedance_2p5_preview",
+      "kind": "video",
+      "name": "Seedance 2.5 Preview",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seedance_2p5_preview",
+          "model_creator": "bytedance",
+          "full_name": "Seedance 2.5 Preview",
+          "extra_info": "A preview of Seedance 2.5. Supports videos up to 30 seconds and up to 30 reference images, but only reference mode (no start/end keyframes) and 480p/720p output.",
+          "extra_info_short": "Seedance 2.5 preview; up to 30s videos",
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 10000,
+          "starting_keyframe_supported": false,
+          "ending_keyframe_supported": false,
+          "image_references_supported": true,
+          "image_references_max": 30,
+          "video_references_supported": true,
+          "video_references_max": 10,
+          "video_references_max_total_duration_seconds": 30,
+          "audio_references_supported": true,
+          "audio_references_max": 10,
+          "audio_references_max_total_duration_seconds": 30,
+          "character_references_supported": false,
+          "aspect_ratio_options": [
+            "wide_twenty_one_by_nine",
+            "wide_sixteen_by_nine",
+            "wide_four_by_three",
+            "square",
+            "tall_three_by_four",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "bitrate_options": [
+            "normal",
+            "high"
+          ],
+          "bitrate_default": "normal",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 30,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "seedance_2p5_preview",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 214,
+          "credits_per_request": 214
+        }
+      ]
+    },
+    {
+      "id": "sora_2",
+      "kind": "video",
+      "name": "Sora 2",
+      "creator": "open_ai",
+      "variants": [
+        {
+          "model": "sora_2",
+          "model_creator": "open_ai",
+          "full_name": "Sora 2",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_options": [
+            4,
+            8,
+            12
+          ],
+          "duration_seconds_default": 4,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/sora-2/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/sora-2/text-to-video",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "sora_2",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 4,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 46,
+          "credits_per_request": 46
+        }
+      ]
+    },
+    {
+      "id": "sora_2_pro",
+      "kind": "video",
+      "name": "Sora 2 Pro",
+      "creator": "open_ai",
+      "variants": [
+        {
+          "model": "sora_2_pro",
+          "model_creator": "open_ai",
+          "full_name": "Sora 2 Pro",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "ten_eighty_p",
+          "duration_seconds_options": [
+            4,
+            8,
+            12
+          ],
+          "duration_seconds_default": 4,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/sora-2/text-to-video/pro",
+        "source_url": "https://fal.ai/models/fal-ai/sora-2/text-to-video/pro",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "sora_2_pro",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "ten_eighty_p",
+            "duration_seconds": 4,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 230,
+          "credits_per_request": 230
+        }
+      ]
+    },
+    {
+      "id": "veo_2",
+      "kind": "video",
+      "name": "Veo 2",
+      "creator": "google",
+      "variants": [
+        {
+          "model": "veo_2",
+          "model_creator": "google",
+          "full_name": "Veo 2",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "duration_seconds_min": 5,
+          "duration_seconds_max": 8,
+          "duration_seconds_default": 5,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/veo2",
+        "source_url": "https://fal.ai/models/fal-ai/veo2",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "veo_2",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 275,
+          "credits_per_request": 275
+        }
+      ]
+    },
+    {
+      "id": "veo_3",
+      "kind": "video",
+      "name": "Veo 3",
+      "creator": "google",
+      "variants": [
+        {
+          "model": "veo_3",
+          "model_creator": "google",
+          "full_name": "Veo 3",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen",
+            "auto"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "ten_eighty_p",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 8,
+          "duration_seconds_default": 8,
+          "is_disabled": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/veo3",
+        "source_url": "https://fal.ai/models/fal-ai/veo3",
+        "rates": [
+          {
+            "usd_nanos": 400000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "veo_3",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "ten_eighty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 384,
+          "credits_per_request": 384
+        }
+      ]
+    },
+    {
+      "id": "veo_3_fast",
+      "kind": "video",
+      "name": "Veo 3 Fast",
+      "creator": "google",
+      "variants": [
+        {
+          "model": "veo_3_fast",
+          "model_creator": "google",
+          "full_name": "Veo 3 Fast",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "ten_eighty_p",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 8,
+          "duration_seconds_default": 8
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/veo3/fast",
+        "source_url": "https://fal.ai/models/fal-ai/veo3/fast",
+        "rates": [
+          {
+            "usd_nanos": 150000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "veo_3_fast",
+            "prompt": "A blue sphere on a plain background",
+            "resolution": "ten_eighty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 138,
+          "credits_per_request": 138
+        }
+      ]
+    },
+    {
+      "id": "veo_3p1",
+      "kind": "video",
+      "name": "Veo 3.1",
+      "creator": "google",
+      "variants": [
+        {
+          "model": "veo_3p1",
+          "model_creator": "google",
+          "full_name": "Veo 3.1",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 3,
+          "video_references_supported": true,
+          "video_references_max": 1,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p",
+            "four_k"
+          ],
+          "resolution_default": "ten_eighty_p",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 8,
+          "duration_seconds_default": 8
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/veo3.1",
+        "source_url": "https://fal.ai/models/fal-ai/veo3.1",
+        "rates": [
+          {
+            "usd_nanos": 400000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "veo_3p1",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "ten_eighty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 384,
+          "credits_per_request": 384
+        }
+      ]
+    },
+    {
+      "id": "veo_3p1_fast",
+      "kind": "video",
+      "name": "Veo 3.1 Fast",
+      "creator": "google",
+      "variants": [
+        {
+          "model": "veo_3p1_fast",
+          "model_creator": "google",
+          "full_name": "Veo 3.1 Fast",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 3,
+          "video_references_supported": true,
+          "video_references_max": 1,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p",
+            "four_k"
+          ],
+          "resolution_default": "ten_eighty_p",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 8,
+          "duration_seconds_default": 8
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/veo3.1/fast",
+        "source_url": "https://fal.ai/models/fal-ai/veo3.1/fast",
+        "rates": [
+          {
+            "usd_nanos": 150000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "veo_3p1_fast",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "ten_eighty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 132,
+          "credits_per_request": 132
+        }
+      ]
+    },
+    {
+      "id": "veo_3p1_lite",
+      "kind": "video",
+      "name": "Veo 3.1 Lite",
+      "creator": "google",
+      "variants": [
+        {
+          "model": "veo_3p1_lite",
+          "model_creator": "google",
+          "full_name": "Veo 3.1 Lite",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "auto",
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 4,
+          "duration_seconds_max": 8,
+          "duration_seconds_default": 8
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/veo3.1/lite",
+        "source_url": "https://fal.ai/models/fal-ai/veo3.1/lite",
+        "rates": [
+          {
+            "usd_nanos": 50000000,
+            "unit": "seconds",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "veo_3p1_lite",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 8,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 46,
+          "credits_per_request": 46
+        }
+      ]
+    },
+    {
+      "id": "vidu_q3",
+      "kind": "video",
+      "name": "Vidu Q3",
+      "creator": "vidu",
+      "variants": [
+        {
+          "model": "vidu_q3",
+          "model_creator": "vidu",
+          "full_name": "Vidu Q3",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 4,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "tall_three_by_four",
+            "square"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 1,
+          "duration_seconds_max": 16,
+          "duration_seconds_default": 5
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/vidu/q3/text-to-video",
+        "source_url": "https://fal.ai/models/fal-ai/vidu/q3/text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 70000000,
+            "unit": "videos",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "vidu_q3",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 82,
+          "credits_per_request": 82
+        }
+      ]
+    },
+    {
+      "id": "vidu_q3_turbo",
+      "kind": "video",
+      "name": "Vidu Q3 Turbo",
+      "creator": "vidu",
+      "variants": [
+        {
+          "model": "vidu_q3_turbo",
+          "model_creator": "vidu",
+          "full_name": "Vidu Q3 Turbo",
+          "text_prompt_supported": true,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "tall_three_by_four",
+            "square"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 1,
+          "duration_seconds_max": 16,
+          "duration_seconds_default": 5
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/vidu/q3/text-to-video/turbo",
+        "source_url": "https://fal.ai/models/fal-ai/vidu/q3/text-to-video/turbo",
+        "rates": [
+          {
+            "usd_nanos": 35000000,
+            "unit": "videos",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "vidu_q3_turbo",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 42,
+          "credits_per_request": 42
+        }
+      ]
+    },
+    {
+      "id": "wan_3p0",
+      "kind": "video",
+      "name": "Wan 3.0",
+      "creator": "alibaba",
+      "variants": [
+        {
+          "model": "wan_3p0",
+          "model_creator": "alibaba",
+          "full_name": "Wan 3.0",
+          "extra_info": "Reference videos and output must fit within 30 seconds combined. Keyframes and reference media are separate modes.",
+          "text_to_video_supported": true,
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 20000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 10,
+          "video_references_supported": true,
+          "video_references_max": 5,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 5,
+          "audio_references_max_total_duration_seconds": 15,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "tall_three_by_four",
+            "square"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 2,
+          "duration_seconds_max": 30,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "wan3.0-text-to-video",
+        "source_url": "https://kinovi.ai/docs/models/wan3.0-text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 66300000,
+            "unit": "second",
+            "terms": "Starting published rate"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "wan_3p0",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 49,
+          "credits_per_request": 49
+        }
+      ]
+    },
+    {
+      "id": "wan_3p0_prime",
+      "kind": "video",
+      "name": "Wan 3.0 Prime",
+      "creator": "alibaba",
+      "variants": [
+        {
+          "model": "wan_3p0_prime",
+          "model_creator": "alibaba",
+          "full_name": "Wan 3.0 Prime",
+          "extra_info": "Reference videos and output must fit within 30 seconds combined. Keyframes and reference media are separate modes.",
+          "text_to_video_supported": true,
+          "text_prompt_supported": true,
+          "text_prompt_max_length": 20000,
+          "starting_keyframe_supported": true,
+          "ending_keyframe_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 10,
+          "video_references_supported": true,
+          "video_references_max": 5,
+          "video_references_max_total_duration_seconds": 15,
+          "audio_references_supported": true,
+          "audio_references_max": 5,
+          "audio_references_max_total_duration_seconds": 15,
+          "show_generate_with_sound_toggle": true,
+          "aspect_ratio_options": [
+            "wide_sixteen_by_nine",
+            "tall_nine_by_sixteen",
+            "wide_four_by_three",
+            "tall_three_by_four",
+            "square"
+          ],
+          "aspect_ratio_default": "wide_sixteen_by_nine",
+          "resolution_options": [
+            "four_eighty_p",
+            "seven_twenty_p",
+            "ten_eighty_p"
+          ],
+          "resolution_default": "seven_twenty_p",
+          "duration_seconds_min": 2,
+          "duration_seconds_max": 30,
+          "duration_seconds_default": 5,
+          "batch_size_options": [
+            1
+          ],
+          "batch_size_default": 1
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "endpoint": "wan3.0-prime-text-to-video",
+        "source_url": "https://kinovi.ai/docs/models/wan3.0-prime-text-to-video",
+        "rates": [
+          {
+            "usd_nanos": 87700000,
+            "unit": "second",
+            "terms": "Starting published rate"
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/video",
+          "request": {
+            "model": "wan_3p0_prime",
+            "prompt": "A blue sphere on a plain background",
+            "aspect_ratio": "wide_sixteen_by_nine",
+            "resolution": "seven_twenty_p",
+            "duration_seconds": 5,
+            "video_batch_count": 1
+          },
+          "usd_cents_per_request": 94,
+          "credits_per_request": 94
+        }
+      ]
+    },
+    {
+      "id": "suno_music",
+      "kind": "audio",
+      "name": "Suno Music",
+      "creator": "suno",
+      "variants": [
+        {
+          "model": "suno_music",
+          "model_creator": "suno",
+          "full_name": "Suno Music",
+          "text_prompt_supported": true,
+          "style_prompt_supported": true,
+          "instrumental_toggle_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/audio",
+          "request": {
+            "model": "suno_music",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 8,
+          "credits_per_request": 8
+        }
+      ]
+    },
+    {
+      "id": "suno_remix",
+      "kind": "audio",
+      "name": "Suno Remix",
+      "creator": "suno",
+      "variants": [
+        {
+          "model": "suno_remix",
+          "model_creator": "suno",
+          "full_name": "Suno Remix",
+          "text_prompt_supported": true,
+          "style_prompt_supported": true,
+          "audio_references_supported": true,
+          "audio_references_max": 1,
+          "keep_lyrics_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/audio",
+          "request": {
+            "model": "suno_remix",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 8,
+          "credits_per_request": 8
+        }
+      ]
+    },
+    {
+      "id": "suno_sounds",
+      "kind": "audio",
+      "name": "Suno Sounds",
+      "creator": "suno",
+      "variants": [
+        {
+          "model": "suno_sounds",
+          "model_creator": "suno",
+          "full_name": "Suno Sounds",
+          "text_prompt_supported": true,
+          "loopable_toggle_supported": true,
+          "bpm_supported": true,
+          "musical_key_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/audio",
+          "request": {
+            "model": "suno_sounds",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 3,
+          "credits_per_request": 3
+        }
+      ]
+    },
+    {
+      "id": "suno_sample",
+      "kind": "audio",
+      "name": "Suno Sample",
+      "creator": "suno",
+      "variants": [
+        {
+          "model": "suno_sample",
+          "model_creator": "suno",
+          "full_name": "Suno Sample",
+          "text_prompt_supported": true,
+          "style_prompt_supported": true,
+          "audio_references_supported": true,
+          "audio_references_max": 1,
+          "instrumental_toggle_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "kinovi_web",
+        "source_url": "https://kinovi.ai/docs/models",
+        "rates": [],
+        "status": "matching_public_api_price_unverified"
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/audio",
+          "request": {
+            "model": "suno_sample",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 8,
+          "credits_per_request": 8
+        }
+      ]
+    },
+    {
+      "id": "seed_audio_1p0",
+      "kind": "audio",
+      "name": "Seed Audio 1.0",
+      "creator": "bytedance",
+      "variants": [
+        {
+          "model": "seed_audio_1p0",
+          "model_creator": "bytedance",
+          "full_name": "Seed Audio 1.0",
+          "text_prompt_supported": true,
+          "audio_references_supported": true,
+          "audio_references_max": 3,
+          "image_references_supported": true,
+          "image_references_max": 1,
+          "sample_rate_hz_options": [
+            8000,
+            16000,
+            24000,
+            32000,
+            44100,
+            48000
+          ],
+          "sample_rate_hz_default": 24000,
+          "speed_supported": true,
+          "volume_supported": true,
+          "pitch_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "bytedance/seed-audio-1.0",
+        "source_url": "https://fal.ai/models/bytedance/seed-audio-1.0",
+        "rates": [
+          {
+            "usd_nanos": 187500000,
+            "unit": "minutes",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/audio",
+          "request": {
+            "model": "seed_audio_1p0",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 21,
+          "credits_per_request": 21
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_2p0",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 2.0",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_2p0",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 2.0",
+          "image_input_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "geometry"
+          ]
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan3d/v2",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan3d/v2",
+        "rates": [
+          {
+            "usd_nanos": 160000000,
+            "unit": "generations",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_2p0",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 63,
+          "credits_per_request": 63
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_2p1",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 2.1",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_2p1",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 2.1",
+          "image_input_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "geometry"
+          ]
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan3d-v21",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan3d-v21",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_2p1",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 117,
+          "credits_per_request": 117
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_3",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 3",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_3",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 3",
+          "text_prompt_supported": true,
+          "image_input_supported": true,
+          "multi_view_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "low_poly",
+            "geometry"
+          ],
+          "polygon_types": [
+            "triangle",
+            "quad"
+          ],
+          "face_count_supported": true,
+          "pbr_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan3d-v3/text-to-3d",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan3d-v3/text-to-3d",
+        "rates": [
+          {
+            "usd_nanos": 20000000,
+            "unit": "units",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_3",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 49,
+          "credits_per_request": 49
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_3_sketch",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 3 Sketch",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_3_sketch",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 3 Sketch",
+          "text_prompt_supported": true,
+          "sketch_input_supported": true,
+          "face_count_supported": true,
+          "pbr_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan3d-v3/sketch-to-3d",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan3d-v3/sketch-to-3d",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_3_sketch",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 49,
+          "credits_per_request": 49
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_3p1_pro",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 3.1 Pro",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_3p1_pro",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 3.1 Pro",
+          "text_prompt_supported": true,
+          "image_input_supported": true,
+          "multi_view_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "geometry"
+          ],
+          "face_count_supported": true,
+          "pbr_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan-3d/v3.1/pro/text-to-3d",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/pro/text-to-3d",
+        "rates": [
+          {
+            "usd_nanos": 20000000,
+            "unit": "units",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_3p1_pro",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 49,
+          "credits_per_request": 49
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_3p1_rapid",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 3.1 Rapid",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_3p1_rapid",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 3.1 Rapid",
+          "extra_info_short": "Fast",
+          "text_prompt_supported": true,
+          "image_input_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "geometry"
+          ],
+          "pbr_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan-3d/v3.1/rapid/text-to-3d",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/rapid/text-to-3d",
+        "rates": [
+          {
+            "usd_nanos": 20000000,
+            "unit": "units",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_3p1_rapid",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 30,
+          "credits_per_request": 30
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_3p1_part",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 3.1 Part",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_3p1_part",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 3.1 Part",
+          "extra_info": "Splits an existing 3D mesh into semantically meaningful parts",
+          "extra_info_short": "Mesh splitting",
+          "mesh_input_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan-3d/v3.1/part",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/part",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_3p1_part",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 59,
+          "credits_per_request": 59
+        }
+      ]
+    },
+    {
+      "id": "hunyuan_3d_3p1_topology",
+      "kind": "mesh",
+      "name": "Hunyuan 3D 3.1 Smart Topology",
+      "creator": "tencent",
+      "variants": [
+        {
+          "model": "hunyuan_3d_3p1_topology",
+          "model_creator": "tencent",
+          "full_name": "Hunyuan 3D 3.1 Smart Topology",
+          "extra_info": "Retopologizes an existing 3D mesh into a cleaner, more efficient topology",
+          "extra_info_short": "Retopology",
+          "mesh_input_supported": true,
+          "polygon_types": [
+            "triangle",
+            "quad"
+          ]
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hunyuan-3d/v3.1/smart-topology",
+        "source_url": "https://fal.ai/models/fal-ai/hunyuan-3d/v3.1/smart-topology",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "hunyuan_3d_3p1_topology",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 98,
+          "credits_per_request": 98
+        }
+      ]
+    },
+    {
+      "id": "tripo3d_h3p1",
+      "kind": "mesh",
+      "name": "Tripo3D H3.1",
+      "creator": "tripo",
+      "variants": [
+        {
+          "model": "tripo3d_h3p1",
+          "model_creator": "tripo",
+          "full_name": "Tripo3D H3.1",
+          "text_prompt_supported": true,
+          "image_input_supported": true,
+          "multi_view_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "geometry"
+          ],
+          "polygon_types": [
+            "triangle",
+            "quad"
+          ],
+          "face_count_supported": true,
+          "pbr_supported": true,
+          "texture_toggle_supported": true,
+          "texture_quality_supported": true,
+          "geometry_quality_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "tripo3d/h3.1/text-to-3d",
+        "source_url": "https://fal.ai/models/tripo3d/h3.1/text-to-3d",
+        "rates": [
+          {
+            "usd_nanos": 10000000,
+            "unit": "credits",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "tripo3d_h3p1",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 26,
+          "credits_per_request": 26
+        }
+      ]
+    },
+    {
+      "id": "meshy_v6",
+      "kind": "mesh",
+      "name": "Meshy 6",
+      "creator": "meshy",
+      "variants": [
+        {
+          "model": "meshy_v6",
+          "model_creator": "meshy",
+          "full_name": "Meshy 6",
+          "text_prompt_supported": true,
+          "image_input_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "low_poly",
+            "geometry"
+          ],
+          "polygon_types": [
+            "triangle",
+            "quad"
+          ],
+          "face_count_supported": true,
+          "pbr_supported": true,
+          "texture_toggle_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/meshy/v6/text-to-3d",
+        "source_url": "https://fal.ai/models/fal-ai/meshy/v6/text-to-3d",
+        "rates": [
+          {
+            "usd_nanos": 800000000,
+            "unit": "generations",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "meshy_v6",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 104,
+          "credits_per_request": 104
+        }
+      ]
+    },
+    {
+      "id": "rodin_2p5_fast",
+      "kind": "mesh",
+      "name": "Rodin 2.5 Fast",
+      "creator": "deemos",
+      "variants": [
+        {
+          "model": "rodin_2p5_fast",
+          "model_creator": "deemos",
+          "full_name": "Rodin 2.5 Fast",
+          "extra_info_short": "Fast",
+          "text_prompt_supported": true,
+          "image_input_supported": true,
+          "mesh_output_types": [
+            "normal",
+            "geometry"
+          ],
+          "pbr_supported": true,
+          "texture_toggle_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast",
+        "source_url": "https://fal.ai/models/fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast",
+        "rates": [
+          {
+            "usd_nanos": 100000000,
+            "unit": "generations",
+            "terms": "Public base rate. See the model page for pricing tiers."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/mesh",
+          "request": {
+            "model": "rodin_2p5_fast",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 13,
+          "credits_per_request": 13
+        }
+      ]
+    },
+    {
+      "id": "marble_1p0",
+      "kind": "splat",
+      "name": "Marble 1.0",
+      "creator": "world_labs",
+      "variants": [
+        {
+          "model": "marble_1p0",
+          "model_creator": "world_labs",
+          "full_name": "Marble 1.0",
+          "text_prompt_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 4,
+          "video_reference_supported": true,
+          "panorama_supported": true,
+          "disable_recaption_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "world_labs",
+        "endpoint": "marble-1.0",
+        "source_url": "https://docs.worldlabs.ai/api/pricing",
+        "rates": [
+          {
+            "usd_nanos": 1200000000,
+            "unit": "world generation",
+            "terms": "Base generation only. Additional events may apply."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/splat",
+          "request": {
+            "model": "marble_1p0",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 165,
+          "credits_per_request": 165
+        }
+      ]
+    },
+    {
+      "id": "marble_1p0_draft",
+      "kind": "splat",
+      "name": "Marble 1.0 Draft",
+      "creator": "world_labs",
+      "variants": [
+        {
+          "model": "marble_1p0_draft",
+          "model_creator": "world_labs",
+          "full_name": "Marble 1.0 Draft",
+          "text_prompt_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 4,
+          "video_reference_supported": true,
+          "panorama_supported": true,
+          "disable_recaption_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "world_labs",
+        "endpoint": "marble-1.0-draft",
+        "source_url": "https://docs.worldlabs.ai/api/pricing",
+        "rates": [
+          {
+            "usd_nanos": 120000000,
+            "unit": "world generation",
+            "terms": "Base generation only. Additional events may apply."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/splat",
+          "request": {
+            "model": "marble_1p0_draft",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 24,
+          "credits_per_request": 24
+        }
+      ]
+    },
+    {
+      "id": "marble_1p1",
+      "kind": "splat",
+      "name": "Marble 1.1",
+      "creator": "world_labs",
+      "variants": [
+        {
+          "model": "marble_1p1",
+          "model_creator": "world_labs",
+          "full_name": "Marble 1.1",
+          "text_prompt_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 4,
+          "video_reference_supported": true,
+          "panorama_supported": true,
+          "disable_recaption_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "world_labs",
+        "endpoint": "marble-1.1",
+        "source_url": "https://docs.worldlabs.ai/api/pricing",
+        "rates": [
+          {
+            "usd_nanos": 1200000000,
+            "unit": "world generation",
+            "terms": "Base generation only. Additional events may apply."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/splat",
+          "request": {
+            "model": "marble_1p1",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 165,
+          "credits_per_request": 165
+        }
+      ]
+    },
+    {
+      "id": "marble_1p1_plus",
+      "kind": "splat",
+      "name": "Marble 1.1 Plus",
+      "creator": "world_labs",
+      "variants": [
+        {
+          "model": "marble_1p1_plus",
+          "model_creator": "world_labs",
+          "full_name": "Marble 1.1 Plus",
+          "text_prompt_supported": true,
+          "image_references_supported": true,
+          "image_references_max": 4,
+          "video_reference_supported": true,
+          "panorama_supported": true,
+          "disable_recaption_supported": true
+        }
+      ],
+      "supplier": {
+        "provider": "world_labs",
+        "endpoint": "marble-1.1-plus",
+        "source_url": "https://docs.worldlabs.ai/api/pricing",
+        "rates": [
+          {
+            "usd_nanos": 1200000000,
+            "unit": "world generation",
+            "terms": "Base generation only. Additional events may apply."
+          }
+        ]
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/splat",
+          "request": {
+            "model": "marble_1p1_plus",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 321,
+          "credits_per_request": 321
+        }
+      ]
+    },
+    {
+      "id": "triposplat",
+      "kind": "splat",
+      "name": "TripoSplat",
+      "creator": "tripo",
+      "variants": [
+        {
+          "model": "triposplat",
+          "model_creator": "tripo",
+          "full_name": "TripoSplat",
+          "extra_info": "Reconstructs a 3D Gaussian splat from a single image",
+          "extra_info_short": "Image to splat",
+          "image_references_supported": true,
+          "image_references_max": 1
+        }
+      ],
+      "supplier": {
+        "provider": "fal",
+        "endpoint": "tripo3d/triposplat",
+        "source_url": "https://fal.ai/models/tripo3d/triposplat",
+        "status": "model_page_unavailable",
+        "rates": []
+      },
+      "artcraft_estimates": [
+        {
+          "source_url": "https://api.storyteller.ai/v1/omni_gen/cost/splat",
+          "request": {
+            "model": "triposplat",
+            "prompt": "A blue sphere on a plain background"
+          },
+          "usd_cents_per_request": 7,
+          "credits_per_request": 7
+        }
+      ]
+    }
+  ]
+}

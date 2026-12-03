@@ -13,7 +13,7 @@ const upstream = fal({
   key,
   artifactOrigins: required('FAL_ARTIFACT_ORIGINS').split(',').map(validatedOrigin),
 });
-const provider = journalOrigin ? {
+const provider = journalOrigin && !tenantKeys ? {
   ...upstream,
   input(job) {
     return job.model === schnellModel ? upstream.input(job) : undefined;
@@ -36,7 +36,7 @@ const server = await queueServer({
   previousTokenExpiresAt: process.env.TOKENCRAFT_PREVIOUS_SERVICE_TOKEN_EXPIRES_AT,
   state: process.env.TOKENCRAFT_PLUGIN_STATE ?? '.state',
   journal: journalOrigin
-    ? hostedQueueState(journalOrigin, 'fal')
+    ? hostedQueueState(journalOrigin, tenantKeys ? 'fal-artcraft' : 'fal')
     : undefined,
   provider,
   webhooks: configuredFalWebhooks({ tenantKeys }),

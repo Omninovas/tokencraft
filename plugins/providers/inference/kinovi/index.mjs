@@ -1,3 +1,4 @@
+import { hostedQueueState } from '../queue-state.mjs';
 import { queueServer, required, validatedOrigin } from './queue.mjs';
 import { configuredKeyMode } from './tenant-keys.mjs';
 import { kinovi } from './provider.mjs';
@@ -9,7 +10,9 @@ const provider = kinovi({
   key,
   artifactOrigins: required('KINOVI_ARTIFACT_ORIGINS').split(',').map(validatedOrigin),
 });
+const journalOrigin = process.env.TOKENCRAFT_QUEUE_STATE_ORIGIN;
 const server = await queueServer({
+  journal: journalOrigin ? hostedQueueState(journalOrigin, 'kinovi') : undefined,
   token,
   tenantKeys,
   traceLogs: process.env.TOKENCRAFT_PLUGIN_TRACE_LOGS === 'true',

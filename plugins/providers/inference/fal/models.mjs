@@ -164,3 +164,41 @@ export const models = new Map([
     files: (result) => [result?.model_glb?.url],
   }],
 ]);
+
+function squareImage(statusPath, options, edge) {
+  return {
+    kind: 'image', statusPath, mediaType: 'image/png', maxBytes: imageEditSourceLimit,
+    input({ prompt, count, aspect_ratio: aspect, output = {}, assets = [] }) {
+      if (count !== 1 || aspect !== '1:1' || assets.length || Buffer.byteLength(prompt) > imagePromptByteLimit
+          || Object.keys(output).some((key) => !['format', 'dimensions'].includes(key))
+          || (output.format && output.format !== 'png')
+          || (output.dimensions && (output.dimensions.width !== edge || output.dimensions.height !== edge))) return;
+      return { prompt, num_images: 1, output_format: 'png', ...options };
+    },
+    files: imageFiles,
+  };
+}
+
+models.set('fal-ai/flux-pro/v1.1', squareImage('fal-ai/flux-pro', {
+  image_size: { width: 512, height: 512 }, safety_tolerance: '2',
+}, 512));
+models.set('fal-ai/nano-banana', squareImage('fal-ai/nano-banana', { aspect_ratio: '1:1' }));
+models.set('fal-ai/nano-banana-2', squareImage('fal-ai/nano-banana-2', { aspect_ratio: '1:1', resolution: '1K' }));
+models.set('fal-ai/nano-banana-pro', squareImage('fal-ai/nano-banana-pro', { aspect_ratio: '1:1', resolution: '1K' }));
+
+for (const [endpoint, statusPath] of [
+  ['fal-ai/veo3', 'fal-ai/veo3'],
+  ['fal-ai/veo3/fast', 'fal-ai/veo3'],
+  ['fal-ai/veo3.1', 'fal-ai/veo3.1'],
+  ['fal-ai/veo3.1/fast', 'fal-ai/veo3.1'],
+]) {
+  models.set(endpoint, {
+    kind: 'video', statusPath, mediaType: 'video/mp4', maxBytes: mediaLimit,
+    input({ prompt, duration_seconds: duration, aspect_ratio: aspect, resolution, assets = [], first_frame: first }) {
+      if (duration !== 4 || aspect !== '16:9' || resolution !== '720p'
+          || assets.length || first || Buffer.byteLength(prompt) > 2048) return;
+      return { prompt, duration: '4s', aspect_ratio: aspect, resolution, generate_audio: true };
+    },
+    files: (result) => [result?.video?.url],
+  });
+}

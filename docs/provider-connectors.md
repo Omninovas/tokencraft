@@ -436,3 +436,25 @@ python3 -B scripts/smoke_connector_recovery.py target/debug/api-gateway target/d
 ## Operate a binding
 
 Keep model capabilities and prices in the gateway catalog up to date. Each connector can release independently. Draining and migration are covered in [Deployment](deployment.md).
+
+### Refresh the ArtCraft model inventory
+
+The console's [ArtCraft models and pricing page](https://tokencraft-console.brandon-396.workers.dev/models/artcraft) publishes the
+inventory from ArtCraft's live image, video, audio, 3D mesh, and splat discovery
+routes. It shows the supplier's published rates and a separate ArtCraft estimate
+for a request at its default settings. Download the JSON for all observed rate
+tiers, the request settings used for each estimate, and the upstream sources.
+
+Review the fulfilling provider map in `catalog/artcraft-suppliers.json` against
+the pinned ArtCraft backend's generation dispatchers before changing it. Use
+Python 3.12 or newer from a TokenCraft checkout to refresh the snapshot.
+
+```sh
+python3 -B scripts/refresh_artcraft_models.py --output frontend/public/catalog/artcraft-models.json
+```
+
+The refresh reads public listings and sends estimation requests. It never
+submits generation jobs. A listing change requires a review of the provider map.
+A supplier rate may be unavailable or use a provider-specific billing unit.
+The published inventory has its own source revision and leaves gateway offers
+and approved quote rates under the control of the deployment catalog.

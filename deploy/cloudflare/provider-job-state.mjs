@@ -13,9 +13,9 @@ export class ProviderStateOutbound extends WorkerEntrypoint {
     if (url.pathname === "/fal/budget/reserve" && request.method === "POST") {
       return this.env.PROVIDER_JOB_STATE.getByName("fal").reserve();
     }
-    const match = /^\/fal\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname);
+    const match = /^\/(fal|fal-artcraft|kinovi)\/([A-Za-z0-9_-]{1,128})$/.exec(url.pathname);
     if (!match) return reply(404);
-    return this.env.PROVIDER_JOB_STATE.getByName("fal").record(match[1], request);
+    return this.env.PROVIDER_JOB_STATE.getByName(match[1]).record(match[2], request);
   }
 }
 

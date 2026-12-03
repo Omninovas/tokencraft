@@ -5,7 +5,7 @@ import { journalHost } from "./provider-job-state.mjs";
 export { ProviderJobState, ProviderStateOutbound } from "./provider-job-state.mjs";
 
 function gatewayInstance(env) {
-  const release = env.TOKENCRAFT_PROVIDER_CATALOG ? env.WORKER_VERSION.id : env.SOURCE_REVISION;
+  const release = (env.TOKENCRAFT_PROVIDER_CATALOG || env.TOKENCRAFT_ARTCRAFT_INFERENCE) ? env.WORKER_VERSION.id : env.SOURCE_REVISION;
   return env.GATEWAY.getByName(`gateway-${release}`, { locationHint: "enam" });
 }
 
@@ -25,14 +25,19 @@ export class Gateway extends DurableObject {
 
   async start(container) {
     const catalog = this.env.TOKENCRAFT_PROVIDER_CATALOG;
+    const artcraft = this.env.TOKENCRAFT_ARTCRAFT_INFERENCE;
+    const usesConnectors = Boolean(catalog || artcraft);
     if (!container.running) {
       let pilotEnv = {};
-      if (catalog) {
-        if (!this.env.FAL_KEY?.trim()) throw new Error("fal Worker secret is missing");
+      if (usesConnectors) {
+        if (catalog && !this.env.FAL_KEY?.trim()) throw new Error("fal Worker secret is missing");
         await container.interceptOutboundHttp(journalHost, this.ctx.exports.ProviderStateOutbound);
         pilotEnv = {
-          FAL_KEY: this.env.FAL_KEY,
-          TOKENCRAFT_PROVIDER_CATALOG: catalog,
+          ...(catalog && { FAL_KEY: this.env.FAL_KEY, TOKENCRAFT_PROVIDER_CATALOG: catalog }),
+          ...(artcraft && {
+            TOKENCRAFT_ARTCRAFT_INFERENCE: artcraft,
+            TOKENCRAFT_PROVIDER_CREDENTIAL_KEY: this.env.TOKENCRAFT_PROVIDER_CREDENTIAL_KEY,
+          }),
           TOKENCRAFT_QUEUE_STATE_ORIGIN: `http://${journalHost}`,
         };
       }
@@ -62,13 +67,13 @@ export class Gateway extends DurableObject {
             TOKENCRAFT_ARTCRAFT_CLIENT_SECRET: this.env.TOKENCRAFT_ARTCRAFT_CLIENT_SECRET,
           } : {}),
         },
-        entrypoint: catalog ? ["/usr/local/bin/node", "/opt/tokencraft/provider-pilot.mjs"] : [
+        entrypoint: usesConnectors ? ["/usr/local/bin/node", "/opt/tokencraft/provider-pilot.mjs"] : [
           "/bin/sh", "-ec",
           'umask 077; printf \'%s\\n\' \'{"version":1,"offers":[]}\' > "$TOKENCRAFT_CORE_CATALOG"; exec /usr/local/bin/api-gateway',
         ],
       });
     }
-    await container.setInactivityTimeout(catalog ? 90_000 : idleTimeoutMs);
+    await container.setInactivityTimeout(usesConnectors ? 90_000 : idleTimeoutMs);
     const port = container.getTcpPort(gatewayPort);
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
@@ -118,10 +123,10 @@ export class Gateway extends DurableObject {
 
 export default {
   async scheduled(_event, env) {
-    if (!env.TOKENCRAFT_PROVIDER_CATALOG) return;
+    if (!env.TOKENCRAFT_PROVIDER_CATALOG && !env.TOKENCRAFT_ARTCRAFT_INFERENCE) return;
     const response = await gatewayInstance(env).fetch(new Request(`${env.CONSOLE_ORIGIN}/ready`));
     await response.body?.cancel();
-    if (!response.ok) throw new Error("TokenCraft fal gateway is unavailable");
+    if (!response.ok) throw new Error("TokenCraft inference gateway is unavailable");
   },
 
   fetch(request, env) {

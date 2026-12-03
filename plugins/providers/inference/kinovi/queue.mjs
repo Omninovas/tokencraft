@@ -1,12 +1,11 @@
 import { logRequestTrace, monitoringProbe, serviceAuthorization } from './service-auth.mjs';
 import { delegatedKey, keyTag, matchesKey } from './tenant-keys.mjs';
-import { createHash, randomUUID } from 'node:crypto';
-import { link, lstat, mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
-import { join, resolve } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { Readable } from 'node:stream';
 import { fetchArtifactLink } from '../artifact-links.mjs';
+import { fileQueueState } from '../queue-state.mjs';
 
 const identifier = /^[A-Za-z0-9_-]{1,128}$/;
 const baseHeaders = { 'cache-control': 'no-store' };
@@ -99,18 +98,12 @@ export function required(name) {
 // Store the submit intent before the paid call. A crash at the acknowledgement
 // boundary leaves an unresolved intent, which suppresses another vendor POST.
 export async function queueServer({ state: statePath, token, provider, tenantKeys = false,
-  previousToken, previousTokenExpiresAt, monitoringToken, traceLogs = false }) {
+  previousToken, previousTokenExpiresAt, monitoringToken, traceLogs = false, journal }) {
   const monitor = monitoringProbe(monitoringToken, token, previousToken, ['submit', 'status', 'artifact', 'lookup']);
   const authorize = serviceAuthorization(token, {
     previousToken, previousTokenExpiresAt, minimumPreviousLength: tenantKeys ? 32 : 24,
   });
-  const state = resolve(statePath);
-  await mkdir(state, { mode: 0o700, recursive: true });
-  const directory = await lstat(state);
-  if (!directory.isDirectory() || (directory.mode & 0o077) !== 0) {
-    throw new Error('plugin state must be a private directory');
-  }
-  const recordPath = (id) => join(state, `${id}.json`);
+  const { load, save } = journal ?? await fileQueueState(statePath);
   const activeWrites = new Map();
 
   function observe(request, response, operation) {
@@ -126,44 +119,6 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
       return await next;
     } finally {
       if (activeWrites.get(id) === next) activeWrites.delete(id);
-    }
-  }
-
-  async function load(id) {
-    try {
-      return JSON.parse(await readFile(recordPath(id), 'utf8'));
-    } catch (error) {
-      if (error.code === 'ENOENT') return undefined;
-      throw error;
-    }
-  }
-
-  async function syncDirectory() {
-    const directory = await open(state, 'r');
-    try {
-      await directory.sync();
-    } finally {
-      await directory.close();
-    }
-  }
-
-  async function save(id, record, { create = false } = {}) {
-    const pending = join(state, `.${randomUUID()}.json`);
-    const file = await open(pending, 'wx', 0o600);
-    try {
-      try {
-        await file.writeFile(JSON.stringify(record));
-        await file.sync();
-      } finally {
-        await file.close();
-      }
-      if (create) await link(pending, recordPath(id));
-      else await rename(pending, recordPath(id));
-      await syncDirectory();
-    } finally {
-      await unlink(pending).catch((error) => {
-        if (error.code !== 'ENOENT') throw error;
-      });
     }
   }
 
@@ -183,7 +138,7 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     if (!payload) return reply({ status: 'rejected' });
     const fingerprint = createHash('sha256').update(JSON.stringify(payload)).digest('hex');
     const reserved = await serialize(id, async () => {
-      const intent = { fingerprint, credentialTag };
+      const intent = { fingerprint, credentialTag, model: payload.model };
       // An unreadable receipt may belong to an already-submitted job.
       let recorded = await load(id).catch(() => null);
       if (recorded === undefined) {
@@ -204,7 +159,12 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
       if (Date.now() < retryAt) return { outcome };
       // Save the unresolved retry intent before the upstream call.
       const retry = { ...intent, retried: true };
-      await save(id, retry);
+      try {
+        await save(id, retry, { previous: recorded });
+      } catch (error) {
+        if (error.code === 'ESTALE') return {};
+        throw error;
+      }
       return { intent: retry };
     });
     const publicOutcome = (outcome) => outcome?.status === 'accepted'
@@ -215,7 +175,7 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     const retryAt = canRetry ? Date.now() + outcome.retry_after_ms : undefined;
     const result = outcome.status === 'unavailable' && !canRetry
       ? { status: 'unavailable', cooldown_ms: outcome.cooldown_ms ?? outcome.retry_after_ms } : outcome;
-    await serialize(id, () => save(id, { ...reserved.intent, outcome: result, retryAt }));
+    await serialize(id, () => save(id, { ...reserved.intent, outcome: result, retryAt }, { previous: reserved.intent }));
     return reply(publicOutcome(result));
   }
 
@@ -226,7 +186,7 @@ export async function queueServer({ state: statePath, token, provider, tenantKey
     if (delegated === null || !matchesKey(job.credentialTag, keyTag(delegated, id))) {
       return send(response, 403, { error: 'provider credential unavailable' });
     }
-    const poll = () => provider.poll(job.outcome.handle, delegated);
+    const poll = () => provider.poll(job.outcome.handle, delegated, job.model);
     const observed = await poll();
     if (slot === undefined) {
       const reply = { version: 1, handle: id, status: observed.status };

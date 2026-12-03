@@ -1,6 +1,7 @@
 import { cancelUnusedBody, checkReadBackoff, readJson, submitUpstream, upstream } from './queue.mjs';
 
-const model = 'seedance-20';
+const legacyModel = 'seedance-20';
+const models = new Set([legacyModel, 'seedance2-fast', 'seedance2.0-mini', 'seedance2-5']);
 
 function creditQuantity(source) {
   if (!source || source.length > 48) return undefined;
@@ -24,17 +25,17 @@ export function kinovi({ origin, key, artifactOrigins }) {
     mediaType: 'video/mp4',
     maxBytes: 8 * 1024 * 1024,
     input({ model: name, input }) {
-      if (name !== model || input?.kind !== 'video' || input.duration_seconds !== 5
+      if (!models.has(name) || input?.kind !== 'video' || input.duration_seconds !== 5
           || input.aspect_ratio !== '16:9' || input.resolution !== '720p'
           || typeof input.prompt !== 'string' || !input.prompt.trim()
-          || Buffer.byteLength(input.prompt) > 2000) return undefined;
-      return { model, inputs: { prompt: input.prompt, duration: '5',
+          || Buffer.byteLength(input.prompt) > 2000 || input.first_frame || input.assets?.length) return undefined;
+      return { model: name, inputs: { prompt: input.prompt, duration: name === legacyModel ? '5' : 5,
         outputResolution: '720p', aspectRatio: '16:9' }, autoFix: false };
     },
     submit(body, delegated) {
       return submitUpstream(new URL('/api/v1/jobs/createTask', origin), `Bearer ${delegated ?? key}`, body, (result) => result.taskId);
     },
-    async poll(id, delegated) {
+    async poll(id, delegated, model = legacyModel) {
       const url = new URL('/api/v1/jobs/recordInfo', origin);
       url.searchParams.set('taskId', id);
       const response = await upstream(url, { headers: { authorization: `Bearer ${delegated ?? key}` } });

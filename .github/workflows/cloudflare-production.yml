@@ -11,6 +11,10 @@ on:
         description: Enable Storyteller-funded FLUX.1 schnell for the fal pilot
         type: boolean
         default: false
+      artcraft_inference:
+        description: Enable ArtCraft model presets using customer fal and Kinovi keys
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +34,7 @@ jobs:
       WRANGLER_VERSION: 4.170.0
       WRANGLER_SEND_METRICS: "false"
       TOKENCRAFT_PROVIDER_PILOT: ${{ inputs.fal_pilot }}
+      TOKENCRAFT_ARTCRAFT_INFERENCE: ${{ inputs.artcraft_inference }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -63,9 +68,10 @@ jobs:
           read -r revision _ <<< "$remote_main"
           test "$revision" = "$GITHUB_SHA"
           npx --offline --yes "wrangler@$WRANGLER_VERSION" secret list --format json --config "$RUNNER_TEMP/wrangler.json" |
-            jq -e --arg pilot "$TOKENCRAFT_PROVIDER_PILOT" '
+            jq -e --arg pilot "$TOKENCRAFT_PROVIDER_PILOT" --arg artcraft "$TOKENCRAFT_ARTCRAFT_INFERENCE" '
               any(.[]; .name == "TOKENCRAFT_ARTCRAFT_CLIENT_SECRET") and
-              ($pilot != "true" or any(.[]; .name == "FAL_KEY" and .type == "secret_text"))' >/dev/null
+              ($pilot != "true" or any(.[]; .name == "FAL_KEY" and .type == "secret_text")) and
+              ($artcraft != "true" or any(.[]; .name == "TOKENCRAFT_PROVIDER_CREDENTIAL_KEY" and .type == "secret_text"))' >/dev/null
           npx --offline --yes "wrangler@$WRANGLER_VERSION" deploy \
             --config "$RUNNER_TEMP/wrangler.json" --message "TokenCraft $GITHUB_SHA"
           for attempt in {1..12}; do
@@ -74,8 +80,14 @@ jobs:
               bash scripts/smoke_hosted_console.sh "$PRODUCTION_ORIGIN" "$PRODUCTION_ORIGIN" \
                 "$GITHUB_SHA" frontend/dist/release.json
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/catalog/offers" |
-                jq -e --arg pilot "$TOKENCRAFT_PROVIDER_PILOT" '
-                  [.offers[].id] == (if $pilot == "true" then ["fal_flux_schnell"] else [] end)' >/dev/null
+                jq -e --arg pilot "$TOKENCRAFT_PROVIDER_PILOT" --arg artcraft "$TOKENCRAFT_ARTCRAFT_INFERENCE" \
+                  --slurpfile profile deploy/cloudflare/artcraft-inference.json '
+                  ([.offers[].id] | sort) == (
+                    (if $pilot == "true" then ["fal_flux_schnell"] else [] end) +
+                    (if $artcraft == "true" then [$profile[0].offers[].id] else [] end) | sort
+                  )' >/dev/null
+              curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/catalog/artcraft-models.json" |
+                cmp - frontend/public/catalog/artcraft-models.json
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/auth/craft" |
                 jq -e '.enabled == true' >/dev/null
               exit 0

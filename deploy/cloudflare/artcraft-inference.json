@@ -1,0 +1,434 @@
+{
+  "version": 1,
+  "offers": [
+    {
+      "id": "fal_flux_1_dev",
+      "provider": "fal",
+      "model": "flux_1_dev",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/flux/dev",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 50000000,
+        "aspect_ratios": [
+          "1:1"
+        ]
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_image",
+          "max_output_count": 1,
+          "output": {
+            "formats": [
+              "png"
+            ],
+            "dimensions": [
+              {
+                "width": 1024,
+                "height": 1024
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_flux_1_schnell",
+      "provider": "fal",
+      "model": "flux_1_schnell",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/flux/schnell",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 3000000,
+        "aspect_ratios": [
+          "1:1"
+        ]
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_image",
+          "max_output_count": 1,
+          "output": {
+            "formats": [
+              "png"
+            ],
+            "dimensions": [
+              {
+                "width": 512,
+                "height": 512
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_flux_pro_1p1",
+      "provider": "fal",
+      "model": "flux_pro_1p1",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/flux-pro/v1.1",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 40000000,
+        "aspect_ratios": [
+          "1:1"
+        ]
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_image",
+          "max_output_count": 1,
+          "output": {
+            "formats": [
+              "png"
+            ],
+            "dimensions": [
+              {
+                "width": 512,
+                "height": 512
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_nano_banana",
+      "provider": "fal",
+      "model": "nano_banana",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/nano-banana",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 39800000,
+        "aspect_ratios": [
+          "1:1"
+        ]
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_image",
+          "max_output_count": 1,
+          "output": {
+            "formats": [
+              "png"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_nano_banana_2",
+      "provider": "fal",
+      "model": "nano_banana_2",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/nano-banana-2",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 80000000,
+        "aspect_ratios": [
+          "1:1"
+        ]
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_image",
+          "max_output_count": 1,
+          "output": {
+            "formats": [
+              "png"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_nano_banana_pro",
+      "provider": "fal",
+      "model": "nano_banana_pro",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/nano-banana-pro",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "image",
+        "usd_nanos_per_image": 150000000,
+        "aspect_ratios": [
+          "1:1"
+        ]
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_image",
+          "max_output_count": 1,
+          "output": {
+            "formats": [
+              "png"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_veo_3",
+      "provider": "fal",
+      "model": "veo_3",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/veo3",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 400000000,
+        "durations_seconds": [
+          4
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_veo_3_fast",
+      "provider": "fal",
+      "model": "veo_3_fast",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/veo3/fast",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 150000000,
+        "durations_seconds": [
+          4
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_veo_3p1",
+      "provider": "fal",
+      "model": "veo_3p1",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/veo3.1",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 400000000,
+        "durations_seconds": [
+          4
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_veo_3p1_fast",
+      "provider": "fal",
+      "model": "veo_3p1_fast",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/veo3.1/fast",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 150000000,
+        "durations_seconds": [
+          4
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "kinovi_seedance_2p0",
+      "provider": "kinovi",
+      "model": "seedance_2p0",
+      "adapter": "connector_queue",
+      "upstream_model": "seedance-20",
+      "local_binding": "kinovi-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 188400000,
+        "durations_seconds": [
+          5
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "kinovi_seedance_2p0_fast",
+      "provider": "kinovi",
+      "model": "seedance_2p0_fast",
+      "adapter": "connector_queue",
+      "upstream_model": "seedance2-fast",
+      "local_binding": "kinovi-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 131900000,
+        "durations_seconds": [
+          5
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "kinovi_seedance_2p0_mini",
+      "provider": "kinovi",
+      "model": "seedance_2p0_mini",
+      "adapter": "connector_queue",
+      "upstream_model": "seedance2.0-mini",
+      "local_binding": "kinovi-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 94200000,
+        "durations_seconds": [
+          5
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "kinovi_seedance_2p5",
+      "provider": "kinovi",
+      "model": "seedance_2p5",
+      "adapter": "connector_queue",
+      "upstream_model": "seedance2-5",
+      "local_binding": "kinovi-artcraft",
+      "pricing": {
+        "kind": "video",
+        "usd_nanos_per_second": 271700000,
+        "durations_seconds": [
+          5
+        ],
+        "aspect_ratios": [
+          "16:9"
+        ],
+        "resolution": "720p"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_video",
+          "output": {
+            "formats": [
+              "mp4"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "fal_meshy_v6",
+      "provider": "fal",
+      "model": "meshy_v6",
+      "adapter": "connector_queue",
+      "upstream_model": "fal-ai/meshy/v6/text-to-3d",
+      "local_binding": "fal-artcraft",
+      "pricing": {
+        "kind": "mesh",
+        "usd_nanos_per_mesh": 800000000,
+        "format": "glb"
+      },
+      "capabilities": [
+        {
+          "kind": "text_to_mesh",
+          "output": {
+            "formats": [
+              "glb"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

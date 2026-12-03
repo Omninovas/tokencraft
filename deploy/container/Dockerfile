@@ -38,7 +38,7 @@ COPY --from=build /tmp/tokencraft-package/deploy/postgres/ ./deploy/postgres/
 COPY --from=build /tmp/tokencraft-package/bin/api-gateway /tmp/tokencraft-package/bin/admin-cli /usr/local/bin/
 COPY --from=node-runtime /usr/local/bin/node /usr/local/bin/node
 COPY --from=build /tmp/tokencraft-package/plugins/providers/inference/ ./plugins/providers/inference/
-COPY deploy/container/provider-pilot.mjs ./provider-pilot.mjs
+COPY deploy/container/provider-pilot.mjs deploy/cloudflare/artcraft-inference.json ./
 USER 65532:65532
 EXPOSE 4000
 ENTRYPOINT ["api-gateway"]

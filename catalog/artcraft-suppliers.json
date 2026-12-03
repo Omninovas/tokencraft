@@ -1,0 +1,310 @@
+{
+  "artcraft_backend_revision": "15613857ef57ef00854450fc7e16576977434d7b",
+  "models": {
+    "flux_1_dev": {
+      "provider": "fal",
+      "endpoint": "fal-ai/flux/dev"
+    },
+    "flux_1_schnell": {
+      "provider": "fal",
+      "endpoint": "fal-ai/flux/schnell"
+    },
+    "flux_pro_1p1": {
+      "provider": "fal",
+      "endpoint": "fal-ai/flux-pro/v1.1"
+    },
+    "flux_pro_1p1_ultra": {
+      "provider": "fal",
+      "endpoint": "fal-ai/flux-pro/v1.1-ultra"
+    },
+    "midjourney_7": {
+      "provider": "kinovi_web"
+    },
+    "midjourney_7_niji": {
+      "provider": "kinovi_web",
+      "endpoint": "midjourney-v7-niji"
+    },
+    "midjourney_8": {
+      "provider": "kinovi_web",
+      "endpoint": "midjourney-v8"
+    },
+    "nano_banana": {
+      "provider": "fal",
+      "endpoint": "fal-ai/nano-banana"
+    },
+    "nano_banana_2": {
+      "provider": "fal",
+      "endpoint": "fal-ai/nano-banana-2"
+    },
+    "nano_banana_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/nano-banana-pro"
+    },
+    "gpt_image_1": {
+      "provider": "fal",
+      "endpoint": "fal-ai/gpt-image-1/text-to-image"
+    },
+    "gpt_image_1p5": {
+      "provider": "fal",
+      "endpoint": "fal-ai/gpt-image-1.5"
+    },
+    "gpt_image_2": {
+      "provider": "fal",
+      "endpoint": "openai/gpt-image-2"
+    },
+    "gpt_image_2p5_flare": {
+      "provider": "fal",
+      "endpoint": "openai/gpt-image-2.5/flare/text-to-image"
+    },
+    "gpt_image_2p5_sunburst": {
+      "provider": "fal",
+      "endpoint": "openai/gpt-image-2.5/sunburst/text-to-image"
+    },
+    "seedream_4": {
+      "provider": "fal",
+      "endpoint": "fal-ai/bytedance/seedream/v4/text-to-image"
+    },
+    "seedream_4p5": {
+      "provider": "fal",
+      "endpoint": "fal-ai/bytedance/seedream/v4.5/text-to-image"
+    },
+    "seedream_5_lite": {
+      "provider": "fal",
+      "endpoint": "fal-ai/bytedance/seedream/v5/lite/text-to-image"
+    },
+    "seedream_5p0_pro": {
+      "provider": "kinovi_web",
+      "endpoint": "seedream-5.0-pro"
+    },
+    "seedream_5p0_pro_u": {
+      "provider": "kinovi_web"
+    },
+    "flux_3": {
+      "provider": "fal",
+      "endpoint": "blackforestlabs/flux-3/text-to-video"
+    },
+    "flux_3_draft": {
+      "provider": "fal",
+      "endpoint": "blackforestlabs/flux-3/text-to-video/draft"
+    },
+    "grok_imagine_video": {
+      "provider": "xai",
+      "endpoint": "grok-imagine-video"
+    },
+    "grok_imagine_video_1p5": {
+      "provider": "xai",
+      "endpoint": "grok-imagine-video-1.5"
+    },
+    "happy_horse_1p0": {
+      "provider": "kinovi_web"
+    },
+    "kling_1p6_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/kling-video/v1.6/pro/text-to-video"
+    },
+    "kling_2p5_turbo_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/kling-video/v2.5-turbo/pro/text-to-video"
+    },
+    "kling_2p6_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/kling-video/v2.6/pro/text-to-video"
+    },
+    "kling_2p1_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/kling-video/v2.1/pro/image-to-video"
+    },
+    "kling_2p1_master": {
+      "provider": "fal",
+      "endpoint": "fal-ai/kling-video/v2.1/master/image-to-video"
+    },
+    "kling_3p0_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/kling-video/v3/pro/text-to-video"
+    },
+    "kling_3p0_standard": {
+      "provider": "fal",
+      "endpoint": "fal-ai/kling-video/v3/standard/text-to-video"
+    },
+    "minimax_h3": {
+      "provider": "fal",
+      "endpoint": "minimax/h3/text-to-video"
+    },
+    "seedance_1p0_lite": {
+      "provider": "fal",
+      "endpoint": "fal-ai/bytedance/seedance/v1/lite/image-to-video"
+    },
+    "seedance_1p5_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/bytedance/seedance/v1.5/pro/text-to-video"
+    },
+    "seedance_2p0": {
+      "provider": "kinovi_web",
+      "endpoint": "seedance-20"
+    },
+    "seedance_2p0_fast": {
+      "provider": "kinovi_web",
+      "endpoint": "seedance2-fast"
+    },
+    "seedance_2p0_bp": {
+      "provider": "kinovi_web"
+    },
+    "seedance_2p0_bp_fast": {
+      "provider": "kinovi_web"
+    },
+    "seedance_2p0_bpu": {
+      "provider": "kinovi_web"
+    },
+    "seedance_2p0_bpu_fast": {
+      "provider": "kinovi_web"
+    },
+    "seedance_2p0_mini": {
+      "provider": "kinovi_web",
+      "endpoint": "seedance2.0-mini"
+    },
+    "seedance_2p0_bp_mini": {
+      "provider": "kinovi_web"
+    },
+    "seedance_2p0_bpu_mini": {
+      "provider": "kinovi_web"
+    },
+    "seedance_2p5": {
+      "provider": "kinovi_web",
+      "endpoint": "seedance2-5"
+    },
+    "seedance_2p5_u": {
+      "provider": "kinovi_web"
+    },
+    "seedance_2p5_preview": {
+      "provider": "kinovi_web"
+    },
+    "sora_2": {
+      "provider": "fal",
+      "endpoint": "fal-ai/sora-2/text-to-video"
+    },
+    "sora_2_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/sora-2/text-to-video/pro"
+    },
+    "veo_2": {
+      "provider": "fal",
+      "endpoint": "fal-ai/veo2"
+    },
+    "veo_3": {
+      "provider": "fal",
+      "endpoint": "fal-ai/veo3"
+    },
+    "veo_3_fast": {
+      "provider": "fal",
+      "endpoint": "fal-ai/veo3/fast"
+    },
+    "veo_3p1": {
+      "provider": "fal",
+      "endpoint": "fal-ai/veo3.1"
+    },
+    "veo_3p1_fast": {
+      "provider": "fal",
+      "endpoint": "fal-ai/veo3.1/fast"
+    },
+    "veo_3p1_lite": {
+      "provider": "fal",
+      "endpoint": "fal-ai/veo3.1/lite"
+    },
+    "vidu_q3": {
+      "provider": "fal",
+      "endpoint": "fal-ai/vidu/q3/text-to-video"
+    },
+    "vidu_q3_turbo": {
+      "provider": "fal",
+      "endpoint": "fal-ai/vidu/q3/text-to-video/turbo"
+    },
+    "wan_3p0": {
+      "provider": "kinovi_web",
+      "endpoint": "wan3.0-text-to-video"
+    },
+    "wan_3p0_prime": {
+      "provider": "kinovi_web",
+      "endpoint": "wan3.0-prime-text-to-video"
+    },
+    "suno_music": {
+      "provider": "kinovi_web"
+    },
+    "suno_remix": {
+      "provider": "kinovi_web"
+    },
+    "suno_sounds": {
+      "provider": "kinovi_web"
+    },
+    "suno_sample": {
+      "provider": "kinovi_web"
+    },
+    "seed_audio_1p0": {
+      "provider": "fal",
+      "endpoint": "bytedance/seed-audio-1.0"
+    },
+    "hunyuan_3d_2p0": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan3d/v2"
+    },
+    "hunyuan_3d_2p1": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan3d-v21"
+    },
+    "hunyuan_3d_3": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan3d-v3/text-to-3d"
+    },
+    "hunyuan_3d_3_sketch": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan3d-v3/sketch-to-3d"
+    },
+    "hunyuan_3d_3p1_pro": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan-3d/v3.1/pro/text-to-3d"
+    },
+    "hunyuan_3d_3p1_rapid": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan-3d/v3.1/rapid/text-to-3d"
+    },
+    "hunyuan_3d_3p1_part": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan-3d/v3.1/part"
+    },
+    "hunyuan_3d_3p1_topology": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hunyuan-3d/v3.1/smart-topology"
+    },
+    "tripo3d_h3p1": {
+      "provider": "fal",
+      "endpoint": "tripo3d/h3.1/text-to-3d"
+    },
+    "meshy_v6": {
+      "provider": "fal",
+      "endpoint": "fal-ai/meshy/v6/text-to-3d"
+    },
+    "rodin_2p5_fast": {
+      "provider": "fal",
+      "endpoint": "fal-ai/hyper3d/rodin/v2.5/text-to-3d/fast"
+    },
+    "marble_1p0": {
+      "provider": "world_labs",
+      "endpoint": "marble-1.0"
+    },
+    "marble_1p0_draft": {
+      "provider": "world_labs",
+      "endpoint": "marble-1.0-draft"
+    },
+    "marble_1p1": {
+      "provider": "world_labs",
+      "endpoint": "marble-1.1"
+    },
+    "marble_1p1_plus": {
+      "provider": "world_labs",
+      "endpoint": "marble-1.1-plus"
+    },
+    "triposplat": {
+      "provider": "fal",
+      "endpoint": "tripo3d/triposplat"
+    }
+  }
+}

@@ -36,6 +36,8 @@ if (release.source_revision !== revision || release.static_preview === true || r
 }
 
 const providerPilot = process.env.TOKENCRAFT_PROVIDER_PILOT === "true";
+const artcraft = process.env.TOKENCRAFT_ARTCRAFT_INFERENCE === "true";
+const connectors = providerPilot || artcraft;
 const catalog = providerPilot
   ? JSON.stringify(JSON.parse(readFileSync(new URL("provider-pilot.json", import.meta.url), "utf8")))
   : undefined;
@@ -52,12 +54,13 @@ console.log(JSON.stringify({
     CONSOLE_ORIGIN: "https://tokencraft-console.brandon-396.workers.dev",
     SOURCE_REVISION: gatewayRevision,
     TOKENCRAFT_PROVIDER_CATALOG: catalog,
+    TOKENCRAFT_ARTCRAFT_INFERENCE: artcraft ? "true" : undefined,
     TOKENCRAFT_ARTCRAFT_ISSUER: "https://auth.craft.ing/realms/artcraft",
     TOKENCRAFT_ARTCRAFT_CLIENT_ID: "craft-tokencraft",
   },
   version_metadata: { binding: "WORKER_VERSION" },
-  triggers: { crons: providerPilot ? ["* * * * *"] : [] },
-  ...(providerPilot && { observability: { enabled: true, logs: { invocation_logs: false } } }),
+  triggers: { crons: connectors ? ["* * * * *"] : [] },
+  ...(connectors && { observability: { enabled: true, logs: { invocation_logs: false } } }),
   assets: {
     directory: fileURLToPath(assets),
     binding: "ASSETS",

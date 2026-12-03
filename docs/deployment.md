@@ -132,6 +132,24 @@ The pilot allows one 512×512 PNG per request at the reviewed list rate of $0.00
 
 Verify the binding with the [catalog preflight](provider-connectors.md#check-catalog-bindings) and send a limited request from a scoped project key. Check the result and its digest, the request trace, the project's usage, and its connector logs. Drain accepted jobs before disabling the pilot.
 
+### Enable ArtCraft inference presets
+
+The public **ArtCraft models and pricing** page ships with the hosted console.
+To also enable generation for the reviewed [fal and Kinovi presets](../deploy/cloudflare/artcraft-inference.json),
+set the encrypted Worker secret `TOKENCRAFT_PROVIDER_CREDENTIAL_KEY` to an independently
+generated 32-byte hex value and retain it for the life of the credential vault.
+Select **artcraft inference** when dispatching **Cloudflare production** or set
+`TOKENCRAFT_ARTCRAFT_INFERENCE=true` when generating a manual release. These
+presets use the customer's provider key and the provider bills that account.
+The **fal pilot** option independently controls the existing managed offer.
+
+Start by checking the hosted inventory, readiness, and available offer IDs.
+In a test account, use **Settings → Connected providers** with a dedicated
+provider test key, then quote and submit a preset in Playground. Check the
+receipt, result and funding record. Keep the same bindings and credential key
+while draining outstanding requests. Use the [consumer BYOK rollout](consumer-provider-connections.md#funding-and-release)
+to pause new provider-account work.
+
 ### ArtCraft ID in production
 
 Save the confidential Keycloak client secret for `craft-tokencraft` as the Worker secret `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET`. The production config supplies the public issuer and client ID. Enable the authorization code flow with S256 PKCE, RS256 ID tokens, and the optional `email` scope. Register the exact redirect URI `https://tokencraft-console.brandon-396.workers.dev/v1/auth/craft/callback` for this client. The gateway connects to the public ArtCraft realm over HTTPS.

@@ -181,6 +181,7 @@
 !deploy/container/Dockerfile
 !deploy/container/run-demo.sh
 !deploy/container/provider-pilot.mjs
+!deploy/cloudflare/artcraft-inference.json
 !scripts/native_package.py
 !scripts/compute_plugins.py
 !scripts/postgres_tools.py

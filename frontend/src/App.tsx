@@ -21,6 +21,7 @@ const LegalDraft = legalDraftsEnabled ? lazy(() => import("@/surfaces/marketing/
 const Docs = lazy(() => import("@/surfaces/marketing/Docs"));
 const ApiReference = lazy(() => import("@/surfaces/marketing/ApiReference"));
 const GenerationReference = lazy(() => import("@/surfaces/marketing/GenerationReference"));
+const ArtcraftModels = lazy(() => import("@/surfaces/models/ArtcraftModels"));
 const Catalog = lazy(() => import("@/surfaces/models/Catalog"));
 const ModelPage = lazy(() => import("@/surfaces/models/ModelPage"));
 const ExamplePage = lazy(() => import("@/surfaces/models/ExamplePage"));
@@ -131,6 +132,7 @@ export default function App() {
         <Route path="/docs/primitives/:primitive" element={<GenerationReference />} />
         <Route path="/docs/models/:model" element={<GenerationReference />} />
         <Route path="/models" element={<Catalog />} />
+        <Route path="/models/artcraft" element={<ArtcraftModels />} />
         <Route path="/models/:slug" element={<ModelPage />} />
         <Route path="/models/:slug/gallery/:exampleId" element={<ExamplePage />} />
         <Route path="/rankings" element={<RankingsOverview />} />

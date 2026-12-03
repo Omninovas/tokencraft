@@ -26,10 +26,10 @@ function launch(command, args, env) {
   child.on("exit", (code) => stop("SIGTERM", code || 1));
 }
 
-async function waitForConnector() {
+async function waitForConnector(port) {
   for (let attempt = 0; attempt < 100 && !stopping; attempt++) {
     const ready = await new Promise((done) => {
-      const connection = createConnection({ host: "127.0.0.1", port: 4021 });
+      const connection = createConnection({ host: "127.0.0.1", port });
       connection.once("error", () => done(false));
       connection.once("connect", () => {
         connection.destroy();
@@ -39,32 +39,72 @@ async function waitForConnector() {
     if (ready) return;
     await delay(50);
   }
-  throw new Error("fal connector did not start");
+  throw new Error("Provider connector did not start");
+}
+
+async function startConnector({ name, vendor, port, tokenEnv, env, origin, gatewayEnv, consumer }) {
+  const plugin = new URL(`./plugins/providers/inference/${vendor}/`, import.meta.url);
+  const vendorTokenEnv = `TOKENCRAFT_CONNECTOR_TOKEN_${vendor.toUpperCase()}`;
+  const token = randomBytes(32).toString("hex");
+  gatewayEnv[tokenEnv] = token;
+  launch(process.execPath, [new URL("index.mjs", plugin).pathname], {
+    PORT: String(port),
+    [vendorTokenEnv]: token,
+    TOKENCRAFT_QUEUE_STATE_ORIGIN: origin,
+    TOKENCRAFT_PLUGIN_TRACE_LOGS: "true",
+    ...env,
+  });
+  await waitForConnector(port);
+  return {
+    name,
+    revision: "v1",
+    origin: `http://127.0.0.1:${port}/`,
+    token_env: tokenEnv,
+    receipt_lookup: true,
+    ...(consumer && { tenant_keys: true, consumer_byok: consumer }),
+  };
 }
 
 async function start() {
-  const { TOKENCRAFT_PROVIDER_CATALOG: catalog, TOKENCRAFT_QUEUE_STATE_ORIGIN: origin, FAL_KEY, ...gatewayEnv } = process.env;
-  await hostedQueueState(origin, "fal").load("__startup_probe__");
-  const plugin = new URL("./plugins/providers/inference/fal/", import.meta.url);
-  const bindings = JSON.parse(await readFile(new URL("bindings.example.json", plugin), "utf8"));
-  const entry = bindings.bindings.find((candidate) => candidate.name === "fal");
-  const token = randomBytes(32).toString("hex");
-  launch(process.execPath, [new URL("index.mjs", plugin).pathname], {
-    PORT: "4021",
-    FAL_KEY,
-    FAL_ARTIFACT_ORIGINS: "https://v3.fal.media,https://v3b.fal.media,https://v3c.fal.media",
-    TOKENCRAFT_CONNECTOR_TOKEN_FAL: token,
-    TOKENCRAFT_QUEUE_STATE_ORIGIN: origin,
-    TOKENCRAFT_PLUGIN_TRACE_LOGS: "true",
-  });
-  await waitForConnector();
+  const { TOKENCRAFT_PROVIDER_CATALOG: pilot, TOKENCRAFT_ARTCRAFT_INFERENCE: artcraft,
+    TOKENCRAFT_QUEUE_STATE_ORIGIN: origin, FAL_KEY, ...gatewayEnv } = process.env;
+  const offers = pilot ? JSON.parse(pilot).offers : [];
+  const bindings = [];
+  const falArtifactOrigins = "https://v3.fal.media,https://v3b.fal.media,https://v3c.fal.media";
+  if (pilot) {
+    await hostedQueueState(origin, "fal").load("__startup_probe__");
+    bindings.push(await startConnector({
+      name: "fal", vendor: "fal", port: 4021, tokenEnv: "TOKENCRAFT_CONNECTOR_TOKEN_FAL", origin, gatewayEnv,
+      env: { FAL_KEY, FAL_ARTIFACT_ORIGINS: falArtifactOrigins },
+    }));
+  }
+  if (artcraft === "true") {
+    if (!gatewayEnv.TOKENCRAFT_PROVIDER_CREDENTIAL_KEY) throw new Error("Missing provider credential key");
+    const profile = JSON.parse(await readFile(new URL("./artcraft-inference.json", import.meta.url), "utf8"));
+    offers.push(...profile.offers);
+    await Promise.all(["fal-artcraft", "kinovi"].map(
+      (provider) => hostedQueueState(origin, provider).load("__startup_probe__"),
+    ));
+    bindings.push(...await Promise.all([
+      startConnector({
+        name: "fal-artcraft", vendor: "fal", port: 4022, tokenEnv: "TOKENCRAFT_CONNECTOR_TOKEN_FAL_ARTCRAFT",
+        origin, gatewayEnv, env: { FAL_TENANT_KEYS: "true", FAL_ARTIFACT_ORIGINS: falArtifactOrigins },
+        consumer: { name: "fal", key_help_url: "https://fal.ai/docs/documentation/setting-up/authentication" },
+      }),
+      startConnector({
+        name: "kinovi-artcraft", vendor: "kinovi", port: 4023, tokenEnv: "TOKENCRAFT_CONNECTOR_TOKEN_KINOVI_ARTCRAFT",
+        origin, gatewayEnv, env: { KINOVI_TENANT_KEYS: "true", KINOVI_ARTIFACT_ORIGINS: "https://static.kinovi.ai" },
+        consumer: { name: "Kinovi", key_help_url: "https://kinovi.ai/docs/api#authentication" },
+      }),
+    ]));
+  }
   const dir = await mkdtemp("/tmp/tokencraft-provider-pilot-");
   gatewayEnv.TOKENCRAFT_CORE_CATALOG = join(dir, "catalog.json");
   gatewayEnv.TOKENCRAFT_CONNECTORS = join(dir, "connectors.json");
   gatewayEnv.TOKENCRAFT_CONNECTOR_TOKEN_FAL = token;
   await Promise.all([
-    writeFile(gatewayEnv.TOKENCRAFT_CORE_CATALOG, catalog, { mode: 0o600 }),
-    writeFile(gatewayEnv.TOKENCRAFT_CONNECTORS, JSON.stringify({ version: 1, bindings: [entry] }), { mode: 0o600 }),
+    writeFile(gatewayEnv.TOKENCRAFT_CORE_CATALOG, JSON.stringify({ version: 1, offers }), { mode: 0o600 }),
+    writeFile(gatewayEnv.TOKENCRAFT_CONNECTORS, JSON.stringify({ version: 1, bindings }), { mode: 0o600 }),
   ]);
   if (!stopping) launch("/usr/local/bin/api-gateway", [], gatewayEnv);
 }
@@ -72,6 +112,6 @@ async function start() {
 try {
   await start();
 } catch {
-  console.error("TokenCraft fal startup failed before gateway launch");
+  console.error("TokenCraft provider startup failed before gateway launch");
   stop("SIGTERM", 1);
 }
