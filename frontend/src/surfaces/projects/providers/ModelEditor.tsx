@@ -13,7 +13,7 @@ export function ModelEditor({ model, connection, position, onChange, onRemove }:
   const update = (patch: Partial<ModelDraft>) => onChange({ ...patch, reviewed: false });
   return (
     <fieldset className="min-w-0 space-y-3 rounded-lg border border-border p-3 sm:p-4">
-      <legend className="max-w-full break-words px-1 text-sm font-semibold">
+      <legend className="max-w-full wrap-break-word px-1 text-sm font-semibold">
         {evidence?.name || model.upstream || `Model ${position}`}
       </legend>
       <div className="grid gap-3 sm:grid-cols-2">
@@ -27,8 +27,8 @@ export function ModelEditor({ model, connection, position, onChange, onRemove }:
         </Field>
       </div>
       {connection === "connector" && (
-        <Field label="Output type"><Select value={model.kind} onChange={(event) => update({
-          kind: event.target.value as Kind, amount: "", output: "",
+        <Field label="Output type"><Select value={model.kind} onValueChange={(value) => update({
+          kind: value as Kind, amount: "", output: "",
         })}>
           {(["image", "video", "audio", "mesh"] as const).map((kind) => <option key={kind} value={kind}>{kindLabel[kind]}</option>)}
         </Select></Field>
@@ -58,12 +58,12 @@ export function ModelEditor({ model, connection, position, onChange, onRemove }:
         <div className="space-y-2 rounded-lg bg-surface2 p-3 text-sm">
           <a href={evidence.source_url} target="_blank" rel="noreferrer" className="text-brand underline">Model documentation</a>
           {evidence.price ? (
-            <p className="break-words"><a href={evidence.price.source_url} target="_blank" rel="noreferrer" className="text-brand underline">Published pricing</a>
+            <p className="wrap-break-word"><a href={evidence.price.source_url} target="_blank" rel="noreferrer" className="text-brand underline">Published pricing</a>
               {" · "}{evidence.price.published}</p>
           ) : <p className="text-muted">No cited price was found. Enter the rate after checking the provider.</p>}
           <label className="flex items-start gap-2">
-            <Checkbox className="mt-1"  required checked={model.reviewed}
-              onChange={(event) => onChange({ reviewed: event.target.checked })} />
+            <Checkbox className="mt-1" required checked={model.reviewed}
+              onCheckedChange={(reviewed) => onChange({ reviewed })} />
             <span>I checked the model and the rate I’m entering.</span>
           </label>
         </div>

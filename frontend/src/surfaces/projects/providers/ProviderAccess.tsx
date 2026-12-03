@@ -33,7 +33,7 @@ export function ProjectSharingFields({ projects, value, onChange }: {
     <fieldset className="min-w-0 space-y-2">
       <legend className="mb-1 text-sm font-semibold">Available to</legend>
       <Select aria-label="Available to" value={value === null ? "all" : "selected"}
-        onChange={(event) => onChange(event.target.value === "all" ? null : [])}>
+        onValueChange={(value) => onChange(value === "all" ? null : [])}>
         <option value="all">All projects</option>
         <option value="selected">Selected projects</option>
       </Select>
@@ -42,8 +42,8 @@ export function ProjectSharingFields({ projects, value, onChange }: {
           {projects.map((project) => (
             <li key={project.id}>
               <label className="flex items-center gap-2 text-sm">
-                <Checkbox  checked={value.includes(project.id)}
-                  onChange={(event) => onChange(event.target.checked
+                <Checkbox checked={value.includes(project.id)}
+                  onCheckedChange={(checked) => onChange(checked
                     ? [...value, project.id] : value.filter((id) => id !== project.id))} />
                 {project.name}
               </label>
@@ -168,18 +168,18 @@ export function ProjectProviderAccess({ scope, onSaved }: { scope: ProjectScope;
             <li key={id} className="space-y-2 p-3.5 sm:p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <p className="break-words text-sm font-semibold">{providerTitle(offer)}{offer.binding && ` · ${offer.binding}`}</p>
+                  <p className="wrap-break-word text-sm font-semibold">{providerTitle(offer)}{offer.binding && ` · ${offer.binding}`}</p>
                   <Badge tone={status === "Inherited" ? "green" : "amber"}>{status}</Badge>
                 </div>
-                <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border px-2.5 py-1.5 text-sm has-[:checked]:bg-brand/5">
-                  <Checkbox  checked={offer.excluded_in_project ?? false}
+                <label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-border px-2.5 py-1.5 text-sm has-checked:bg-brand/5">
+                  <Checkbox checked={offer.excluded_in_project ?? false}
                     disabled={Boolean(saving) || loading || inventory.policy_revision === undefined}
                     aria-label={`Exclude ${offer.binding ?? providerTitle(offer)} from this project`}
-                    onChange={() => void toggle(offer)} />
+                    onCheckedChange={() => void toggle(offer)} />
                   Exclude
                 </label>
               </div>
-              <p className="break-words text-xs text-muted">{offers.map((model) => `${model.model} (${kindLabel[model.pricing.kind]})`).join(", ")}</p>
+              <p className="wrap-break-word text-xs text-muted">{offers.map((model) => `${model.model} (${kindLabel[model.pricing.kind]})`).join(", ")}</p>
             </li>
           );
         })}
@@ -236,7 +236,7 @@ export function RoutingHistory({ scope, refresh }: { scope: ProviderScope; refre
         return (
           <li key={entry.revision} className="min-w-0 rounded-md border border-border p-2">
             <details>
-              <summary className="cursor-pointer break-words">
+              <summary className="cursor-pointer wrap-break-word">
                 Revision {entry.revision} · {!before && entry.revision > 1 ? "Routing settings" : sharingChanged ? "Provider sharing" : exclusionsChanged ? "Provider exclusions" : "Routing settings"} · {time}
               </summary>
               <p className="mt-2 break-all text-xs text-muted">Changed by {entry.created_by}</p>

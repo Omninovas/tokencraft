@@ -31,10 +31,10 @@ export function UsageTrend({ report, groups, metric, interval, onMetric, onInter
           </p>
         </div>
         <div className="grid max-w-full grid-cols-[minmax(0,1fr)_auto] gap-2">
-          <Select aria-label="Chart metric" className="h-9 truncate rounded-lg" value={selected} onChange={(event) => onMetric(event.target.value as MetricId)}>
+          <Select aria-label="Chart metric" className="h-9 truncate rounded-lg" value={selected} onValueChange={(value) => onMetric(value as MetricId)}>
             {choices.map((key) => <option key={key} value={key}>{metrics[key].label}</option>)}
           </Select>
-          <Select aria-label="Chart interval" className="h-9 rounded-lg" value={interval} onChange={(event) => onInterval(event.target.value as Interval)}>
+          <Select aria-label="Chart interval" className="h-9 rounded-lg" value={interval} onValueChange={(value) => onInterval(value as Interval)}>
             <option value="auto">Auto</option><option value="day">Daily</option><option value="week">Weekly</option>
           </Select>
         </div>
@@ -119,7 +119,7 @@ function BarPlot({ window, groups, metric, interval, requestLink }: {
                     onPointerEnter={(event) => { if (event.pointerType === "mouse") setHovered(index); }}
                     onFocus={() => { setHovered(null); setPicked(index); }}
                     onClick={() => { setHovered(null); setPicked(index); }} onKeyDown={(event) => navigate(event, index)}
-                    className={cn("relative flex h-44 w-full items-end justify-center rounded-t-md px-[1px] outline-none motion-safe:transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand sm:h-52",
+                    className={cn("relative flex h-44 w-full items-end justify-center rounded-t-md px-px outline-hidden motion-safe:transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand sm:h-52",
                       index === active && "bg-brand/10")}>
                     <span aria-hidden className={cn("w-full max-w-16 rounded-t-md", item.value === null || item.value === 0n ? "bg-border" :
                       index === active ? "bg-brand" : "bg-brand/60")}
@@ -144,7 +144,7 @@ function BarPlot({ window, groups, metric, interval, requestLink }: {
         </div>
         <div className="min-w-28 flex-1 text-sm">
           <div className="text-xs text-muted">{windowLabel(bucket)} · UTC</div>
-          <div className="break-words font-semibold tabular-nums">
+          <div className="wrap-break-word font-semibold tabular-nums">
             {bucket.value === null ? "No amount recorded" : `${definition.format(bucket.value)} ${definition.label.toLowerCase()}`}
           </div>
         </div>

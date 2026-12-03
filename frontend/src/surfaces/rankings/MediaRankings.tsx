@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Link, Navigate, useParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
-import { Badge, Card, Container } from "@/components/ui";
+import { Badge, Card, Container, ToggleChips, chipClass } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { PeriodSwitch } from "./Overview";
 import { Chips, LeaderboardTable, MetricSwitch, MoversStrip, ShareArea, ShareDonut, StackedBars } from "./components";
@@ -48,14 +48,7 @@ export default function MediaRankings() {
       {/* ── Vertical switch ── */}
       <div className="mb-6 flex flex-wrap gap-1.5">
         {MEDIA_ORDER.map((k) => (
-          <Link
-            key={k}
-            to={`/rankings/${k}`}
-            className={cn(
-              "rounded-lg px-3 py-1.5 text-sm font-medium transition",
-              k === key ? "brand-gradient text-white shadow-glow" : "bg-surface2 text-muted hover:text-fg",
-            )}
-          >
+          <Link key={k} to={`/rankings/${k}`} aria-current={k === key ? "page" : undefined} className={chipClass(k === key)}>
             {MEDIA[k].glyph} {MEDIA[k].label}
           </Link>
         ))}
@@ -169,10 +162,10 @@ function ByDimension({ media, period, metric, kind }: { media: MediaKey; period:
 
   return (
     <div className="space-y-5">
-      <Card className="border-brand/30 bg-brand/[0.05] p-4">
+      <Card className="border-brand/30 bg-brand/5 p-4">
         <p className="text-sm text-muted">{explainer}</p>
       </Card>
-      <Chips items={dims} active={active} onChange={setActive} />
+      <Chips label={kind === "task" ? "Task" : "Category"} items={dims} active={active} onChange={setActive} />
       {kind === "category" && (
         <div className="flex items-center gap-2 text-xs text-muted">
           <Badge tone="amber">sampled</Badge>
@@ -201,7 +194,7 @@ function ByLanguage({ media, period, metric }: { media: MediaKey; period: Period
 
   return (
     <div className="space-y-5">
-      <Card className="border-brand/30 bg-brand/[0.05] p-4">
+      <Card className="border-brand/30 bg-brand/5 p-4">
         <p className="text-sm text-muted">
           Which models developers actually reach for, per language — classified from request content. Pick{" "}
           {isLLM ? "a programming or natural language" : "a language"} to re-rank the board.
@@ -209,23 +202,15 @@ function ByLanguage({ media, period, metric }: { media: MediaKey; period: Period
       </Card>
 
       {isLLM && (
-        <div className="inline-flex rounded-lg border border-border bg-surface p-1">
-          {(["programming", "natural"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => {
-                setLangType(t);
-                setActive((t === "programming" ? PROGRAMMING_LANGUAGES : NATURAL_LANGUAGES)[0]);
-              }}
-              className={cn("rounded-md px-3 py-1.5 text-sm font-medium capitalize transition", langType === t ? "brand-gradient text-white shadow-glow" : "text-muted hover:text-fg")}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
+        <ToggleChips look="segmented" label="Language type" value={langType}
+          items={[{ value: "programming", label: "Programming" }, { value: "natural", label: "Natural" }]}
+          onValueChange={(t) => {
+            setLangType(t);
+            setActive((t === "programming" ? PROGRAMMING_LANGUAGES : NATURAL_LANGUAGES)[0]);
+          }} />
       )}
 
-      <Chips items={items} active={active} onChange={setActive} />
+      <Chips label="Language" items={items} active={active} onChange={setActive} />
       <div className="flex items-center gap-2 text-xs text-muted">
         <Badge tone="amber">classified</Badge>
         Language boards rank a classified sample of requests.

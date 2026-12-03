@@ -106,8 +106,8 @@ export function ProviderEditor({ scope, projects, discoveryEnabled, existing, on
             <>
               <div className="grid gap-3 sm:grid-cols-2">
                 <Field label="Provider name"><Input required maxLength={80} value={name} onChange={(event) => setName(event.target.value)} /></Field>
-                <Field label="Connection type"><Select value={connection} disabled={models.length > 0} onChange={(event) => {
-                  const kind = event.target.value as Connection;
+                <Field label="Connection type"><Select value={connection} disabled={models.length > 0} onValueChange={(value) => {
+                  const kind = value as Connection;
                   changeConnection(kind, kind === "chat" ? "text" : "image");
                 }}>
                   <option value="connector">TokenCraft media connector</option>
@@ -141,8 +141,8 @@ export function ProviderEditor({ scope, projects, discoveryEnabled, existing, on
                 </div>
                 {connection === "chat" && (
                   <label className="flex items-center gap-2 text-sm">
-                    <Checkbox  checked={useChatKey}
-                      onChange={(event) => setUseChatKey(event.target.checked)} />
+                    <Checkbox checked={useChatKey}
+                      onCheckedChange={setUseChatKey} />
                     Read a bearer key from the gateway environment
                   </label>
                 )}

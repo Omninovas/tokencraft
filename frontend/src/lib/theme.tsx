@@ -37,6 +37,8 @@ export function ThemeProvider({
   const [mode, setMode] = useState<Mode>(() => initialMode(surface, defaultMode));
 
   useEffect(() => {
+    // Popups render at the end of the page, outside this wrapper, so the page root carries the theme too.
+    document.documentElement.classList.toggle("dark", mode === "dark");
     try {
       localStorage.setItem(`theme:${surface}`, mode);
     } catch {

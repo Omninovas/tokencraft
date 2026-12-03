@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { Button, Input, Label } from "@/components/ui";
+import { Button, Input, Label, Checkbox } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
 import { tokenCraftLoginPath } from "@/lib/artcraft";
 import { AuthCard } from "./AuthCard";
@@ -69,12 +69,7 @@ export default function ResetConfirm() {
             <Input type="password" value={confirm} onChange={(e) => setConfirm(e.target.value)} required />
           </div>
           <label className="flex items-center gap-2 text-sm text-muted">
-            <input
-              type="checkbox"
-              checked={logoutOthers}
-              onChange={(e) => setLogoutOthers(e.target.checked)}
-              className="h-4 w-4 accent-[hsl(var(--brand))]"
-            />
+            <Checkbox checked={logoutOthers} onCheckedChange={setLogoutOthers} />
             Log out my other devices
           </label>
           {error && <p className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-500">{error}</p>}

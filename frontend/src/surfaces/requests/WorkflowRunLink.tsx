@@ -18,7 +18,7 @@ export function WorkflowRunLink({ scope, request }: { scope: ProjectScope; reque
   }, [scope, request]);
   const parent = resolved?.scope === scope && resolved.request === request ? resolved.parent : undefined;
   if (!parent) return null;
-  return <p className="mb-3 break-words text-xs text-muted">
+  return <p className="mb-3 wrap-break-word text-xs text-muted">
     Workflow run{" "}
     <Link className="font-medium text-brand underline underline-offset-2"
       to={workflowRunPath(scope, parent.workflow_id, parent.run_id)}

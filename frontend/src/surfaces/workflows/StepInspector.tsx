@@ -11,6 +11,7 @@ import { setStepOutput, workflowOutputProfiles } from "./outputChoices";
 import { ToolParameters } from "./ToolParameters";
 import { acceptsKind, canWire, conditionOptions, guardSetting, isFileInput, modelCanWireAssetFields, stepSettings } from "./wiring";
 import type { Binding, Capabilities, ConditionOperator, Graph, SelectKind, Setting, Step, WorkflowModel } from "./types";
+import { Select, Button } from "@/components/ui";
 
 function ModelSearch({ models, step, focusedField, onSelect }: {
   models: WorkflowModel[]; step: Step; focusedField?: string; onSelect: (id: string) => void;
@@ -63,9 +64,9 @@ function ModelSearch({ models, step, focusedField, onSelect }: {
   return <div className="wf-stack">
     <div className="wf-model-selection">
       <div><small>Model</small><strong>{modelName(step.model)}</strong></div>
-      <button className="wf-button wf-small" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <Button variant="secondary" size="sm" type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
         <Search size={14} /> Search
-      </button>
+      </Button>
     </div>
     {open && <section className="wf-model-options" aria-label="Compatible models">
       <input className="wf-control" type="search" autoFocus aria-label="Search compatible models" placeholder="Search models or providers"
@@ -76,15 +77,15 @@ function ModelSearch({ models, step, focusedField, onSelect }: {
       </button>)}
       {!match.length && <p className="wf-muted">No compatible models match this step.</p>}
     </section>}
-    <button type="button" className="wf-button wf-small" disabled={!eligible.length || busy} onClick={() => void advise()}>
+    <Button type="button" variant="secondary" size="sm" disabled={!eligible.length || busy} onClick={() => void advise()}>
       <Sparkles size={14} /> {busy ? "Researching…" : "Ask Model Advisor"}
-    </button>
+    </Button>
     {advice && <div className="wf-advice">
       {error && <p role="status" className="wf-muted">{error}</p>}
       {advice.recommendations.map((model) => <article key={model.slug} className="wf-advice-item">
         <strong>{modelName(model.slug)}</strong><p>{model.reason}</p>
         {model.tradeoff && <p className="wf-muted">{model.tradeoff}</p>}
-        <button className="wf-button wf-small" type="button" onClick={() => onSelect(model.slug)}>Select model</button>
+        <Button variant="secondary" size="sm" type="button" onClick={() => onSelect(model.slug)}>Select model</Button>
       </article>)}
     </div>}
   </div>;
@@ -116,8 +117,8 @@ function BindingEditor(props: {
   return <fieldset className="wf-binding" data-focused={focused || undefined}>
     <legend>{setting.label}</legend>
     {unavailableAssetInput && <small>Choose a model that accepts this asset input.</small>}
-    <select aria-label={`${setting.label} source`} value={binding?.source ?? ""} onChange={(event) => {
-      const source = event.target.value as Binding["source"] | "";
+    <Select aria-label={`${setting.label} source`} value={binding?.source ?? ""} onValueChange={(value) => {
+      const source = value as Binding["source"] | "";
       if (binding) remembered.current[binding.source] = binding;
       if (!source) {
         assigned();
@@ -131,36 +132,36 @@ function BindingEditor(props: {
       <option value="" disabled={setting.required}>Unset</option>
       {bindingModes(setting, step).map(({ value, label }) =>
         <option key={value} value={value} disabled={!!unavailableAssetInput}>{label}</option>)}
-    </select>
+    </Select>
     {binding?.source === "fixed" && (setting.kind === "boolean"
-      ? <select aria-label={`${setting.label} value`} value={String(binding.value)}
-        onChange={(event) => assigned({ source: "fixed", value: event.currentTarget.value === "true" })}>
+      ? <Select aria-label={`${setting.label} value`} value={String(binding.value)}
+        onValueChange={(value) => assigned({ source: "fixed", value: value === "true" })}>
         <option value="true">True</option><option value="false">False</option>
-      </select>
+      </Select>
       : choices?.length
-      ? <select aria-label={`${setting.label} value`} value={String(binding.value)} onChange={(event) =>
-        assigned({ source: "fixed", value: setting.kind === "integer" ? Number(event.target.value) : event.target.value })}>
+      ? <Select aria-label={`${setting.label} value`} value={String(binding.value)} onValueChange={(value) =>
+        assigned({ source: "fixed", value: setting.kind === "integer" ? Number(value) : value })}>
         {!choices.some((choice) => choice === binding.value) && <option value={String(binding.value)}>{String(binding.value) || "Choose a value"}</option>}
         {choices.map((choice) => <option value={choice} key={choice}>{choice}</option>)}
-      </select>
+      </Select>
       : setting.kind === "integer"
         ? <input aria-label={`${setting.label} value`} type="number" min={1} max={32000} value={String(binding.value)}
           onChange={(event) => assigned({ source: "fixed", value: Number(event.target.value) })} />
         : <textarea aria-label={`${setting.label} value`} rows={setting.name === "prompt" || setting.name === "system" ? 3 : 1}
           value={String(binding.value)} onChange={(event) => assigned({ source: "fixed", value: event.target.value })} />)}
     {binding?.source === "request" && <div className="wf-stack">
-      <select aria-label={`${setting.label} request input`} value={binding.field}
-        onChange={(event) => assigned({ source: "request", field: event.target.value })}>
+      <Select aria-label={`${setting.label} request input`} value={binding.field}
+        onValueChange={(value) => assigned({ source: "request", field: value })}>
         <option value="">Choose a request field</option>
         {requestInputs.map(([name, input]) => <option key={name} value={name}>{input.title} · {name}</option>)}
-      </select>
-      <button type="button" className="wf-button wf-small" disabled={Object.keys(graph.inputs).length >= 24} onClick={addInput}><Plus size={14} /> Create request field</button>
+      </Select>
+      <Button type="button" variant="secondary" size="sm" disabled={Object.keys(graph.inputs).length >= 24} onClick={addInput}><Plus size={14} /> Create request field</Button>
     </div>}
-    {binding?.source === "step" && <select aria-label={`${setting.label} connected step`} value={binding.step}
-      onChange={(event) => assigned({ source: "step", step: event.target.value })}>
+    {binding?.source === "step" && <Select aria-label={`${setting.label} connected step`} value={binding.step}
+      onValueChange={(value) => assigned({ source: "step", step: value })}>
       <option value="">Choose a compatible step</option>
       {connected.map((node) => <option key={node.id} value={node.id}>{node.title}</option>)}
-    </select>}
+    </Select>}
     {binding?.source === "template" && <>
       <textarea aria-label={`${setting.label} template`} rows={3} value={binding.text}
         onChange={(event) => assigned({ source: "template", text: event.target.value })} />
@@ -180,12 +181,12 @@ function StepOutputControls({ step, model, catalog, onUpdate }: {
   return <fieldset className="wf-binding">
     <legend>Output settings</legend>
     {fields.map(({ field, choices }) => <label className="wf-field" key={field}>{outputFieldLabels[field]}
-      <select value={selected[field]} onChange={(event) => onUpdate(setStepOutput(step, field, event.currentTarget.value))}>
+      <Select value={selected[field]} onValueChange={(value) => onUpdate(setStepOutput(step, field, value))}>
         <option value="">Inherit routing defaults</option>
         {selected[field] && !choices.includes(selected[field]) &&
           <option value={selected[field]}>{outputOptionLabel(field, selected[field])} (saved)</option>}
         {choices.map((choice) => <option key={choice} value={choice}>{outputOptionLabel(field, choice)}</option>)}
-      </select>
+      </Select>
     </label>)}
   </fieldset>;
 }
@@ -230,8 +231,8 @@ export function StepInspector({ graph, step, capabilities, outputCatalog, onChan
       focusedField={focusedField}
       onSelect={(id) => onChange(updateStep(graph, { ...step, model: id }))} />}
     {step.kind === "condition" && <label className="wf-field">Operator
-      <select value={step.condition ?? "is_true"} onChange={(event) => {
-        const condition = event.currentTarget.value as ConditionOperator;
+      <Select value={step.condition ?? "is_true"} onValueChange={(value) => {
+        const condition = value as ConditionOperator;
         const before = conditionOptions[step.condition ?? "is_true"];
         const after = conditionOptions[condition];
         const settings = before.kind === after.kind ? { ...step.settings } : {};
@@ -239,11 +240,11 @@ export function StepInspector({ graph, step, capabilities, outputCatalog, onChan
         update({ ...step, condition, settings });
       }}>
         {Object.entries(conditionOptions).map(([id, option]) => <option key={id} value={id}>{option.label}</option>)}
-      </select>
+      </Select>
     </label>}
     {step.kind === "select" && <label className="wf-field">Result type
-      <select value={step.select_type ?? "text"} onChange={(event) => {
-        const select_type = event.currentTarget.value as SelectKind;
+      <Select value={step.select_type ?? "text"} onValueChange={(value) => {
+        const select_type = value as SelectKind;
         const condition = step.settings.condition;
         update({ ...step, select_type, settings: condition ? { condition } : {} });
       }}>
@@ -251,25 +252,25 @@ export function StepInspector({ graph, step, capabilities, outputCatalog, onChan
         <option value="image">Image</option><option value="video">Video</option><option value="audio">Audio</option>
         <option value="mesh">3D mesh</option><option value="document">Document</option>
         <option value="metadata">Metadata</option><option value="archive">Archive</option>
-      </select>
+      </Select>
     </label>}
     {!!(gateCandidates.length || step.when) && <fieldset className="wf-binding" data-focused={focusedField === guardSetting.name || undefined}>
       <legend>Run when</legend>
-      <select aria-label="Run when condition" value={step.when?.condition ?? ""} onChange={(event) => {
-        const condition = event.currentTarget.value;
+      <Select aria-label="Run when condition" value={step.when?.condition ?? ""} onValueChange={(value) => {
+        const condition = value;
         update({ ...step, when: condition ? { condition, outcome: step.when?.outcome ?? true } : undefined });
       }}>
         <option value="">Follow connected inputs</option>
         {step.when && !gateCandidates.some((node) => node.id === step.when?.condition)
           && <option value={step.when.condition}>Unavailable condition</option>}
         {gateCandidates.map((node) => <option key={node.id} value={node.id}>{node.title}</option>)}
-      </select>
-      {step.when && <select aria-label="Required condition result" value={String(step.when.outcome)}
-        onChange={(event) => {
-          if (step.when) update({ ...step, when: { ...step.when, outcome: event.currentTarget.value === "true" } });
+      </Select>
+      {step.when && <Select aria-label="Required condition result" value={String(step.when.outcome)}
+        onValueChange={(value) => {
+          if (step.when) update({ ...step, when: { ...step.when, outcome: value === "true" } });
         }}>
         <option value="true">Is true</option><option value="false">Is false</option>
-      </select>}
+      </Select>}
     </fieldset>}
     {required.length > 0 && <h4>Required inputs</h4>}
     {required.map(field)}
@@ -285,6 +286,6 @@ export function StepInspector({ graph, step, capabilities, outputCatalog, onChan
           onChange={(event) => onChange(updateStep(graph, { ...step, max_usd_nanos: Math.round(Number(event.target.value) * 1e9) }))} /></label>
       </div>
     </details>}
-    <button type="button" className="wf-button wf-danger wf-small" onClick={onRemove}><Trash2 size={14} /> Remove step</button>
+    <Button type="button" variant="danger" size="sm" onClick={onRemove}><Trash2 size={14} /> Remove step</Button>
   </aside>;
 }

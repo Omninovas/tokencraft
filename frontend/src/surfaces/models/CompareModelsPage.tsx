@@ -3,7 +3,8 @@ import { Link, useSearchParams } from "react-router-dom";
 import { ArrowUpRight, Box, ChevronDown, Clapperboard, FileText, Image, Images } from "lucide-react";
 import { ChoicePicker } from "@/components/ChoicePicker";
 import { ModelIcon } from "@/components/ModelArt";
-import { Card, Container } from "@/components/ui";
+import { Card, Checkbox, Container, Popover, ToggleChips, selectTrigger } from "@/components/ui";
+import { cn } from "@/lib/cn";
 import { MODALITY_LABEL, type Model, type Modality } from "@/lib/catalog";
 import {
   comparisonExamples, comparisonModalities, comparisonModelsFor, defaultComparisonModels,
@@ -52,26 +53,21 @@ export default function CompareModelsPage() {
   return (
     <Container className="space-y-6 pb-14 pt-7 sm:pt-10">
       <header className="space-y-2 border-b border-border pb-5">
-        <h1 className="font-display text-4xl font-extrabold tracking-[-0.05em] sm:text-5xl">Compare models</h1>
+        <h1 className="font-display text-4xl font-extrabold tracking-tighter sm:text-5xl">Compare models</h1>
         <p className="text-sm text-muted sm:text-base">Compare recorded outputs from the same input across models.</p>
       </header>
 
-      <div role="group" aria-label="Comparison modality" className="flex flex-wrap gap-1.5">
-        {comparisonModalities.map((item) => {
+      <ToggleChips label="Comparison modality" value={modality} onValueChange={(item) => changeSelection(defaultComparisonModels(item))}
+        items={comparisonModalities.map((item) => {
           const Icon = modalityIcons[item];
-          return <button type="button" key={item} aria-pressed={item === modality}
-            className={`inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 text-sm font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand motion-safe:transition-colors ${item === modality ? "border-brand/30 bg-brand/10 text-brand" : "border-transparent text-muted hover:bg-surface2 hover:text-fg"}`}
-            onClick={() => { if (item !== modality) changeSelection(defaultComparisonModels(item)); }}>
-            <Icon className="h-4 w-4" aria-hidden /> {modalityLabels[item]}
-          </button>;
-        })}
-      </div>
+          return { value: item, label: <><Icon className="h-4 w-4" aria-hidden /> {modalityLabels[item]}</> };
+        })} />
 
       <Card className="grid gap-4 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(11rem,0.65fr)] sm:p-5">
         <ChoicePicker key={modality} label="Example" value={example.id}
           onChange={(id) => changeSelection(models, examples.find((item) => item.id === id))}
           options={examples.map(({ id, name, theme }) => ({
-            value: id, label: name, keywords: [theme],
+            value: id, label: name,
             icon: <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-brand/15 bg-brand/10 text-brand" aria-hidden>
               <ExampleIcon className="h-4 w-4" />
             </span>,
@@ -79,25 +75,23 @@ export default function CompareModelsPage() {
           }))} />
         <div className="min-w-0 space-y-1.5">
           <span className="block text-sm font-medium" id="compare-model-picker-label">Models</span>
-          <details className="choice-picker-details relative min-w-0">
-            <summary aria-labelledby="compare-model-picker-label compare-selection-count"
-              className="choice-picker-trigger cursor-pointer list-none text-sm [&::-webkit-details-marker]:hidden">
+          <Popover label="Choose up to three models" trigger={
+            <button type="button" aria-labelledby="compare-model-picker-label compare-selection-count" className={cn(selectTrigger, "min-h-12")}>
               <span id="compare-selection-count" className="flex-1">{models.length} selected</span>
-              <ChevronDown className="choice-picker-chevron h-4 w-4 shrink-0 text-muted" aria-hidden />
-            </summary>
-            <fieldset aria-label="Choose up to three models"
-              className="choice-picker-list space-y-1">
+              <ChevronDown className="h-4 w-4 shrink-0 text-faint" aria-hidden />
+            </button>
+          }>
+            <fieldset aria-label="Choose up to three models" className="grid max-h-80 gap-0.5 overflow-y-auto">
               {choices.map((model) => {
                 const selected = models.some(({ slug }) => slug === model.slug);
-                return <label key={model.slug} className="flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm has-[:checked]:bg-brand/10 has-[:disabled]:cursor-default has-[:disabled]:opacity-60">
-                  <input type="checkbox" checked={selected} disabled={selected ? models.length === 1 : models.length === 3}
-                    className="h-4 w-4 shrink-0 accent-brand" onChange={() => toggleModel(model)} />
+                return <label key={model.slug} className="flex min-h-control cursor-pointer items-center gap-2 px-2 py-1.5 text-sm hover:bg-hover has-data-checked:bg-brand/10 has-data-disabled:cursor-default has-data-disabled:opacity-60">
+                  <Checkbox checked={selected} disabled={selected ? models.length === 1 : models.length === 3} onCheckedChange={() => toggleModel(model)} />
                   <ModelIcon model={model} className="h-7 w-7" />
-                  <span className="min-w-0 break-words">{model.name}</span>
+                  <span className="min-w-0 wrap-break-word">{model.name}</span>
                 </label>;
               })}
             </fieldset>
-          </details>
+          </Popover>
         </div>
       </Card>
 

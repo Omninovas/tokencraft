@@ -50,7 +50,7 @@ export default function PlaygroundPage() {
     <Container className={user ? "space-y-5 px-0 sm:px-0" : "space-y-5 pb-14 pt-7 sm:pt-9"}>
       <header className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-4">
         <div>
-          <h1 className="font-display text-4xl font-extrabold tracking-[-0.05em] sm:text-5xl">Playground</h1>
+          <h1 className="font-display text-4xl font-extrabold tracking-tighter sm:text-5xl">Playground</h1>
           <p className="mt-2 text-sm text-muted sm:text-base">Run a model and follow the request live.</p>
         </div>
         {current ? <ProjectComparisonLink /> : <ComparisonLink />}
@@ -112,7 +112,7 @@ function ScopedPlayground({ actor }: { actor: string }) {
 
 function PlaygroundInputHeader() {
   return (
-    <div className="flex min-h-[3.75rem] items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
+    <div className="flex min-h-15 items-center justify-between gap-2 border-b border-border px-4 py-3 sm:px-6">
       <h2 className="flex shrink-0 items-center gap-2 text-lg font-semibold"><FlaskConical className="h-4 w-4 text-brand" aria-hidden /> Input</h2>
       <ProjectPicker compact />
     </div>
@@ -272,7 +272,7 @@ function PlaygroundWorkspace({ scope, actor, requestedModel, boundClient, canSub
       </Card>
       <div className={requestId ? "min-w-0 space-y-4" : "flex min-w-0 self-stretch"}>
         <Card className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="grid min-h-[3.75rem] grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-6">
+          <div className="grid min-h-15 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1 border-b border-border px-4 py-3 sm:px-6">
             <h2 className="col-start-1 row-start-1 text-lg font-semibold">Output</h2>
             {trace && <Badge tone={trace.status === "succeeded" ? "green" : trace.status === "failed" ? "red" : isActive ? "brand" : "muted"}
               className="col-span-3 row-start-2 justify-self-start min-[420px]:col-span-1 min-[420px]:col-start-2 min-[420px]:row-start-1 min-[420px]:justify-self-end">
@@ -415,7 +415,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
     <form className="space-y-4" onSubmit={submit}>
       {fundingProviders.length > 0 && <div className="space-y-2">
         <label className={label}>Payment
-          <Select value={fundingMode === "managed_credits" ? "managed_credits" : `provider:${fundingProvider?.binding}`} onChange={(event) => setFundingChoice(event.target.value)}>
+          <Select value={fundingMode === "managed_credits" ? "managed_credits" : `provider:${fundingProvider?.binding}`} onValueChange={(value) => setFundingChoice(value)}>
             {managedProvider && <option value="managed_credits">Use TokenCraft credits</option>}
             {fundingProviders.map((connection) => <option key={connection.binding} value={`provider:${connection.binding}`}>
               Use my {connection.name} account
@@ -446,7 +446,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
       )}
       {kind === "image" && <div className="grid grid-cols-2 gap-3">
         <label className={label}>Aspect ratio
-          <Select value={ratio} onChange={(event) => setRatioChoice(event.target.value)}>
+          <Select value={ratio} onValueChange={(value) => setRatioChoice(value)}>
             {ratios.map((item) => <option key={item}>{item}</option>)}
           </Select>
         </label>
@@ -463,7 +463,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
         </label>
       </div>}
       {preset && <label className={label}>{presetLabels[preset.kind]}
-        <Select value={presetChoice || presets[0][0]} onChange={(event) => setPresetChoice(event.target.value)}>
+        <Select value={presetChoice || presets[0][0]} onValueChange={(value) => setPresetChoice(value)}>
           {presets.map(([id]) => <option key={id}>{id}</option>)}
         </Select>
       </label>}

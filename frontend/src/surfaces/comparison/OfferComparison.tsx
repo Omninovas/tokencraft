@@ -112,7 +112,7 @@ export function OfferComparison({ quote, loading, publicEstimate = false }: {
                   const settings = outputSettingsSummary(candidate.applied_output);
                   return (
                     <tr key={candidate.key} className={isSelected ? "bg-brand/10" : undefined}>
-                      <th scope="row" className="break-words px-5 py-4 text-fg sm:px-7">
+                      <th scope="row" className="wrap-break-word px-5 py-4 text-fg sm:px-7">
                         {candidate.name}
                         {candidate.preference_rank && <span className="mt-1 block text-xs font-normal text-muted">Provider priority {candidate.preference_rank}</span>}
                         {candidate.output_size && <span className="mt-1 block text-xs font-normal text-muted">

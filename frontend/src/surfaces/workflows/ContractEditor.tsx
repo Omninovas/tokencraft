@@ -5,6 +5,7 @@ import { nextId } from "./editor";
 import { ToolParameterInput, toolParameterExample } from "./ToolParameters";
 import { isFileInput } from "./wiring";
 import type { Graph, UploadKind, WorkflowInput } from "./types";
+import { Select, Button } from "@/components/ui";
 
 export function ContractEditor({ graph, logic, onChange }: { graph: Graph; logic: boolean; onChange: (graph: Graph) => void }) {
   const [outputName, setOutputName] = useState("");
@@ -49,17 +50,17 @@ export function ContractEditor({ graph, logic, onChange }: { graph: Graph; logic
           ? <ToolParameterInput parameter={input.parameter} value={input.default} label={`${name} default value`}
             onChange={(value) => changeInput(name, { ...input, default: value ?? null })} />
           : input.kind === "boolean"
-          ? <select aria-label={`${name} default value`} value={String(input.default)}
-            onChange={(event) => changeInput(name, { ...input, default: event.currentTarget.value === "true" })}>
+          ? <Select aria-label={`${name} default value`} value={String(input.default)}
+            onValueChange={(value) => changeInput(name, { ...input, default: value === "true" })}>
             <option value="true">True</option><option value="false">False</option>
-          </select>
+          </Select>
           : <input aria-label={`${name} default value`} type={input.kind === "integer" ? "number" : "text"}
             value={input.default} onChange={(event) => changeInput(name, {
               ...input, default: input.kind === "integer" ? Number(event.target.value) : event.target.value,
             })} />)}
         {parameterInUse
           ? <small>Managed by the tool step.</small>
-          : <button className="wf-button wf-small wf-danger" type="button" onClick={() => removeInput(name)}>Remove field</button>}
+          : <Button variant="danger" size="sm" type="button" onClick={() => removeInput(name)}>Remove field</Button>}
       </fieldset>;
   }
   return <aside className="wf-inspector" aria-label="Request and response">
@@ -73,29 +74,29 @@ export function ContractEditor({ graph, logic, onChange }: { graph: Graph; logic
       <div className="wf-stack">{optional.map(field)}</div>
     </details>}
     <div className="wf-actions">
-      <button className="wf-button wf-small" type="button" disabled={inputs.length >= 24} onClick={() => addInput("text")}><Plus size={13} /> Text field</button>
-      <button className="wf-button wf-small" type="button" disabled={inputs.length >= 24} onClick={() => addInput("integer")}><Plus size={13} /> Numeric field</button>
-      {logic && <button className="wf-button wf-small" type="button" disabled={inputs.length >= 24}
-        onClick={() => addInput("boolean")}><Plus size={13} /> Boolean field</button>}
+      <Button variant="secondary" size="sm" type="button" disabled={inputs.length >= 24} onClick={() => addInput("text")}><Plus size={13} /> Text field</Button>
+      <Button variant="secondary" size="sm" type="button" disabled={inputs.length >= 24} onClick={() => addInput("integer")}><Plus size={13} /> Numeric field</Button>
+      {logic && <Button variant="secondary" size="sm" type="button" disabled={inputs.length >= 24}
+        onClick={() => addInput("boolean")}><Plus size={13} /> Boolean field</Button>}
     </div>
     <div className="wf-inline-form">
-      <select aria-label="File input type" value={fileKind} onChange={(event) => setFileKind(event.target.value as UploadKind)}>
+      <Select aria-label="File input type" value={fileKind} onValueChange={(value) => setFileKind(value as UploadKind)}>
         <option value="image">Image</option><option value="video">Video</option><option value="audio">Audio</option>
         <option value="document">Document</option><option value="mesh">3D mesh</option><option value="media">Any supported file</option>
-      </select>
-      <button className="wf-button wf-small" type="button" disabled={inputs.length >= 24} onClick={() => addInput(fileKind)}>
+      </Select>
+      <Button variant="secondary" size="sm" type="button" disabled={inputs.length >= 24} onClick={() => addInput(fileKind)}>
         <Plus size={13} /> File field
-      </button>
+      </Button>
     </div>
     <h4>Response outputs</h4>
     {Object.entries(graph.outputs).map(([name, step]) =>
       <div className="wf-output-edit" key={name}><code>{name}</code>
-        <select aria-label={`${name} source`} value={step} onChange={(event) => onChange({
-          ...graph, outputs: { ...graph.outputs, [name]: event.target.value },
+        <Select aria-label={`${name} source`} value={step} onValueChange={(value) => onChange({
+          ...graph, outputs: { ...graph.outputs, [name]: value },
         })}>
           <option value="" disabled>Choose a step</option>
           {graph.nodes.map((node) => <option key={node.id} value={node.id}>{node.title}</option>)}
-        </select>
+        </Select>
         <button type="button" className="wf-icon-button" aria-label={`Remove ${name} output`} onClick={() => {
           const outputs = { ...graph.outputs };
           delete outputs[name];
@@ -110,7 +111,7 @@ export function ContractEditor({ graph, logic, onChange }: { graph: Graph; logic
     }}>
       <input aria-label="Output name" placeholder="output_name" value={outputName} pattern="[a-z][a-z0-9_]{0,47}"
         onChange={(event) => setOutputName(event.target.value)} required />
-      <button type="submit" className="wf-button wf-small" disabled={!graph.nodes.length}>Add</button>
+      <Button type="submit" variant="secondary" size="sm" disabled={!graph.nodes.length}>Add</Button>
     </form>
   </aside>;
 }

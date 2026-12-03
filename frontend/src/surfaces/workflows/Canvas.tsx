@@ -11,6 +11,7 @@ import { StepInspector } from "./StepInspector";
 import type { ModelCatalog } from "@/surfaces/comparison/api";
 import type { Capabilities, Graph } from "./types";
 import { canWire, guardSetting, isFileInput, modelCanWireAssetFields, COMPONENT_TRANSFER, MOVE_TRANSFER, sourceKind, sourceName, sourcePort, type WireSource, type WireTarget } from "./wiring";
+import { Button } from "@/components/ui";
 
 const compact = "(max-width: 720px)";
 const clamp = (point: number) => Math.min(BOARD_LIMIT, Math.max(12, Math.round(point / 4) * 4));
@@ -186,8 +187,8 @@ export function Canvas({ graph, capabilities, outputCatalog, workflowId, onChang
           <button type="button" aria-pressed={!spatial} onClick={() => setLayout("steps")}>Steps</button>
         </div>
         <div className="wf-library">
-          <button ref={launcher} type="button" className="wf-button" aria-expanded={library}
-            onClick={() => setLibrary(!library)}><Plus size={15} /> Add component</button>
+          <Button ref={launcher} type="button" variant="secondary" aria-expanded={library}
+            onClick={() => setLibrary(!library)}><Plus size={15} /> Add component</Button>
           {library && <ComponentLibrary capabilities={capabilities} canAdd={graph.nodes.length < 20}
             onAdd={(choice) => add(choice)} onClose={closeLibrary} />}
         </div>

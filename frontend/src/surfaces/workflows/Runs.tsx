@@ -11,6 +11,7 @@ import { ToolParameterInput } from "./ToolParameters";
 import { RunTimeline } from "./RunTimeline";
 import { isFileInput } from "./wiring";
 import { statusLabel, TERMINAL, type DraftArtifactReference, type DraftInvocationInput, type Graph, type Run, type RunSummary, type UploadKind, type UploadReference, type WorkflowInput } from "./types";
+import { Select, Button, buttonClass } from "@/components/ui";
 
 const fileTypes: Record<Exclude<UploadKind, "media">, Record<string, string>> = {
   image: { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" },
@@ -64,14 +65,14 @@ export function TestDialog({ graph, priorInputs, priorClientRef, onClose, onUplo
       return <fieldset className="wf-binding" key={name}>
         <legend>{input.title} <code>{name}</code></legend>
         <label className="wf-field">Source
-          <select className="wf-control" aria-label={`${input.title} source`} value={sourceFor(name)}
-            onChange={(event) => {
-              const source = event.currentTarget.value === "artifact" ? "artifact" : "upload";
+          <Select className="wf-control" aria-label={`${input.title} source`} value={sourceFor(name)}
+            onValueChange={(value) => {
+              const source = value === "artifact" ? "artifact" : "upload";
               setSources((current) => ({ ...current, [name]: source }));
             }}>
             <option value="upload">Upload file</option>
             <option value="artifact">Existing result</option>
-          </select>
+          </Select>
         </label>
         {sourceFor(name) === "artifact" ? <>
           <label className="wf-field">Request ID
@@ -93,10 +94,10 @@ export function TestDialog({ graph, priorInputs, priorClientRef, onClose, onUplo
     const value = typeof previous === "object" ? input.default : previous ?? input.default;
     if (input.kind === "boolean") return <label className="wf-field" key={name}>
       {input.title} <code>{name}</code>
-      <select name={name} defaultValue={value === null ? "" : String(value)} required={input.default === null}>
+      <Select name={name} defaultValue={value === null ? "" : String(value)} required={input.default === null}>
         <option value="" disabled>Choose true or false</option>
         <option value="true">True</option><option value="false">False</option>
-      </select>
+      </Select>
     </label>;
     const scalar = typeof value === "boolean" ? input.default : value;
     return <label className="wf-field" key={name}>
@@ -189,7 +190,7 @@ export function TestDialog({ graph, priorInputs, priorClientRef, onClose, onUplo
           : "Match the client reference on the source request, if it has one."}</small>
       </label>}
       {error && <p role="alert" className="wf-error">{error}</p>}
-      <footer className="wf-actions"><button className="wf-button wf-primary" type="submit" disabled={busy}><Play size={15} />{busy ? "Starting…" : "Start test run"}</button></footer>
+      <footer className="wf-actions"><Button type="submit" disabled={busy}><Play size={15} />{busy ? "Starting…" : "Start test run"}</Button></footer>
     </form>
   </Dialog>;
 }
@@ -210,9 +211,9 @@ function RunDetails({ scope, workflow, run, graph, heading, stale, onCancel, onR
     <div className="wf-muted">{run.execution?.title && `${run.execution.title} · `}
       {run.workflow_version === null ? `Draft ${run.draft_revision}` : `Version ${run.workflow_version}`}</div>
     {run.client_ref && <p className="wf-muted break-all">Client <code>{run.client_ref}</code></p>}
-    {run.status === "succeeded" && onReuse && <div><button type="button" className="wf-button" disabled={stale} onClick={onReuse}>
+    {run.status === "succeeded" && onReuse && <div><Button type="button" variant="secondary" disabled={stale} onClick={onReuse}>
       Test with reused steps
-    </button></div>}
+    </Button></div>}
     <RunTimeline scope={scope} run={run} graph={graph} />
     {run.error && <p className="wf-error" role="alert">{run.error.replaceAll("_", " ")}</p>}
     {run.outputs && <div className="wf-stack"><h4>Outputs</h4>
@@ -221,18 +222,18 @@ function RunDetails({ scope, workflow, run, graph, heading, stale, onCancel, onR
         {output.type === "text" ? <p>{output.text}</p>
           : output.type === "boolean" ? <p>{output.value ? "True" : "False"}</p>
           : output.type === "media" ? <ArtifactButton path={workflowOutputPath(scope, workflow, run.id, name)}
-            label={`Download ${output.kind}`} filename={name} className="wf-button wf-small" />
+            label={`Download ${output.kind}`} filename={name} className={buttonClass({ variant: "secondary", size: "sm" })} />
           : <span className="wf-muted">Synthetic {output.kind} result</span>}
       </div>)}
     </div>}
     {!TERMINAL.has(run.status) && <div>
-      <button className="wf-button wf-danger" disabled={busy || stale} type="button" onClick={async () => {
+      <Button variant="danger" disabled={busy || stale} type="button" onClick={async () => {
         setBusy(true); setError("");
         const deadline = AbortSignal.timeout(10_000);
         try { await onCancel(deadline); }
         catch (failure) { setError(deadline.aborted ? "Timed out confirming cancellation." : errorMessage(failure)); }
         finally { setBusy(false); }
-      }}>Cancel run</button>
+      }}>Cancel run</Button>
       {error && <p role="alert" className="wf-error">{error}</p>}
     </div>}
   </div>;
@@ -297,8 +298,8 @@ export function Runs({ scope, id, graph, selected, onSelect, onReuse }: {
 
   return <div className="wf-grid">
     <section className="wf-panel">
-      <div className="wf-panel-heading"><h3>Recent runs</h3><button type="button" className="wf-button wf-small"
-        onClick={reload}><RefreshCw size={14} /> Refresh</button></div>
+      <div className="wf-panel-heading"><h3>Recent runs</h3><Button type="button" variant="secondary" size="sm"
+        onClick={reload}><RefreshCw size={14} /> Refresh</Button></div>
       {listError && <p className="wf-error" role="alert">{listError}</p>}
       {showList && !list && <p className="wf-muted" role="status">Loading recent runs…</p>}
       {showList && list?.map((item) => <button key={item.id} type="button" className="wf-run-row"

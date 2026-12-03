@@ -121,7 +121,7 @@ function AccountKeys({ accountId }: { accountId: string }) {
         </Button>
       </div>
 
-      <Card className="flex items-start gap-3 border-amber-500/30 bg-amber-500/[0.06] p-4">
+      <Card className="flex items-start gap-3 border-amber-500/30 bg-amber-500/6 p-4">
         <p className="text-sm text-muted">
           Treat keys like passwords. Keys look like{" "}
           <code className="rounded bg-surface2 px-1.5 py-0.5">foundation_api_…</code> and are shown in full
@@ -265,7 +265,7 @@ function MintedSecret({ title, secret, onDismiss }: { title: string; secret: str
   };
 
   return (
-    <Card className="border-emerald-500/30 bg-emerald-500/[0.06] p-5">
+    <Card className="border-emerald-500/30 bg-emerald-500/6 p-5">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <p className="font-medium text-fg">"{title}" created — copy the key now.</p>

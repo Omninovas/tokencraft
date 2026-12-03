@@ -75,10 +75,10 @@ export function DiscoveryPanel({ scope, enabled, connection, source, setSource, 
             {compatible.map((model) => (
               <li key={model.model_id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
                 <div className="min-w-0 flex-1">
-                  <p className="break-words font-medium">{model.name} <span className="text-muted">· {kindLabel[model.kind]}</span></p>
+                  <p className="wrap-break-word font-medium">{model.name} <span className="text-muted">· {kindLabel[model.kind]}</span></p>
                   <code className="block break-all text-xs text-muted">{model.model_id}</code>
                   <a className="text-brand underline" href={model.source_url} target="_blank" rel="noreferrer">Model source</a>
-                  {model.price && <span className="break-words"> · <a className="text-brand underline" href={model.price.source_url}
+                  {model.price && <span className="wrap-break-word"> · <a className="text-brand underline" href={model.price.source_url}
                     target="_blank" rel="noreferrer">{model.price.published}</a></span>}
                 </div>
                 <Button type="button" size="sm" variant="outline" disabled={added.has(model.model_id) || capacity <= 0}

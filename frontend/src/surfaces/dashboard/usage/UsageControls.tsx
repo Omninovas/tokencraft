@@ -31,7 +31,7 @@ export function UsageControls({ query, boundClient, models, providers, keyAttrib
 
   return (
     <Card className="p-4 sm:p-5">
-      <div className="grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(17rem,1.25fr)_minmax(0,1fr)_minmax(0,0.75fr)] [&_.choice-picker-trigger]:min-h-10 [&_.choice-picker-trigger]:rounded-lg [&_.choice-picker-trigger]:py-1">
+      <div className="grid items-end gap-4 sm:grid-cols-2 xl:grid-cols-[minmax(17rem,1.25fr)_minmax(0,1fr)_minmax(0,0.75fr)]">
         <div className="min-w-0 space-y-1.5 sm:col-span-2 xl:col-span-1">
           <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
             <span className="flex items-center gap-2 text-sm font-medium"><CalendarDays className="h-4 w-4 text-muted" aria-hidden /> Date range</span>
@@ -55,7 +55,7 @@ export function UsageControls({ query, boundClient, models, providers, keyAttrib
           }),
         ]} onChange={(model) => onChange({ ...query, model })} />
         <label className={fieldClass}>Provider
-          <Select className="rounded-lg" value={query.provider} onChange={(event) => onChange({ ...query, provider: event.target.value })}>
+          <Select className="rounded-lg" value={query.provider} onValueChange={(value) => onChange({ ...query, provider: value })}>
             <option value="">All providers</option>
             {providers.map((provider) => <option key={provider} value={provider}>{providerLabel(provider)}</option>)}
           </Select>
@@ -153,4 +153,4 @@ function CustomDates({ query, onApply }: {
   );
 }
 
-const dateInputClass = "min-w-0 dark:[color-scheme:dark] [&::-webkit-calendar-picker-indicator]:cursor-pointer";
+const dateInputClass = "min-w-0 dark:scheme-dark [&::-webkit-calendar-picker-indicator]:cursor-pointer";

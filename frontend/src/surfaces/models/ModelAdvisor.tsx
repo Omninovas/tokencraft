@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { ArrowRight, ArrowUpRight, Compass, LoaderCircle, X } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
-import { Button, Textarea } from "@/components/ui";
+import { Button, Textarea, Checkbox } from "@/components/ui";
 import { ModelIcon } from "@/components/ModelArt";
 import { useAuth } from "@/lib/auth";
 import { MODEL_BY_SLUG } from "@/lib/catalog";
@@ -79,7 +79,7 @@ export function ModelAdvisor({ onClose }: { onClose: () => void }) {
     >
       <header className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-surface p-4 sm:px-6">
         <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-brand/10 text-brand">
-          <Compass className="h-[1.125rem] w-[1.125rem]" aria-hidden="true" />
+          <Compass className="h-4.5 w-4.5" aria-hidden="true" />
         </span>
         <h2 id="model-advisor-title" className="font-display text-xl font-bold tracking-tight">Model Advisor</h2>
         <Button type="button" variant="ghost" aria-label="Close Model Advisor" onClick={dismiss} className="ml-auto h-10 w-10 shrink-0 rounded-lg p-0 motion-reduce:transition-none">
@@ -103,7 +103,7 @@ export function ModelAdvisor({ onClose }: { onClose: () => void }) {
         {available && user && (
           <div>
             <label className="inline-flex items-center gap-2 text-sm font-medium">
-              <input type="checkbox" className="h-4 w-4 accent-brand" checked={web} onChange={(event) => setWeb(event.target.checked)} disabled={busy} />
+              <Checkbox checked={web} onCheckedChange={setWeb} disabled={busy} />
               Include AI web research
             </label>
             {web && <p className="mt-0.5 text-xs text-muted">Web research sends your description to OpenRouter.</p>}
@@ -146,7 +146,7 @@ function AdviceResults({ result }: { result: Result }) {
       <h3 id="advisor-result-title" className="font-display text-lg font-bold">{result.researched ? "Web-researched shortlist" : "Catalog shortlist"}</h3>
       {comparison.length > 1 && (
         <Link to={modelComparisonUrl(comparison, suggestedExample(comparison, result.job))}
-          className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-brand/30 bg-brand/10 px-3 text-sm font-semibold text-brand hover:bg-brand/15 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+          className="inline-flex min-h-10 items-center gap-2 rounded-lg border border-brand/30 bg-brand/10 px-3 text-sm font-semibold text-brand hover:bg-brand/15 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand">
           Compare {comparison.length} models <ArrowRight className="h-4 w-4" aria-hidden />
         </Link>
       )}
@@ -156,9 +156,9 @@ function AdviceResults({ result }: { result: Result }) {
         <ol className="grid gap-2.5">
           {recommendations.map(({ model, recommendation }) => (
             <li key={model.slug} className="min-w-0 space-y-2 rounded-xl border border-border bg-surface p-3.5">
-              <Link to={`/models/${model.slug}`} className="group flex items-center gap-2.5 rounded-md font-semibold hover:text-brand focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
+              <Link to={`/models/${model.slug}`} className="group flex items-center gap-2.5 rounded-md font-semibold hover:text-brand focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand">
                 <ModelIcon model={model} />
-                <span className="min-w-0 break-words">{model.name}</span>
+                <span className="min-w-0 wrap-break-word">{model.name}</span>
                 <ArrowUpRight className="ml-auto h-4 w-4 shrink-0 text-muted group-hover:text-brand motion-safe:transition-transform motion-safe:group-hover:-translate-y-0.5 motion-safe:group-hover:translate-x-0.5" aria-hidden="true" />
               </Link>
               <p className="text-sm leading-5 text-fg">{recommendation.reason}</p>
@@ -182,7 +182,7 @@ function AdviceResults({ result }: { result: Result }) {
           <h4 className="text-sm font-semibold">Sources</h4>
           <ul className="mt-1 space-y-1">
             {result.advice.sources.map(({ url, title }) => (
-              <li key={url}><a href={url} target="_blank" rel="noopener noreferrer" className="break-words text-sm text-brand hover:underline">{title || new URL(url).hostname}</a></li>
+              <li key={url}><a href={url} target="_blank" rel="noopener noreferrer" className="wrap-break-word text-sm text-brand hover:underline">{title || new URL(url).hostname}</a></li>
             ))}
           </ul>
         </div>

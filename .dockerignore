@@ -44,7 +44,7 @@
 !deploy/monitoring/web/console.css
 !deploy/monitoring/web/console.js
 !deploy/monitoring/web/index.html
-!deploy/monitoring/web/tokencraft-mark.png
+!deploy/monitoring/web/tokencraft-mark.svg
 !deploy/postgres/grant-runtime.sql
 !deploy/postgres/grant-checkout.sql
 !deploy/postgres/grant-example-connector.sql

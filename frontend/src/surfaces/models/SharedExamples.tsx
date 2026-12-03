@@ -9,8 +9,8 @@ import { defaultComparisonModels, modelComparisonUrl, suggestedExample } from "@
 import { comparisonModels, loadPublishedResults, resultForPrompt, type PromptSuite, type PublishedResults, type SharedPrompt, type SharedResult } from "@/lib/model-examples";
 
 const placeholderPath = "/benchmarks/placeholders";
-const imageFrameClass = "h-[5.25rem] overflow-hidden rounded-md border border-border bg-surface2 sm:h-28 lg:h-[8rem]";
-const iconButton = "grid h-7 w-7 shrink-0 place-items-center rounded-md px-0 text-muted transition hover:bg-surface2 hover:text-brand focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand";
+const imageFrameClass = "h-21 overflow-hidden rounded-md border border-border bg-surface2 sm:h-28 lg:h-32";
+const iconButton = "grid h-7 w-7 shrink-0 place-items-center rounded-md px-0 text-muted transition hover:bg-surface2 hover:text-brand focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand";
 
 type Column = { model: Model; published?: PublishedResults };
 type PreviewPlayback = "playing" | "paused" | "finished";
@@ -139,10 +139,10 @@ export function SharedExamples({ model, suite }: { model: Model; suite: PromptSu
         {alternatives.length > 0 && (
           <label htmlFor="example-comparison-model" className="flex min-w-0 items-center gap-2 text-xs font-medium text-muted">
             <span id="example-comparison-label" className="sr-only shrink-0 sm:not-sr-only">Compare with</span>
-            <Select id="example-comparison-model" aria-labelledby="example-comparison-label" value={compare} onChange={(event) => {
-              setCompare(event.target.value);
+            <Select id="example-comparison-model" aria-labelledby="example-comparison-label" value={compare} onValueChange={(value) => {
+              setCompare(value);
               if (playback === "finished") setPlayback("playing");
-            }} className="h-8 min-w-0 max-w-[8.25rem] text-xs sm:max-w-52">
+            }} className="h-8 min-w-0 max-w-33 text-xs sm:max-w-52">
               <option value="">Compare model</option>
               {alternatives.map(({ slug, name }) => <option key={slug} value={slug}>{name}</option>)}
             </Select>
@@ -283,13 +283,13 @@ function Output({ model, scenario, suite, published, onOpen, showModel }: {
           <ResultMedia key={matched.artifact} label={label} result={matched} suite={suite} compact={compact} onUnavailable={() => setFailed(matched.artifact)} />
         ) : suite.modality === "image" ? (
           <img src={`${placeholderPath}/${scenario.id}.webp`} alt={`Illustrative preview for ${scenario.name}`} loading="lazy"
-            className={compact ? "h-full w-full object-contain" : "max-h-[28rem] w-full rounded-md bg-surface2 object-contain"} />
+            className={compact ? "h-full w-full object-contain" : "max-h-112 w-full rounded-md bg-surface2 object-contain"} />
         ) : (
           <p className="rounded-md border border-dashed border-border px-2 py-3 text-xs text-muted">Awaiting a matched run</p>
         )}
         {onOpen && visual && (
           <button type="button" onClick={onOpen} title="Open full prompt and outputs"
-            aria-label={`Enlarge ${label}`} className="group absolute inset-0 flex items-end justify-end rounded-md p-1.5 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-brand">
+            aria-label={`Enlarge ${label}`} className="group absolute inset-0 flex items-end justify-end rounded-md p-1.5 focus-visible:outline-solid focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand">
             <Maximize2 className="h-5 w-5 rounded bg-black/60 p-1 text-white opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100" aria-hidden="true" />
           </button>
         )}
@@ -309,7 +309,7 @@ function Output({ model, scenario, suite, published, onOpen, showModel }: {
 
 function ResultMedia({ result, suite, label, compact, onUnavailable }: { result: SharedResult; suite: PromptSuite; label: string; compact: boolean; onUnavailable: () => void }) {
   if (suite.modality === "image") {
-    return <img src={result.artifact} alt={label} loading="lazy" className={compact ? "h-full w-full object-contain" : "max-h-[28rem] w-full rounded-md bg-surface2 object-contain"}
+    return <img src={result.artifact} alt={label} loading="lazy" className={compact ? "h-full w-full object-contain" : "max-h-112 w-full rounded-md bg-surface2 object-contain"}
       onError={onUnavailable} onLoad={({ currentTarget }) => {
         if (currentTarget.naturalWidth !== suite.settings.width || currentTarget.naturalHeight !== suite.settings.height) onUnavailable();
       }} />;

@@ -1,6 +1,6 @@
 import { Link, Navigate, useParams } from "react-router-dom";
 import { ArrowLeft, ExternalLink } from "lucide-react";
-import { Badge, Button, Card, Container } from "@/components/ui";
+import { Badge, Card, Container, buttonClass } from "@/components/ui";
 import { Sparkline, Mover, OwnerDot } from "./components";
 import { MEDIA, compact, modelDetail, pct } from "@/lib/rankings";
 import { MODEL_BY_SLUG } from "@/lib/catalog";
@@ -36,11 +36,9 @@ export default function RankingModel() {
           </div>
         </div>
         {inCatalog && (
-          <Link to={`/models/${model.slug}`}>
-            <Button variant="outline">
+          <Link to={`/models/${model.slug}`} className={buttonClass({ variant: "outline" })}>
               Open model page <ExternalLink className="h-4 w-4" />
-            </Button>
-          </Link>
+            </Link>
         )}
       </div>
 

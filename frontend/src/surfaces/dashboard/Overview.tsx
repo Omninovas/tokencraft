@@ -1,6 +1,6 @@
 import { Link } from "react-router-dom";
 import { ArrowRight, Activity, DollarSign, TrendingUp, Users } from "lucide-react";
-import { Badge, Button, Card } from "@/components/ui";
+import { Badge, Card, buttonClass } from "@/components/ui";
 import { RequestRow } from "./RequestBits";
 import { BALANCE, REQUESTS, USAGE_14D, END_USERS } from "@/lib/mock-api";
 import { useOrg } from "@/lib/org";
@@ -60,11 +60,9 @@ export default function Overview() {
             <h2 className="font-display font-semibold">Recent requests</h2>
             <p className="text-sm text-muted">Everything that transited the account.</p>
           </div>
-          <Link to={withScope("/requests")}>
-            <Button variant="ghost" size="sm">
+          <Link to={withScope("/requests")} className={buttonClass({ variant: "ghost", size: "sm" })}>
               View all <ArrowRight className="h-4 w-4" />
-            </Button>
-          </Link>
+            </Link>
         </div>
         <div className="scrollbar-thin overflow-x-auto">
           <table className="w-full text-sm">

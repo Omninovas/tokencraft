@@ -87,7 +87,7 @@ function FixtureResult({ result }: { result: NonNullable<Trace["mock_result"]> }
       <p className="flex items-center gap-2 text-xs font-medium text-muted">
         <Icon className="h-4 w-4" aria-hidden />{modalityNames[result.kind]} fixture
       </p>
-      <p className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap break-words font-mono text-sm leading-6">{details}</p>
+      <p className="mt-3 max-h-96 overflow-auto whitespace-pre-wrap wrap-break-word font-mono text-sm leading-6">{details}</p>
     </div>
   );
 }

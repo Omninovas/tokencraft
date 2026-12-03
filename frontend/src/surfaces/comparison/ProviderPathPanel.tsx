@@ -29,7 +29,7 @@ export function ProviderPathPanel({ path, ...selection }: TraceSelection & { pat
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h4 className="flex items-center gap-2 text-sm font-bold"><Route className="h-4 w-4 text-brand" aria-hidden /> Execution path</h4>
         {path.attempts.length > 1 && path.admitted_offer_id && (
-          <p className="min-w-0 break-words text-xs text-muted">Admitted offer <code className="break-all">{path.admitted_offer_id}</code></p>
+          <p className="min-w-0 wrap-break-word text-xs text-muted">Admitted offer <code className="break-all">{path.admitted_offer_id}</code></p>
         )}
       </div>
       <ol className="grid min-w-0 gap-2 sm:grid-cols-2">
@@ -66,7 +66,7 @@ export function ProviderPathPanel({ path, ...selection }: TraceSelection & { pat
       {path.downstream && (
         <dl className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-md border border-dashed border-border px-2.5 py-2 text-xs">
           <dt className="font-medium">Inference provider</dt>
-          <dd className="min-w-0 break-words text-muted">
+          <dd className="min-w-0 wrap-break-word text-muted">
             {path.downstream.status === "reported" ? (
               <><span className="font-medium text-fg">{path.downstream.provider}</span> · Reported by upstream</>
             ) : path.downstream.status === "pending" ? "Awaiting upstream response" : "Undisclosed"}
@@ -98,7 +98,7 @@ function ComputeAttempts({ attempts, steps, selected, onSelect }: TraceSelection
                   <span className="min-w-0 font-semibold"><span className="text-muted">{step.name}</span> <code className="break-all">{selection.target}</code></span>
                   <span className="tc-debug-tone font-medium" data-tone={step.tone}>{step.status}</span>
                 </span>
-                <span className="block break-words text-muted">
+                <span className="block wrap-break-word text-muted">
                   <span className="sr-only">Cloud </span>{selection.cloud} · <span className="sr-only">Execution region </span>{selection.region} · <span className="sr-only">Zone </span>{selection.zone}
                 </span>
               </button>

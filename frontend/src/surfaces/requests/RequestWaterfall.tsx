@@ -3,7 +3,7 @@ import { useEffect, useId, useMemo, useRef, useState, type CSSProperties } from 
 import {
   AlertTriangle, ArrowUpLeft, Check, Circle, Clock3, Copy, Pause, Play, RefreshCw, Sparkles, X,
 } from "lucide-react";
-import { Button } from "@/components/ui";
+import { Button, Textarea } from "@/components/ui";
 import type { ProjectScope } from "@/lib/gateway";
 import {
   comparisonApi, errorMessage, type EvidenceStep, type EvidenceTone, type Trace, type TraceAnalysis, type TraceSnapshot,
@@ -284,7 +284,7 @@ function TraceView({ scope, snapshot, canAnalyze, loading, live, onRefresh }: {
         <p className="basis-full text-xs text-muted empty:hidden" role="status">{copyNotice}</p>
         {manualCopy?.revision === revision && <label className="basis-full text-xs">
           Clipboard unavailable. Copy the selected context.
-          <textarea className="mt-2 w-full rounded border border-border bg-surface2 p-2 font-mono"
+          <Textarea className="mt-2 font-mono"
             readOnly rows={5} ref={copyArea} value={manualCopy.text} />
         </label>}
       </div>
@@ -359,7 +359,7 @@ function TraceView({ scope, snapshot, canAnalyze, loading, live, onRefresh }: {
             <span className="tc-debug-tone text-xs font-semibold" data-tone={selected.tone}>{selected.status}</span>
           </div>
           <h4 ref={heading} tabIndex={-1} className="mt-2 text-lg font-bold tracking-tight">{selected.name}</h4>
-          <p className="mt-1 break-words font-mono text-xs text-muted">
+          <p className="mt-1 wrap-break-word font-mono text-xs text-muted">
             {selected.component} · +{durationLabel(Math.max(0, Date.parse(selected.started_at) - timing.start))}
           </p>
           {parent && <button type="button" onClick={() => select(parent.id, true)} className="mt-2 inline-flex items-center gap-1 text-left text-xs text-brand underline underline-offset-2">

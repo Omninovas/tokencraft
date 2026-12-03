@@ -4,6 +4,7 @@ import { API_BASE_URL } from "@/lib/api";
 import { authentication, contractVersion, operations, referenceGroups, resolveReference, type ReferenceOperation } from "./api-reference-data";
 import { methods, type Content, type Parameter, type ResponseSchema, type Schema } from "./api-schema-types";
 import "./docs.css";
+import { Select } from "@/components/ui";
 
 const sourceUrl = "https://github.com/storytold/tokencraft/blob/912c9d3ec7117966e84950e8acf2b97a303a77d0/";
 const contractUrl = import.meta.env.DEV ? API_BASE_URL.replace(/\/$/, "") + "/openapi.json" : "/docs/openapi.json";
@@ -68,10 +69,10 @@ function ReferenceIndex({ links }: { links: ReferenceLinks }) {
           <input type="search" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Method, path, or operation" />
         </label>
         <label>Category
-          <select value={group} onChange={(event) => setGroup(event.target.value)}>
+          <Select value={group} onValueChange={(value) => setGroup(value)}>
             <option value="">All categories</option>
             {referenceGroups.map((name) => <option key={name}>{name}</option>)}
-          </select>
+          </Select>
         </label>
       </div>
       <p className="api-reference-count" role="status">{matching.length} {matching.length === 1 ? "operation" : "operations"}</p>

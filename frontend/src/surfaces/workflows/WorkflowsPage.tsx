@@ -16,6 +16,7 @@ import { Runs, TestDialog } from "./Runs";
 import type { Capabilities, DraftInvocationInput, Graph, Workflow, WorkflowSummary } from "./types";
 import { useWorkflowTest } from "./useWorkflowTest";
 import "./workflows.css";
+import { Button } from "@/components/ui";
 
 const tabs = [["build", "Build", WorkflowIcon], ["runs", "Runs", ListChecks], ["endpoint", "Endpoint", Braces]] as const;
 type View = typeof tabs[number][0];
@@ -141,13 +142,13 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
       </div>
       <div className="wf-actions">
         <span className="wf-status">{dirty ? "Unsaved draft" : `Draft ${workflow.revision}`}</span>
-        <button className="wf-button" type="button" onClick={exportGraph}><Download size={15} /> Export</button>
-        <button className="wf-button" disabled={busy || !dirty && !pendingSave.current} type="button" onClick={() => void perform(save)}><Save size={15} /> Save draft</button>
-        <button className="wf-button" disabled={busy || test.pending || !graph.nodes.length} type="button" onClick={() => void perform(async (signal) => {
+        <Button variant="secondary" type="button" onClick={exportGraph}><Download size={15} /> Export</Button>
+        <Button variant="secondary" disabled={busy || !dirty && !pendingSave.current} type="button" onClick={() => void perform(save)}><Save size={15} /> Save draft</Button>
+        <Button variant="secondary" disabled={busy || test.pending || !graph.nodes.length} type="button" onClick={() => void perform(async (signal) => {
           if (await save(signal)) setModal("test");
-        })}><Play size={15} /> Test run</button>
-        {admin && <button className="wf-button wf-primary" disabled={busy || !graph.nodes.length} type="button"
-          onClick={() => void perform(async (signal) => { if (await save(signal)) setModal("publish"); })}><Upload size={15} /> Publish</button>}
+        })}><Play size={15} /> Test run</Button>
+        {admin && <Button disabled={busy || !graph.nodes.length} type="button"
+          onClick={() => void perform(async (signal) => { if (await save(signal)) setModal("publish"); })}><Upload size={15} /> Publish</Button>}
       </div>
     </header>
     <nav className="wf-tabs" aria-label="Workflow views">
@@ -164,8 +165,8 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
       )}</p>
       {test.error && <p role="alert" className="wf-error">{test.error}</p>}
       <div className="wf-actions">
-        <button className="wf-button" type="button" disabled={test.sending} onClick={test.recover}>Recover test receipt</button>
-        <button className="wf-button" type="button" disabled={test.sending} onClick={test.dismiss}>Dismiss recovery</button>
+        <Button variant="secondary" type="button" disabled={test.sending} onClick={test.recover}>Recover test receipt</Button>
+        <Button variant="secondary" type="button" disabled={test.sending} onClick={test.dismiss}>Dismiss recovery</Button>
       </div>
     </div>}
     {view === "build" && <Canvas workflowId={workflow.id} graph={graph} capabilities={capabilities} outputCatalog={outputCatalog}
@@ -194,13 +195,13 @@ function Editor({ scope, actor, initial, capabilities, admin, onBack }: {
       <div className="wf-stack">
         <p>Draft {workflow.revision} must have a successful test. New external requests will use the published version.</p>
         {error && <p role="alert" className="wf-error">{error}</p>}
-        <div className="wf-actions"><button type="button" className="wf-button wf-primary" disabled={busy} onClick={() => void perform(async (signal) => {
+        <div className="wf-actions"><Button type="button" disabled={busy} onClick={() => void perform(async (signal) => {
           const next = await workflowApi.publish(scope, workflow, signal);
           signal.throwIfAborted();
           setWorkflow(next);
           if (currentGraph.current === workflow.draft) edit(next.draft);
           setModal(undefined); openView("endpoint");
-        }, "Publication could not be confirmed. Retry Publish endpoint to check the result.")}>Publish endpoint</button></div>
+        }, "Publication could not be confirmed. Retry Publish endpoint to check the result.")}>Publish endpoint</Button></div>
       </div>
     </Dialog>}
   </div>;
@@ -286,14 +287,14 @@ function Library({ scope, actor, admin }: { scope: ProjectScope; actor: string; 
     <header className="wf-header wf-library-header">
       <div><h1>Workflows</h1><p className="wf-muted">Connect models and approved tools, then publish a private endpoint for your application.</p></div>
       {capabilities && <div className="wf-actions">
-        <button type="button" className="wf-button wf-primary" disabled={busy} onClick={async () => {
+        <Button type="button" disabled={busy} onClick={async () => {
           setBusy(true); setError("");
           try { await create({ ...EMPTY }); }
           catch (failure) { setError(errorMessage(failure)); }
           finally { setBusy(false); }
-        }}><Plus size={15} /> Create manually</button>
-        <button type="button" className="wf-button" disabled={busy} onClick={() => setImporting(true)}>Import JSON</button>
-        <button type="button" className="wf-button" onClick={() => setIntent(true)}><Sparkles size={15} /> Start with intent</button>
+        }}><Plus size={15} /> Create manually</Button>
+        <Button type="button" variant="secondary" disabled={busy} onClick={() => setImporting(true)}>Import JSON</Button>
+        <Button type="button" variant="secondary" onClick={() => setIntent(true)}><Sparkles size={15} /> Start with intent</Button>
       </div>}
     </header>
     <section className="wf-library-list">
@@ -330,7 +331,7 @@ function Library({ scope, actor, admin }: { scope: ProjectScope; actor: string; 
       }}>
         <label className="wf-field">Workflow JSON<input name="definition" type="file" accept="application/json,.json" required /></label>
         {error && <p role="alert" className="wf-error">{error}</p>}
-        <footer className="wf-actions"><button className="wf-button wf-primary" disabled={busy} type="submit">Import draft</button></footer>
+        <footer className="wf-actions"><Button disabled={busy} type="submit">Import draft</Button></footer>
       </form>
     </Dialog>}
   </div>;

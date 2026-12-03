@@ -118,7 +118,7 @@ export function ModelReviews({ slug }: { slug: string }) {
                 <span className="font-semibold text-fg">{review.rating} / 10</span>
                 <time dateTime={review.updated_at}>{new Date(review.updated_at).toLocaleDateString()}</time>
               </div>
-              <p className="whitespace-pre-wrap break-words text-sm">{review.review_text}</p>
+              <p className="whitespace-pre-wrap wrap-break-word text-sm">{review.review_text}</p>
             </li>
           ))}
         </ul>
@@ -194,7 +194,7 @@ function ReviewForm({ path, onChange }: { path: string; onChange: () => void }) 
     <form className="space-y-3 border-t border-border pt-4" onSubmit={save}>
       <label className="block max-w-44 space-y-1 text-sm font-medium">
         Your rating
-        <Select required value={rating} disabled={busy} onChange={(event) => setRating(event.target.value)}>
+        <Select required value={rating} disabled={busy} onValueChange={(value) => setRating(value)}>
           <option value="">Choose 1–10</option>
           {Array.from({ length: 10 }, (_, index) => index + 1).map((value) => <option key={value} value={value}>{value} / 10</option>)}
         </Select>
