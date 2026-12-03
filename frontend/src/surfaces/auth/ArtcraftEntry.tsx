@@ -32,16 +32,18 @@ function ArtcraftRedirect({ destination, notice, children }: {
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
 
     async function openArtcraft(prompt?: "login" | "create") {
-      const { enabled } = await api.artcraftAvailability(signal).catch((error: unknown) => {
-        if (error instanceof ApiError && error.status === 404) return { enabled: false };
-        throw error;
-      });
-      signal.throwIfAborted();
-      if (!enabled) {
+      try {
+        await startArtcraftSignIn(destination, false, { signal, prompt, replace: true });
+      } catch (error) {
+        if (!(error instanceof ApiError) || (error.status !== 404 && error.status !== 503)) throw error;
+        const { enabled } = await api.artcraftAvailability(signal).catch((failure: unknown) => {
+          if (failure instanceof ApiError && failure.status === 404) return { enabled: false };
+          throw failure;
+        });
+        signal.throwIfAborted();
+        if (enabled) throw error;
         setPhase("local");
-        return;
       }
-      await startArtcraftSignIn(destination, false, { signal, prompt, replace: true });
     }
 
     void openArtcraft(attempt.prompt).catch(() => {
@@ -52,7 +54,9 @@ function ArtcraftRedirect({ destination, notice, children }: {
 
   if (phase === "local") return children;
 
-  const recovery = !attempt || phase === "unavailable";
+  if (attempt && phase !== "unavailable") {
+    return <span className="sr-only" role="status">Loading sign-in</span>;
+  }
 
   function retry(prompt?: "login" | "create") {
     setPhase(null);
@@ -61,29 +65,23 @@ function ArtcraftRedirect({ destination, notice, children }: {
 
   return (
     <AuthCard
-      title={recovery ? "Sign-in didn’t complete" : "Sign in to TokenCraft"}
-      footer={recovery && (
+      title="Sign-in didn’t complete"
+      footer={
         <Link to={tokenCraftLoginPath(destination)} className="font-medium text-brand hover:underline">
           Use your original TokenCraft sign-in
         </Link>
-      )}
+      }
     >
-      {recovery ? (
-        <>
-          <p role="alert" className="text-sm text-muted">
-            {phase === "unavailable" ? "ArtCraft ID is temporarily unavailable. Try again." : notice}
-          </p>
-          <Button type="button" className="w-full" onClick={() => retry(notice ? "login" : undefined)}>
-            {notice ? "Try another sign-in method" : "Try again"}
-          </Button>
-          {notice && (
-            <Button type="button" variant="outline" className="w-full" onClick={() => retry("create")}>
-              Register a Craft account
-            </Button>
-          )}
-        </>
-      ) : (
-        <p role="status" className="text-sm text-muted">Opening ArtCraft ID…</p>
+      <p role="alert" className="text-sm text-muted">
+        {phase === "unavailable" ? "ArtCraft ID is temporarily unavailable. Try again." : notice}
+      </p>
+      <Button type="button" className="w-full" onClick={() => retry(notice ? "login" : undefined)}>
+        {notice ? "Try another sign-in method" : "Try again"}
+      </Button>
+      {notice && (
+        <Button type="button" variant="outline" className="w-full" onClick={() => retry("create")}>
+          Register a Craft account
+        </Button>
       )}
     </AuthCard>
   );

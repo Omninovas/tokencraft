@@ -11,7 +11,8 @@ async function mockIdentity(page: Page, enabled = true) {
   await page.route("**/v1/auth/craft", route => route.fulfill({ json: { enabled } }));
   await page.route("**/v1/auth/craft/start", route => {
     starts.push(route.request().postDataJSON());
-    return route.fulfill({ json: { authorization_url: authorizationUrl } });
+    return enabled ? route.fulfill({ json: { authorization_url: authorizationUrl } })
+      : route.fulfill({ status: 503, json: {} });
   });
   await page.route("https://auth.craft.test/**", route => route.fulfill({ body: "Craft sign-in" }));
   return starts;
@@ -27,8 +28,11 @@ async function expectHandoff(page: Page, starts: unknown[], prompt?: "login" | "
 for (const entry of ["/login", "/signup"]) {
   test(`${entry} takes the visitor directly to shared sign-in`, async ({ page }) => {
     const starts = await mockIdentity(page);
+    const availability = page.waitForRequest(request => new URL(request.url()).pathname === "/v1/auth/craft",
+      { timeout: 600 }).catch(() => undefined);
     await page.goto(`${entry}?${redirectQuery}`);
     await expectHandoff(page, starts);
+    expect(await availability).toBeUndefined();
   });
 }
 
@@ -72,5 +76,5 @@ test("the local signup form stays available when shared sign-in is disabled", as
   await page.goto(`/signup?${redirectQuery}`);
   await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Create account" })).toBeVisible();
-  expect(starts).toEqual([]);
+  expect(starts).toEqual([{ return_to: returnTo, link: false }]);
 });

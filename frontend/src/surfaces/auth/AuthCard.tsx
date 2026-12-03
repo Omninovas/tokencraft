@@ -46,9 +46,9 @@ export function SsoRow({ onSignedIn, destination, allowArtcraft = true }: {
   return (
     <div className="space-y-2">
       {artcraftEnabled && (
-        <Button type="button" variant="outline" className="w-full" disabled={busy}
+        <Button type="button" variant="outline" className="w-full" disabled={busy} aria-busy={busy}
           onClick={() => void continueWithArtcraft()}>
-          {busy ? "Opening ArtCraft ID…" : "Continue with ArtCraft ID"}
+          Continue with ArtCraft ID
         </Button>
       )}
       {error && <p role="alert" className="text-sm text-rose-500">{error}</p>}
