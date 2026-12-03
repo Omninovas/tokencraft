@@ -92,7 +92,7 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
                  console_route_revisions=None, console_html=CONSOLE_HTML, console_type="text/html; charset=utf-8",
                  release_headers=None, asset_responses=None, asset_digests=None, build_manifest=None,
                  separate_api=False, cross_origin_allowed=True, stamped_api_origin=None,
-                 static_preview=False, preview_headers=None):
+                 static_preview=False, preview_headers=None, gateway_revision=None):
     with ExitStack() as stack:
         servers = []
         for responses in (console_ready, gateway_ready):
@@ -106,7 +106,7 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
             server.static_preview = static_preview and not server.gateway_origin
             server.preview_headers = preview_headers or {}
             server.cors_origin = None
-            server.default_revision = revision
+            server.default_revision = gateway_revision if gateway_revision is not None else revision
             server.console_html = console_html
             server.console_type = console_type
             server.console_assets = {**CONSOLE_ASSETS, **(asset_responses or {})}
@@ -139,6 +139,9 @@ def release_gate(console_ready, gateway_ready, revision=REVISION, *, console_ses
             manifest.write_text(json.dumps(build_manifest), encoding="utf-8")
             args.append(str(manifest))
         environment = {**os.environ, "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}
+        environment.pop("TOKENCRAFT_GATEWAY_SOURCE_REVISION", None)
+        if gateway_revision is not None:
+            environment["TOKENCRAFT_GATEWAY_SOURCE_REVISION"] = gateway_revision
         observed = subprocess.run(args, env=environment, capture_output=True, text=True, timeout=15)
         return observed, [server.ready_calls for server in servers]
 
@@ -163,6 +166,19 @@ class HostedConsoleReadinessTest(unittest.TestCase):
                                        console_session_age="0")
         self.assertEqual(observed.returncode, 0, observed.stderr)
         self.assertEqual(calls, [1, 1])
+
+    def test_console_only_release_checks_the_pinned_gateway_and_current_console(self):
+        older_gateway = "b" * 40
+        build = {"source_revision": REVISION, "index_sha256": sha256(CONSOLE_HTML).hexdigest(),
+                 "assets_sha256": CONSOLE_DIGESTS}
+        pinned = [(True, {**self.fresh, "TokenCraft-Source-Revision": older_gateway})]
+        current = [(True, self.fresh)]
+        observed, _ = release_gate(pinned, pinned, build_manifest=build, gateway_revision=older_gateway)
+        self.assertEqual(observed.returncode, 0, observed.stdout + observed.stderr)
+
+        rejected, _ = release_gate(current, current, build_manifest=build, gateway_revision=older_gateway)
+        self.assertEqual(rejected.returncode, 1, rejected.stdout + rejected.stderr)
+        self.assertIn("FAIL gateway /ready", rejected.stderr)
 
     def test_rejects_cached_and_storable_ready_responses(self):
         for headers in ({**self.fresh, "Age": "30"}, {"TokenCraft-Source-Revision": REVISION}):

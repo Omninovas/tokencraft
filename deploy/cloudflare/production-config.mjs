@@ -1,14 +1,31 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { gatewayRoutes } from "./production-routes.mjs";
 
-const [image, revision] = process.argv.slice(2);
+const [image, revision, gatewayRevision = revision] = process.argv.slice(2);
 const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 if (!/^[a-f0-9]{32}$/.test(accountId ?? "") ||
     !/^[a-f0-9]{40}$/.test(revision ?? "") ||
+    !/^[a-f0-9]{40}$/.test(gatewayRevision ?? "") ||
     !image?.startsWith(`registry.cloudflare.com/${accountId}/tokencraft-gateway@sha256:`) ||
     !/@sha256:[a-f0-9]{64}$/.test(image)) {
   throw new Error("Set CLOUDFLARE_ACCOUNT_ID and pass the pinned gateway image and full source revision");
+}
+
+if (gatewayRevision !== revision) {
+  const changes = execFileSync("git", ["diff", "--name-only", "--no-renames", "-z", gatewayRevision, revision], {
+    cwd: fileURLToPath(new URL("../../", import.meta.url)),
+    encoding: "utf8",
+  }).split("\0").filter(Boolean);
+  const releaseFiles = new Set([
+    "deploy/cloudflare/production-config.mjs",
+    "scripts/smoke_hosted_console.sh",
+    "scripts/test_smoke_hosted_console.py",
+  ]);
+  if (changes.some((path) => !path.startsWith("frontend/") && !path.startsWith("docs/") && !releaseFiles.has(path))) {
+    throw new Error("Reuse a production gateway only for a console-only release");
+  }
 }
 
 const assets = new URL("../../frontend/dist/", import.meta.url);
@@ -28,7 +45,7 @@ console.log(JSON.stringify({
   preview_urls: false,
   vars: {
     CONSOLE_ORIGIN: "https://tokencraft-console.brandon-396.workers.dev",
-    SOURCE_REVISION: revision,
+    SOURCE_REVISION: gatewayRevision,
     TOKENCRAFT_ARTCRAFT_ISSUER: "https://auth.craft.ing/realms/artcraft",
     TOKENCRAFT_ARTCRAFT_CLIENT_ID: "craft-tokencraft",
   },

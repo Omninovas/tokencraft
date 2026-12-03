@@ -24,9 +24,14 @@ fi
 console=${1%/}
 gateway=${2%/}
 revision=${3:-}
+gateway_revision=${TOKENCRAFT_GATEWAY_SOURCE_REVISION:-$revision}
 expected_manifest=${4:-}
 if (( $# >= 3 )) && [[ ! "$revision" =~ ^[0-9a-f]{40}$ ]]; then
   echo "Use a full lowercase Git SHA for SOURCE_REVISION" >&2
+  exit 2
+fi
+if [[ "$gateway_revision" != "$revision" ]] && { (( static_preview || $# != 4 )) || [[ ! "$gateway_revision" =~ ^[a-f0-9]{40}$ ]]; }; then
+  echo "A distinct TOKENCRAFT_GATEWAY_SOURCE_REVISION requires a full Git SHA and a hosted build manifest." >&2
   exit 2
 fi
 if (( $# == 4 )) && ! jq -es --arg revision "$revision" --argjson preview "$static_preview" '
@@ -84,7 +89,7 @@ check_rate_limit_route() {
       "$target" "${status:-unavailable}" >&2
     return 1
   fi
-  if [[ -n "$revision" ]] && ! check_headers 401 "$revision" private <"$probe_headers"; then
+  if [[ -n "$gateway_revision" ]] && ! check_headers 401 "$gateway_revision" private <"$probe_headers"; then
     printf 'FAIL %s /v1/rate-limits must return a fresh, private denial from the expected source revision\n' "$target" >&2
     return 1
   fi
@@ -143,7 +148,7 @@ check_headers() {
 check_release_ready() {
   local origin=$1 target=$2
   if ! request application/json --fail --output "$probe_body" --dump-header - -- "$origin/ready" |
-    check_headers 200 "$revision" no-store ||
+    check_headers 200 "$gateway_revision" no-store ||
     ! jq -es 'length == 1 and .[0].ready == true' "$probe_body" >/dev/null; then
     printf 'FAIL %s /ready must return fresh, non-storable readiness for the expected source revision\n' "$target" >&2
     return 1
@@ -154,7 +159,7 @@ check_release_ready() {
 check_session_cache_policy() {
   local origin=$1 target=$2
   if ! request application/json --output /dev/null --dump-header - -- "$origin/v1/auth/me" |
-    check_headers 401 "$revision" private; then
+    check_headers 401 "$gateway_revision" private; then
     printf 'FAIL %s /v1/auth/me must return a fresh, private, non-storable 401 from the expected source revision\n' "$target" >&2
     return 1
   fi
@@ -316,9 +321,9 @@ else
   check "$console" console ready 'report the gateway ready' "" jq -es 'length == 1 and .[0].ready == true' || result=1
   check "$gateway" gateway ready 'report ready' "" jq -es 'length == 1 and .[0].ready == true' || result=1
 fi
-check "$gateway" gateway openapi.json 'match the release OpenAPI contract' "$revision" matches_contract || result=1
+check "$gateway" gateway openapi.json 'match the release OpenAPI contract' "$gateway_revision" matches_contract || result=1
 check "$console" console docs/openapi.json 'serve the release OpenAPI contract' "" matches_contract || result=1
-check "$gateway" gateway v1/schemas/primitives 'match the release connector primitive registry' "$revision" \
+check "$gateway" gateway v1/schemas/primitives 'match the release connector primitive registry' "$gateway_revision" \
   cmp -s "$primitives" - || result=1
 check "$console" console catalog/artcraft-v1.json 'match the release ArtCraft catalog bytes' "" \
   cmp -s "$root/catalog/artcraft-v1.json" - || result=1
@@ -327,7 +332,7 @@ if (( separate_api )); then
   check_separate_origin || result=1
 else
   check "$console" console openapi.json 'serve the release OpenAPI contract' "" matches_contract || result=1
-  check "$console" console v1/schemas/primitives 'proxy the release connector primitive registry' "$revision" \
+  check "$console" console v1/schemas/primitives 'proxy the release connector primitive registry' "$gateway_revision" \
     cmp -s "$primitives" - || result=1
   check_rate_limit_route "$console" console || result=1
 fi
