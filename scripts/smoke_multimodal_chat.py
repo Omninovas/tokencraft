@@ -116,7 +116,10 @@ class Fixture(BaseHTTPRequestHandler):
             }]})
             self.frame({"tool_calls": [{"index": 0, "function": {"arguments": "0}"}}]})
             self.frame({}, "tool_calls")
-        self.frame(None, usage=USAGE)
+        if has_tool_result and not structured:
+            self.frame({}, "stop", usage=USAGE)
+        else:
+            self.frame(None, usage=USAGE)
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
 

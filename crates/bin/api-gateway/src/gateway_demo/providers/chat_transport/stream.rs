@@ -137,6 +137,29 @@ struct Frame {
     error: Option<IgnoredAny>,
 }
 
+impl Frame {
+    fn is_usage_footer(&self, finished: Option<&str>) -> bool {
+        if finished.is_none() || self.error.is_some() || self.usage.is_none() {
+            return false;
+        }
+        // Some compatible endpoints repeat the finish marker in their usage footer.
+        match self.choices.as_slice() {
+            [] => true,
+            [choice] => {
+                let delta = &choice.delta.chat;
+                choice.index == 0
+                    && choice.finish_reason.as_deref() == finished
+                    && choice.delta.function_call.is_none()
+                    && delta.content.as_deref().is_none_or(str::is_empty)
+                    && delta.tool_calls.is_empty()
+                    && delta.images.is_empty()
+                    && delta.audio.is_none()
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Choice {
     index: u8,
@@ -238,8 +261,9 @@ impl Accumulator {
         if let Some(provider) = provider_label(frame.provider.as_ref().and_then(Value::as_str)) {
             self.provider = Some(provider.to_owned());
         }
+        let usage_footer = frame.is_usage_footer(self.finish_reason.as_deref());
         if let Some(usage) = frame.usage {
-            if frame.error.is_none() && frame.choices.is_empty() && self.finish_reason.is_some() && usage.cost.is_some() {
+            if usage_footer && usage.cost.is_some() {
                 match usage.billed_usd_nanos() {
                     Some(amount) if self.billed_usd_nanos.is_none_or(|previous| previous == amount) =>
                         self.billed_usd_nanos = Some(amount),
@@ -250,6 +274,9 @@ impl Accumulator {
         }
         if frame.error.is_some() {
             return Ok(false);
+        }
+        if usage_footer {
+            return Ok(true);
         }
         let [choice] = frame.choices.as_slice() else {
             return Ok(frame.choices.is_empty());
@@ -385,7 +412,30 @@ pub(in crate::gateway_demo) fn purpose(ordinal: i16) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::next_line;
+    use super::{next_line, Frame};
+    use serde_json::json;
+
+    #[test]
+    fn accepts_only_a_matching_empty_finish_marker_in_a_usage_footer() {
+        let mut footer = json!({
+            "id": "fixture-stream",
+            "choices": [{"index": 0, "finish_reason": "stop", "delta": {"role": "assistant", "content": null}}],
+            "usage": {"prompt_tokens": 8, "completion_tokens": 3},
+        });
+        let accepts = |value, finish| {
+            serde_json::from_value::<Frame>(value).unwrap().is_usage_footer(finish)
+        };
+        assert!(accepts(footer.clone(), Some("stop")));
+        assert!(!accepts(footer.clone(), Some("length")));
+        assert!(!accepts(footer.clone(), None));
+        footer["choices"][0]["delta"]["content"] = json!("extra text");
+        assert!(!accepts(footer.clone(), Some("stop")));
+        footer["choices"] = json!([]);
+        assert!(accepts(footer.clone(), Some("stop")));
+        footer["error"] = json!({"message": "fixture"});
+        assert!(!accepts(footer, Some("stop")));
+    }
+
 
     #[test]
     fn accepts_cr_lf_and_crlf_split_across_chunks() {
