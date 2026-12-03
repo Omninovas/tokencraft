@@ -366,7 +366,7 @@ function HistoryDate({ label, value }: { label: string; value: string }) {
 function ChatText({ label, text }: { label: string; text: string }) {
   return <div>
     <h4 className="mb-1 text-xs font-medium capitalize">{label}</h4>
-    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-surface2/60 p-3 font-mono text-xs leading-5 [overflow-wrap:anywhere]">{text}</pre>
+    <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-border bg-surface2/60 p-3 font-mono text-xs leading-5 wrap-anywhere">{text}</pre>
   </div>;
 }
 

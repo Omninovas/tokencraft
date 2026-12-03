@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 
 import { API_BASE_URL } from "@/lib/api";
 import { safeRedirectPath } from "@/lib/redirect";
+import { Input } from "@/components/ui";
 
 type Discovery = { resource: string };
 
@@ -64,7 +65,7 @@ export default function ConnectAgents() {
         <>
           <p>Add this server URL as a custom connector in ChatGPT or Claude. Sign in with your TokenCraft account and choose a project.</p>
           <label className="block text-sm font-semibold" htmlFor="mcp-url">MCP server URL</label>
-          <input id="mcp-url" className="w-full rounded border border-line bg-surface2 p-2 font-mono text-sm" value={discovery.resource} readOnly />
+          <Input id="mcp-url" className="font-mono" value={discovery.resource} readOnly />
           <a className="inline-block underline" href={`${API_BASE_URL}/mcp/oauth/connections`}>Manage agent connections</a>
         </>
       )}

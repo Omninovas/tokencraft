@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Bell, RefreshCw } from "lucide-react";
-import { Badge, Button, Card } from "@/components/ui";
+import { Badge, Button, Card, Select, Input } from "@/components/ui";
 import {
   api, ApiError, type AdminCostCase, type AdminCostDecision,
   type AdminCostHistory, type AdminCostPage, type AdminCostView, type CatalogRateVerificationView,
@@ -225,7 +225,7 @@ function CaseDetail({ row, reloadCases }: { row: AdminCostCase; reloadCases: () 
           {history.evidence.map((entry) => <li key={`evidence-${entry.revision}`}>
             Evidence {entry.revision} · {states[entry.state] ?? entry.state} · {usd(entry.amount_usd_nanos)}
           </li>)}
-          {history.reviews.map((review) => <li key={`review-${review.review_version}`} className="break-words">
+          {history.reviews.map((review) => <li key={`review-${review.review_version}`} className="wrap-break-word">
             Review {review.review_version} · {decisions[review.decision]} · {review.note}
             <span className="block text-xs text-muted">{review.actor_id} · {new Date(review.recorded_at).toLocaleString()}</span>
           </li>)}
@@ -240,14 +240,14 @@ function CaseDetail({ row, reloadCases }: { row: AdminCostCase; reloadCases: () 
       }}>
         <label className="grid gap-1 text-sm">
           Review action
-          <select className="rounded-md border border-border bg-bg p-2" value={decision}
-            onChange={(event) => setDecision(event.target.value as AdminCostDecision)}>
+          <Select className="rounded-md border border-border bg-bg p-2" value={decision}
+            onValueChange={(value) => setDecision(value as AdminCostDecision)}>
             {options.map((option) => <option key={option} value={option}>{decisions[option]}</option>)}
-          </select>
+          </Select>
         </label>
         <label className="grid flex-1 gap-1 text-sm">
           Review note
-          <input className="rounded-md border border-border bg-bg p-2" value={note} maxLength={500}
+          <Input value={note} maxLength={500}
             onChange={(event) => setNote(event.target.value)} required />
         </label>
         <Button size="sm" type="submit" disabled={saving || !note.trim()}>{saving ? "Saving…" : "Save review"}</Button>
@@ -301,7 +301,7 @@ function CatalogRateReview({ requestId }: { requestId: string }) {
       <Badge tone={view.verification?.active ? "green" : "amber"}>
         {view.verification?.active ? "Verified rate · estimated cost" : "Unverified catalog rate · estimated cost"}
       </Badge>
-      {view.verification && <p className="break-words text-xs text-muted">
+      {view.verification && <p className="wrap-break-word text-xs text-muted">
         {view.verification.evidence_ref} · Valid through {new Date(view.verification.valid_until).toLocaleString()}
       </p>}
       {!view.can_verify && <p className="text-xs text-muted">Verification is unavailable for this evidence or catalog revision.</p>}
@@ -321,18 +321,18 @@ function CatalogRateReview({ requestId }: { requestId: string }) {
       <div className="flex flex-wrap items-end gap-3">
         <label className="grid min-w-0 flex-1 gap-1 text-sm">
           Rate evidence reference
-          <input className="min-w-0 rounded-md border border-border bg-bg p-2"
+          <Input
             value={evidence} onChange={(event) => setEvidence(event.target.value)} maxLength={64} required />
         </label>
         <label className="grid gap-1 text-sm">
           Valid days
-          <input className="w-24 rounded-md border border-border bg-bg p-2" type="number" min={1} max={30}
+          <Input className="w-24" type="number" min={1} max={30}
             value={days} onChange={(event) => setDays(event.target.value)} required />
         </label>
       </div>
       <label className="grid gap-1 text-sm">
         Rate verification note
-        <input className="rounded-md border border-border bg-bg p-2"
+        <Input
           value={rationale} onChange={(event) => setRationale(event.target.value)} maxLength={500} required />
       </label>
       <div>

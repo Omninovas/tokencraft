@@ -264,7 +264,7 @@ export function RequestActivity({ scope, quote, promptMode, readOnly = false, ca
                 <button type="button" aria-pressed={item.id === requestId} className="flex min-w-0 flex-[1_1_12rem] items-center justify-between gap-2 rounded-md px-1 py-2 text-left hover:bg-surface2 focus-visible:outline-brand" onClick={() => openRequest(item.id)}>
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium" title={item.model}>{item.model}</span>
-                    <span className="mt-1 block break-words text-xs text-muted">
+                    <span className="mt-1 block wrap-break-word text-xs text-muted">
                       {[providerLabel(item.provider), item.app_ref, item.client_ref].filter(Boolean).join(" · ")}
                     </span>
                     <span className="mt-1 block text-xs text-muted">
@@ -363,9 +363,9 @@ function TraceDetail({ trace, scope, showWorkflow, showDataHandling, canceling, 
       {(requestedOutput || appliedOutput) && (
         <dl aria-label="Output settings" className="mt-3 grid gap-2 rounded-xl border border-border p-3 text-xs sm:grid-cols-2">
           <div><dt className="text-muted">Requested output</dt>
-            <dd className="mt-1 break-words">{requestedOutput || "No overrides"}</dd></div>
+            <dd className="mt-1 wrap-break-word">{requestedOutput || "No overrides"}</dd></div>
           <div><dt className="text-muted">Applied output</dt>
-            <dd className="mt-1 break-words">{appliedOutput || "No settings recorded"}</dd></div>
+            <dd className="mt-1 wrap-break-word">{appliedOutput || "No settings recorded"}</dd></div>
         </dl>
       )}
       {trace.correlation && (

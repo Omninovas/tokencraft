@@ -35,7 +35,7 @@
 .wf-studio h2 { font-size: 1.3rem; font-weight: 650; }
 .wf-studio h3 { font-size: 1rem; font-weight: 650; }
 .wf-studio h4 { font-weight: 650; }
-.wf-studio code, .wf-studio pre { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.wf-studio code, .wf-studio pre { font-family: var(--mono); }
 .wf-header { display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap; gap: .85rem 1rem; padding: 1.15rem 1.25rem; }
 .wf-header > div { min-width: 0; }
 .wf-header h1 { margin-bottom: .35rem; }
@@ -43,16 +43,7 @@
 .wf-title-field { display: block; }
 .wf-back { display: inline-flex; align-items: center; align-self: flex-start; gap: .4rem; color: var(--wf-muted); font-size: .75rem; }
 .wf-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
-.wf-button {
-  display: inline-flex; align-items: center; justify-content: center; gap: .35rem;
-  padding: .42rem .67rem; min-height: 2.1rem; border: 1px solid var(--wf-line);
-  background: var(--wf-paper); color: var(--wf-fg); font-weight: 600; font-size: .78rem; text-align: center;
-}
-.wf-button:hover:not(:disabled) { border-color: var(--wf-brand); }
-.wf-button:disabled { cursor: default; opacity: .55; }
-.wf-button.wf-primary { background: var(--wf-action); color: var(--wf-action-fg); border-color: var(--wf-action); }
-.wf-small { min-height: 1.85rem; padding: .3rem .48rem; font-size: .72rem; }
-.wf-button.wf-danger, .wf-error { color: var(--wf-failure); }
+.wf-error { color: var(--wf-failure); }
 .wf-icon-button { display: inline-grid; place-content: center; min-height: 2rem; min-width: 2rem; }
 .wf-icon-button:hover, .wf-option:hover { background: var(--wf-accent); }
 .wf-tabs { display: flex; flex-wrap: wrap; gap: .5rem 1.05rem; padding: 0 1.25rem; border-bottom: 1px solid var(--wf-line); }
@@ -114,7 +105,7 @@
 .wf-board-steps { display: grid; align-content: start; gap: .55rem; padding: .65rem; }
 .wf-board-spatial .wf-canvas-card { position: absolute; width: 188px; }
 .wf-connections { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
-.wf-connections path { fill: none; stroke: light-dark(#867660, #a8977f); stroke-width: 1.4; }
+.wf-connections path { fill: none; stroke: hsl(var(--line-strong)); stroke-width: 1.4; }
 .wf-connections path[data-outcome="true"] { stroke: light-dark(#378363, #7ccf9d); }
 .wf-connections path[data-outcome="false"] { stroke: light-dark(#963f72, #e797c8); }
 .wf-connections .wf-path-selected { stroke: var(--wf-brand); stroke-width: 2; }
@@ -187,8 +178,8 @@
 .wf-field { display: grid; gap: .25rem; min-width: 0; color: var(--wf-muted); font-size: .75rem; font-weight: 600; }
 .wf-studio :is(.wf-field input, .wf-field textarea, .wf-binding input:not([type="checkbox"]), .wf-binding select, .wf-binding textarea,
   .wf-control, .wf-output-edit select, .wf-inline-form input, .wf-canvas-footer input) {
-  color: var(--wf-fg); font-size: .8rem; font-weight: 400; background: var(--wf-paper);
-  border: 1px solid var(--wf-line); padding: .44rem .5rem; min-width: 0;
+  color: var(--wf-fg); font-size: .8rem; font-weight: 400; background: hsl(var(--sunken));
+  border: 1px solid hsl(var(--line-strong)); padding: .44rem .5rem; min-width: 0;
 }
 .wf-studio textarea { resize: vertical; }
 .wf-binding { display: grid; gap: .35rem; border: 1px solid var(--wf-line); padding: .45rem; min-width: 0; }
@@ -237,9 +228,9 @@
 .wf-dialog {
   margin: auto; width: min(34rem, calc(100% - 1.3rem)); max-height: calc(100dvh - 1.3rem);
   padding: 0; color: var(--wf-fg); background: var(--wf-paper); border: 1px solid var(--wf-line);
-  box-shadow: 0 20px 70px #24190c40; overflow: auto;
+  box-shadow: var(--pop); overflow: auto;
 }
-.wf-dialog::backdrop { background: #18130da0; }
+.wf-dialog::backdrop { background: hsl(var(--scrim) / 0.62); }
 .wf-dialog header { display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .65rem .9rem; border-bottom: 1px solid var(--wf-line); }
 .wf-dialog-body { padding: .9rem; }
 .wf-proposal { padding: .55rem; border: 1px solid var(--wf-line); }

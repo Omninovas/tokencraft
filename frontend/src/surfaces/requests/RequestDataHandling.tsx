@@ -49,9 +49,9 @@ export function RequestDataHandling({ scope: { account_id, project_id }, request
       ) : !quote ? <p role="status" className="mt-2 text-xs text-muted">Reading the saved route…</p>
         : !offer ? <p className="mt-2 text-xs text-muted">No admitted offer was recorded.</p> : (
           <dl className="mt-2 grid gap-3 text-xs sm:grid-cols-2">
-            <div><dt className="text-muted">Admitted provider</dt><dd className="mt-1 break-words">{providerLabel(offer.provider)}</dd></div>
-            <div><dt className="text-muted">Recorded input types</dt><dd className="mt-1 break-words">{[...inputKinds].join(", ") || "Unavailable"}</dd></div>
-            <div><dt className="text-muted">Declared processing regions</dt><dd className="mt-1 break-words">{processing_regions?.join(", ") || "Undeclared"}</dd></div>
+            <div><dt className="text-muted">Admitted provider</dt><dd className="mt-1 wrap-break-word">{providerLabel(offer.provider)}</dd></div>
+            <div><dt className="text-muted">Recorded input types</dt><dd className="mt-1 wrap-break-word">{[...inputKinds].join(", ") || "Unavailable"}</dd></div>
+            <div><dt className="text-muted">Declared processing regions</dt><dd className="mt-1 wrap-break-word">{processing_regions?.join(", ") || "Undeclared"}</dd></div>
             <div><dt className="text-muted">Declared maximum upstream retention</dt><dd className="mt-1">
               {retention_seconds === undefined ? "Undeclared" : `${retention_seconds.toLocaleString()} s`}
             </dd></div>

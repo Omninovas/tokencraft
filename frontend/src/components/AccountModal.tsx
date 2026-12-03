@@ -1,6 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { X } from "lucide-react";
-import { Button, Input, Label, Modal } from "@/components/ui";
+import { Button, Input, Label, Modal, CloseButton } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 
@@ -56,9 +55,7 @@ export function AccountModal({
             {reason ?? "You need an account to run generations."}
           </p>
         </div>
-        <button onClick={onClose} className="rounded-md p-1 text-muted transition hover:text-fg" aria-label="Close">
-          <X className="h-5 w-5" />
-        </button>
+        <CloseButton onClick={onClose} />
       </div>
 
       <form className="mt-5 space-y-4" onSubmit={submit}>

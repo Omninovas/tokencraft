@@ -34,7 +34,7 @@ export function ProviderOrder({ value, onChange, inheritLabel, providers, label 
   return (
     <div className="space-y-2">
       <label className="block space-y-1 text-sm font-medium">{label}
-        <Select value={mode} onChange={(event) => onChange({ ...value, mode: event.target.value as ProviderOrderValue["mode"] })}>
+        <Select value={mode} onValueChange={(next) => onChange({ ...value, mode: next as ProviderOrderValue["mode"] })}>
           <option value="inherit">{inheritLabel}</option>
           <option value="cheapest">Lowest estimated cost</option>
           {(available.length > 0 || order.length > 0) && <option value="ordered">Prioritize providers</option>}
@@ -62,7 +62,7 @@ export function ProviderOrder({ value, onChange, inheritLabel, providers, label 
             </li>
           ))}
         </ol>}
-        {available.length > 0 && <Select aria-label="Add preferred provider" value="" onChange={(event) => changeOrder([...order, event.target.value])}>
+        {available.length > 0 && <Select aria-label="Add preferred provider" value="" onValueChange={(value) => changeOrder([...order, value])}>
           <option value="" disabled>Add preferred provider</option>
           {available.map((provider) => <option key={provider} value={provider}>{providerLabel(provider)}</option>)}
         </Select>}

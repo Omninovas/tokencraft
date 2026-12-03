@@ -39,7 +39,6 @@ export function ModelPicker({ choices, selected, onChange }: {
       const showId = label !== model.model;
       return {
         value, label,
-        keywords: [model.model, creator?.provider ?? ""],
         icon: <ModelIcon model={creator} fallback={<Icon className="h-4 w-4" />}
           className={creator ? undefined : "border-brand/15 bg-brand/10 text-brand"} />,
         detail: (creator || showId) && (

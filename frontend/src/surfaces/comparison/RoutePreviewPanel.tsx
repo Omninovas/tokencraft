@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { GitCompareArrows, RefreshCw } from "lucide-react";
-import { Button, Input } from "@/components/ui";
+import { Button, Input, Checkbox } from "@/components/ui";
 import type { ProjectScope } from "@/lib/gateway";
 import { parseDollarCap } from "@/lib/routing-policy";
 import { comparisonApi, errorMessage, providerLabel, usd, type Quote, type RoutePreview } from "./api";
@@ -67,7 +67,7 @@ export function RoutePreviewPanel({ scope, requestId }: { scope: ProjectScope; r
               <Input name="cost-cap" className="mt-1" inputMode="decimal" maxLength={15} placeholder="Saved cap" />
             </label>
             <label className="flex items-center gap-2 pb-2 text-xs">
-              <input name="estimated-price" type="checkbox" className="h-4 w-4 accent-brand" />
+              <Checkbox name="estimated-price" />
               Use estimated price order
             </label>
           </fieldset>
@@ -117,7 +117,7 @@ function Decision({ title, quote }: { title: string; quote: Quote | null }) {
   return (
     <div className="min-w-0 space-y-2 rounded-md border border-border bg-surface2/50 p-3">
       <h5 className="text-xs font-semibold">{title}</h5>
-      {selected && <p className="break-words text-sm font-semibold">
+      {selected && <p className="wrap-break-word text-sm font-semibold">
         {providerLabel(selected.provider)} <code className="break-all text-xs font-normal text-muted">{selected.offer_id}</code>
       </p>}
       {quote && <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs">

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Check, Image as ImageIcon, Laptop, Loader2, Palette, RefreshCw, ShieldCheck, X } from "lucide-react";
-import { Badge, Button, Card, Input, Label } from "@/components/ui";
+import { Badge, Button, Card, Input, Label, Checkbox } from "@/components/ui";
 import { AvatarEditorModal } from "@/components/AvatarEditorModal";
 import { UserAvatar, userInitials } from "@/components/UserAvatar";
 import { api, ApiError, type ApiLoginMethods, type ApiSession } from "@/lib/api";
@@ -605,12 +605,7 @@ function ChangePasswordCard() {
         </div>
         <div className="sm:col-span-3">
           <label className="flex items-center gap-2 text-sm text-muted">
-            <input
-              type="checkbox"
-              checked={logoutOthers}
-              onChange={(e) => setLogoutOthers(e.target.checked)}
-              className="h-4 w-4 accent-[hsl(var(--brand))]"
-            />
+            <Checkbox checked={logoutOthers} onCheckedChange={setLogoutOthers} />
             Also sign out my other devices
           </label>
           <NoticeRow notice={notice} />

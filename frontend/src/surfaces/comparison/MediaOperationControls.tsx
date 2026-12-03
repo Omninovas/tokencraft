@@ -133,7 +133,7 @@ export function MediaOperationControls({ capabilities, kind, onKind, output, onO
 
   return <>
     {operations.length > 1 && <label className={labelClass}>Operation
-      <Select value={kind} onChange={(event) => onKind(event.target.value as OperationKind)}>
+      <Select value={kind} onValueChange={(value) => onKind(value as OperationKind)}>
         {operations.map((operation) => <option key={operation} value={operation}>{operationLabels[operation]}</option>)}
       </Select>
     </label>}
@@ -155,24 +155,24 @@ export function MediaOperationControls({ capabilities, kind, onKind, output, onO
         <summary className="cursor-pointer text-sm font-medium">Output settings</summary>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {formats.length > 0 && <label className={labelClass}>Format
-            <Select value={output.format ?? ""} onChange={(event) => onOutput({ ...output, format: (event.target.value || undefined) as OutputOptions["format"] })}>
+            <Select value={output.format ?? ""} onValueChange={(value) => onOutput({ ...output, format: (value || undefined) as OutputOptions["format"] })}>
               <option value="">Use default</option>{formats.map((format) => <option key={format} value={format}>{format.toUpperCase()}</option>)}
             </Select>
           </label>}
           {qualities.length > 0 && <label className={labelClass}>Quality
-            <Select value={output.quality ?? ""} onChange={(event) => onOutput({ ...output, quality: (event.target.value || undefined) as OutputOptions["quality"] })}>
+            <Select value={output.quality ?? ""} onValueChange={(value) => onOutput({ ...output, quality: (value || undefined) as OutputOptions["quality"] })}>
               <option value="">Use default</option>{qualities.map((quality) => <option key={quality}>{quality}</option>)}
             </Select>
           </label>}
           {dimensions.size > 0 && <label className={labelClass}>Dimensions
             <Select value={output.dimensions ? `${output.dimensions.width}x${output.dimensions.height}` : ""}
-              onChange={(event) => onOutput({ ...output, dimensions: dimensions.get(event.target.value) })}>
+              onValueChange={(value) => onOutput({ ...output, dimensions: dimensions.get(value) })}>
               <option value="">Use default</option>
               {[...dimensions].map(([size, { width, height }]) => <option key={size} value={size}>{width} × {height}</option>)}
             </Select>
           </label>}
           {styles.length > 0 && <label className={labelClass}>Style
-            <Select value={output.style ?? ""} onChange={(event) => onOutput({ ...output, style: event.target.value || undefined })}>
+            <Select value={output.style ?? ""} onValueChange={(value) => onOutput({ ...output, style: value || undefined })}>
               <option value="">Use default</option>{styles.map((style) => <option key={style} value={style}>{style.replaceAll("_", " ")}</option>)}
             </Select>
           </label>}

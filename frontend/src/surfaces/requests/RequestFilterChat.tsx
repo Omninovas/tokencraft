@@ -60,8 +60,8 @@ export function RequestFilterChat({ filters, providers, describe, onApply }: {
       <div className="space-y-2" role="log" aria-label="Filter conversation">
         {messages.map(({ question, reply }, index) => (
           <div key={index} className="space-y-1.5 text-xs">
-            <p className="ml-auto w-fit max-w-full break-words rounded-lg bg-brand/10 px-2.5 py-1.5">{question}</p>
-            <p className="break-words text-muted">
+            <p className="ml-auto w-fit max-w-full wrap-break-word rounded-lg bg-brand/10 px-2.5 py-1.5">{question}</p>
+            <p className="wrap-break-word text-muted">
               {!reply ? "Building filters…" : "error" in reply ? reply.error
                 : <><span className="font-semibold text-fg">{reply.engine === "ai" ? "AI proposal" : "On-device filter preview"}</span> · {describe(reply.filters)}</>}
             </p>

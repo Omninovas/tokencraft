@@ -182,7 +182,7 @@
 
 .tc-debug-elapsed {
   color: hsl(var(--muted));
-  font-family: ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 0.65rem;
   text-align: end;
   white-space: nowrap;
@@ -227,7 +227,7 @@
 }
 
 .tc-debug-fields dt { color: hsl(var(--muted)); }
-.tc-debug-fields dd { font-family: ui-monospace, monospace; }
+.tc-debug-fields dd { font-family: var(--mono); }
 
 .tc-debug-footer {
   padding: 0.6rem 1rem;

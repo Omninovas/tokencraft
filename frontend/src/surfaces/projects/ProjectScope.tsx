@@ -86,7 +86,7 @@ export function ProjectPicker({ compact = false }: { compact?: boolean }) {
   return (
     <label className="block min-w-0 max-w-xs space-y-1 text-xs font-medium text-muted">
       Project
-      <Select value={value} disabled={loading} onChange={(event) => select(event.target.value)}>
+      <Select value={value} disabled={loading} onValueChange={(value) => select(value)}>
         {!project && <option value="" disabled>{placeholder}</option>}
         {options.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
       </Select>

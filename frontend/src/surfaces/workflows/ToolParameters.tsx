@@ -1,5 +1,6 @@
 import { nextId, pruneUnusedToolInputs, updateStep } from "./editor";
 import type { Graph, Scalar, Step, ToolOperation, ToolParameter, ToolStep } from "./types";
+import { Select, Button } from "@/components/ui";
 
 function numericMinimum(parameter: Exclude<ToolParameter, { type: "string" }>) {
   const stride = parameter.multipleOf ?? 1;
@@ -19,13 +20,13 @@ export function ToolParameterInput({ parameter, value, defaultValue, onChange, n
   label?: string;
   required?: boolean;
 }) {
-  const selection = onChange ? { value: value ?? "" } : { defaultValue: defaultValue ?? "" };
+  const selection = onChange ? { value: String(value ?? "") } : { defaultValue: String(defaultValue ?? "") };
   if (parameter.type === "string") {
-    return <select {...selection} name={name} aria-label={label} required={required} onChange={(event) =>
-      onChange?.(event.target.value || undefined)}>
+    return <Select {...selection} name={name} aria-label={label} required={required} onValueChange={(value) =>
+      onChange?.(value || undefined)}>
       <option value="">{parameter.default ?? "Choose a value"}</option>
       {parameter.enum.map((item) => <option key={item} value={item}>{item}</option>)}
-    </select>;
+    </Select>;
   }
   return <input {...selection} name={name} aria-label={label} required={required} type="number"
     min={numericMinimum(parameter)} max={parameter.maximum}
@@ -76,13 +77,13 @@ export function ToolParameters({ graph, step, tool, operation, onChange }: {
         <legend>{label}{required ? " (required)" : ""}</legend>
         {input ? <>
           <small>Request input <code>{input}</code></small>
-          <button type="button" className="wf-button wf-small" onClick={() =>
-            fixedParameter(name, field?.kind === "parameter" ? field.default ?? undefined : undefined)}>Use fixed value</button>
+          <Button type="button" variant="secondary" size="sm" onClick={() =>
+            fixedParameter(name, field?.kind === "parameter" ? field.default ?? undefined : undefined)}>Use fixed value</Button>
         </> : <>
           <ToolParameterInput parameter={parameter} value={tool.parameters[name]} label={label}
             onChange={(value) => fixedParameter(name, value)} required={required} />
-          <button type="button" className="wf-button wf-small" disabled={Object.keys(graph.inputs).length >= 24}
-            onClick={() => exposeParameter(name, parameter)}>Expose as request input</button>
+          <Button type="button" variant="secondary" size="sm" disabled={Object.keys(graph.inputs).length >= 24}
+            onClick={() => exposeParameter(name, parameter)}>Expose as request input</Button>
         </>}
       </fieldset>;
     })}

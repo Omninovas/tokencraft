@@ -73,7 +73,7 @@ export default function Requests() {
       </header>
 
       <div className="flex flex-wrap items-center gap-3">
-        <Select value={model} onChange={(e) => setModel(e.target.value)}>
+        <Select value={model} onValueChange={(value) => setModel(value)}>
           <option value="all">All models</option>
           {LIVE_MODELS.map((m) => (
             <option key={m.slug} value={m.slug}>

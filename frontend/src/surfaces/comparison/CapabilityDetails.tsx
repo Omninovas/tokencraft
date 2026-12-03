@@ -44,11 +44,11 @@ export function CapabilityDetails({ capability, compact = false }: {
   ];
   const listedOutputs = outputDetails.filter(([, values]) => values?.length);
   if (!assetRules.length && !listedOutputs.length) {
-    return summary ? <p className="break-words">{summary}</p> : null;
+    return summary ? <p className="wrap-break-word">{summary}</p> : null;
   }
   return (
     <details>
-      <summary className="cursor-pointer break-words rounded-sm hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+      <summary className="cursor-pointer wrap-break-word rounded-sm hover:text-fg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand">
         {summary || "Capability details"}
       </summary>
       <dl className="mt-2 space-y-1 border-l border-border pl-2 text-xs leading-relaxed">
@@ -65,14 +65,14 @@ export function CapabilityDetails({ capability, compact = false }: {
           return (
             <div key={role}>
               <dt className="inline font-medium capitalize text-fg">{label}</dt>{" "}
-              <dd className="inline break-words">{limits.join(" · ")}</dd>
+              <dd className="inline wrap-break-word">{limits.join(" · ")}</dd>
             </div>
           );
         })}
         {listedOutputs.map(([label, values]) => (
           <div key={label}>
             <dt className="inline font-medium text-fg">{label}</dt>{" "}
-            <dd className="inline break-words">{values?.join(", ")}</dd>
+            <dd className="inline wrap-break-word">{values?.join(", ")}</dd>
           </div>
         ))}
       </dl>

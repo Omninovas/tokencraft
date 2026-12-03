@@ -1,12 +1,22 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, AudioLines, Box, Check, ChevronDown, Database, GitBranch, Github, Globe, Image, KeyRound, ListTree, MessageSquare, Pause, Play, Terminal, Video, type LucideIcon } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Container } from "@/components/ui";
+import { Container, LogoMark, buttonClass } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { staticPreview } from "@/lib/gateway";
 import { getStartedPath } from "@/lib/onboarding";
 import { useTheme } from "@/lib/theme";
 import "./landing.css";
+
+// three.js loads only when the hero can draw it.
+const PrismScene = lazy(() => import("./PrismScene"));
+const canDraw3d = () => {
+  try { return Boolean(document.createElement("canvas").getContext("webgl2")); } catch { return false; }
+};
+
+// The page's calls to action: the shared buttons at their large size.
+const solidCta = buttonClass({ size: "lg" }, "landing-button");
+const outlineCta = buttonClass({ variant: "outline", size: "lg" }, "landing-button");
 
 const catalogLinks = [
   { icon: MessageSquare, title: "Language", body: "Chat, reasoning and text generation.", to: "/models?modality=chat" },
@@ -87,9 +97,10 @@ export default function Landing() {
   const agent = getStartedPath(Boolean(user), true);
   const page = useRef<HTMLDivElement>(null);
   const [prismPaused, setPrismPaused] = useState(false);
-  const prismImage = mode === "dark"
-    ? "/brand/tokencraft-hero-centered-prism.webp"
-    : "/brand/tokencraft-hero-centered-prism-light.webp";
+  const [heroInView, setHeroInView] = useState(true);
+  const [webgl] = useState(canDraw3d);
+  // The art holds still for people who ask for less motion, and on phones.
+  const [stillMotion] = useState(() => window.matchMedia("(prefers-reduced-motion: reduce), (width < 48rem)").matches);
   const prismAction = prismPaused ? "Resume prism animation" : "Pause prism animation";
   const PrismIcon = prismPaused ? Play : Pause;
 
@@ -98,14 +109,10 @@ export default function Landing() {
     if (!root || !("IntersectionObserver" in window)) return;
 
     const heroArt = root.querySelector(".landing-hero-art");
-    const updateTabVisibility = () => {
-      heroArt?.toggleAttribute("data-tab-hidden", document.hidden);
-    };
-
     const observer = new IntersectionObserver((entries) => {
       for (const entry of entries) {
         if (entry.target === heroArt) {
-          heroArt.toggleAttribute("data-in-view", entry.isIntersecting);
+          setHeroInView(entry.isIntersecting);
           continue;
         }
         if (!entry.isIntersecting) continue;
@@ -114,18 +121,10 @@ export default function Landing() {
       }
     }, { rootMargin: "0px 0px -6% 0px" });
 
-    if (heroArt) {
-      heroArt.setAttribute("data-motion-observed", "");
-      observer.observe(heroArt);
-      updateTabVisibility();
-      document.addEventListener("visibilitychange", updateTabVisibility);
-    }
+    if (heroArt) observer.observe(heroArt);
     root.querySelectorAll(".landing-reveal:not([data-visible])").forEach((element) => observer.observe(element));
-    return () => {
-      observer.disconnect();
-      document.removeEventListener("visibilitychange", updateTabVisibility);
-    };
-  }, [prismImage]);
+    return () => observer.disconnect();
+  }, []);
 
   return (
     <div className="landing-page" ref={page}>
@@ -138,45 +137,37 @@ export default function Landing() {
           </p>
           <div className="landing-actions">
             {staticPreview ? (
-              <Link to="/docs" className="landing-button landing-button-solid">Read the docs</Link>
-            ) : <Link to={start} className="landing-button landing-button-solid"><KeyRound size={18} aria-hidden /> Get API key</Link>}
-            <Link to="/models" className="landing-button landing-button-outline">Explore models</Link>
+              <Link to="/docs" className={solidCta}>Read the docs</Link>
+            ) : <Link to={start} className={solidCta}><KeyRound size={18} aria-hidden /> Get API key</Link>}
+            <Link to="/models" className={outlineCta}>Explore models</Link>
           </div>
         </Container>
-        <div
-          key={prismImage}
-          className="landing-hero-art"
-          data-motion-paused={prismPaused ? "" : undefined}
-        >
-          <img
-            className="landing-hero-image"
-            src={prismImage}
-            alt="A centered diamond prism in a square amber-glass frame fans one beam into four copper rays."
-            width={1536}
-            height={1024}
-            fetchPriority="high"
-            onLoad={(event) => { event.currentTarget.parentElement?.setAttribute("data-loaded", ""); }}
-          />
-          <div className="landing-prism-flow" aria-hidden="true">
-            <span className="landing-prism-glow" />
-            <span className="landing-prism-halo landing-prism-halo-inlet" />
-            <span className="landing-prism-halo landing-prism-halo-outlet" />
-            <span className="landing-prism-fleck landing-prism-inlet" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-upper" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-upper-inner" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-lower-inner" />
-            <span className="landing-prism-fleck landing-prism-outlet landing-prism-outlet-lower" />
-          </div>
+        <div className="landing-hero-art">
+          {webgl ? (
+            <Suspense fallback={null}>
+              <PrismScene light={mode !== "dark"} running={!stillMotion && !prismPaused && heroInView} />
+            </Suspense>
+          ) : (
+            <img
+              className="landing-hero-image"
+              src={mode === "dark" ? "/brand/tokencraft-hero-centered-prism.webp" : "/brand/tokencraft-hero-centered-prism-light.webp"}
+              alt="A centered diamond prism in a square glass frame fans one beam into four rays."
+              width={1536}
+              height={1024}
+            />
+          )}
         </div>
-        <button
-          className="landing-prism-toggle"
-          type="button"
-          aria-label={prismAction}
-          title={prismAction}
-          onClick={() => setPrismPaused((paused) => !paused)}
-        >
-          <PrismIcon size={17} strokeWidth={1.85} aria-hidden />
-        </button>
+        {webgl && !stillMotion && (
+          <button
+            className="landing-prism-toggle"
+            type="button"
+            aria-label={prismAction}
+            title={prismAction}
+            onClick={() => setPrismPaused((paused) => !paused)}
+          >
+            <PrismIcon size={17} strokeWidth={1.85} aria-hidden />
+          </button>
+        )}
       </section>
 
       <section id="how-routing-works" className="landing-section" aria-labelledby="landing-routing-title">
@@ -200,7 +191,7 @@ export default function Landing() {
               <h2 id="landing-catalog-title" className="landing-heading">Many models. One place.</h2>
               <p className="landing-lede">Browse by what you’re making, then compare model capabilities and recorded outputs.</p>
             </div>
-            <Link to="/models" className="landing-button landing-button-outline">Browse all models</Link>
+            <Link to="/models" className={outlineCta}>Browse all models</Link>
           </div>
           <ul className="landing-catalog-grid landing-reveal">
             {catalogLinks.map(({ icon: Icon, title, body, to }) => (
@@ -226,7 +217,7 @@ export default function Landing() {
               <h2 id="landing-open-source-title">The best part? It’s open source.</h2>
               <p>Read the gateway code, see how it routes requests, and run TokenCraft on your own infrastructure.</p>
             </div>
-            <a className="landing-button landing-button-outline" href="https://github.com/storytold/tokencraft">View on GitHub</a>
+            <a className={outlineCta} href="https://github.com/storytold/tokencraft">View on GitHub</a>
           </div>
         </Container>
       </section>
@@ -252,8 +243,8 @@ export default function Landing() {
               <p>Get an API key for your app or connect the agent you already use.</p>
             </div>
             <div className="landing-actions">
-              <Link to={start} className="landing-button landing-button-solid"><KeyRound size={17} aria-hidden /> Get API key</Link>
-              <Link to={agent} className="landing-button landing-button-outline"><Terminal size={18} aria-hidden /> Use your agent</Link>
+              <Link to={start} className={solidCta}><KeyRound size={17} aria-hidden /> Get API key</Link>
+              <Link to={agent} className={outlineCta}><Terminal size={18} aria-hidden /> Use your agent</Link>
             </div>
           </div>}
         </Container>
@@ -300,7 +291,7 @@ function RoutingExplorer() {
               <div><p>Your request</p><strong>{example.request}</strong><p>{example.settings}</p></div>
             </div>
             <div className="landing-request landing-gateway-node">
-              <img src="/brand/tokencraft-mark.png" width={42} height={42} alt="" loading="lazy" />
+              <LogoMark />
               <div><strong>TokenCraft</strong><p>One API across providers</p></div>
             </div>
           </div>

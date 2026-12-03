@@ -30,7 +30,7 @@ export default function Organization({ routing = false }: { routing?: boolean })
 
   return (
     <div className="max-w-3xl space-y-8">
-      <h1 className="break-words font-display text-3xl font-bold tracking-tight">{accountDisplayName(current)}</h1>
+      <h1 className="wrap-break-word font-display text-3xl font-bold tracking-tight">{accountDisplayName(current)}</h1>
       {canManageRouting && (
         <nav aria-label="Organization sections" className="flex flex-wrap gap-2 border-b border-border pb-2">
           <NavLink end className={sectionLink} to={withScope("/organization")}>General and members</NavLink>
@@ -241,7 +241,7 @@ function InviteCard({ accountId, onInvited }: { accountId: string; onInvited: ()
         </div>
         <div>
           <Label>Role</Label>
-          <Select value={role} onChange={(e) => setRole(e.target.value as "admin" | "member")}>
+          <Select value={role} onValueChange={(value) => setRole(value as "admin" | "member")}>
             <option value="member">Member</option>
             <option value="admin">Admin</option>
           </Select>

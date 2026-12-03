@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { SlidersHorizontal } from "lucide-react";
-import { Button, Card, Container, Input, Select } from "@/components/ui";
+import { Button, Card, Container, Input, Select, Checkbox } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { useOrg } from "@/lib/org";
 import { type ProjectScope, withProject } from "@/lib/gateway";
@@ -48,7 +48,7 @@ export default function ComparisonPage() {
   return (
     <Container className="space-y-5 px-0 sm:px-0">
       <section className="border-b border-border pb-6 sm:pb-8">
-        <h1 className="font-display text-4xl font-extrabold tracking-[-0.05em] sm:text-6xl">Compare model routes</h1>
+        <h1 className="font-display text-4xl font-extrabold tracking-tighter sm:text-6xl">Compare model routes</h1>
         <p className="mt-3 max-w-xl text-base leading-7 text-muted">See which routes meet your requirements and what each would cost. Run a request to inspect the selected route.</p>
       </section>
       <ComparisonWorkspace />
@@ -207,8 +207,8 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
           <h2 className="mb-5 flex items-center gap-2 text-lg font-semibold"><SlidersHorizontal className="h-4 w-4 text-brand" aria-hidden /> Request settings</h2>
           <div className="space-y-4">
             <label className={labelClass}>Model
-              <Select value={selected?.[0] ?? ""} disabled={!models.length} onChange={(event) => {
-                setModelChoice(event.target.value);
+              <Select value={selected?.[0] ?? ""} disabled={!models.length} onValueChange={(value) => {
+                setModelChoice(value);
                 setVideoAspectRatio(null);
                 resetOperation();
               }}>
@@ -230,7 +230,7 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
               </div>
             )}
             {preset && <label className={labelClass}>{presetLabels[preset[1].kind]}
-              <Select value={preset[0]} onChange={(event) => { setPresetChoice(event.target.value); setVideoAspectRatio(null); }}>
+              <Select value={preset[0]} onValueChange={(value) => { setPresetChoice(value); setVideoAspectRatio(null); }}>
                 {presets.map(([label]) => <option key={label}>{label}</option>)}
               </Select>
             </label>}
@@ -238,7 +238,7 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
               invalid={invalidRatio} onChange={setVideoAspectRatio} />}
             {hasRatio && (scope ? <>
               <label className={labelClass}>Ratio matching
-                <Select value={matchingMode} onChange={(event) => setMatchingMode(event.target.value)}>
+                <Select value={matchingMode} onValueChange={(value) => setMatchingMode(value)}>
                   <option value="default">Use project policy</option>
                   <option value="exact">Exact ratio</option>
                   <option value="nearby">Allow a nearby ratio</option>
@@ -249,7 +249,7 @@ function ComparisonForm({ scope, clientRef, quoteEnabled, children }: {
               </label>}
             </> : (
               <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-border bg-surface2/40 p-3 text-sm">
-                <input type="checkbox" className="mt-1 h-4 w-4 accent-brand" checked={matchingMode === "nearby"} onChange={(event) => setMatchingMode(event.target.checked ? "nearby" : "default")} />
+                <Checkbox className="mt-0.5" checked={matchingMode === "nearby"} onCheckedChange={(checked) => setMatchingMode(checked ? "nearby" : "default")} />
                 <span><span className="block font-medium">Allow a nearby ratio</span><span className="mt-0.5 block text-xs text-muted">Up to 8% difference with the same orientation.</span></span>
               </label>
             ))}

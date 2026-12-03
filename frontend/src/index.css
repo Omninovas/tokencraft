@@ -1,24 +1,129 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+@import "@fontsource-variable/figtree";
+@import "@fontsource-variable/jetbrains-mono";
 
+/* Each surface (marketing, console) picks light or dark on its own wrapper; html carries it too for popups in portals. */
+@custom-variant dark (&:is(.dark *, .dark));
+/* Touch screens: the pointer is a finger, so controls grow to 40px. */
+@custom-variant touch (@media (pointer: coarse));
+
+/*
+ * Design tokens. Corners are square, type is Figtree with JetBrains Mono for labels and code, and every page uses
+ * one spacing scale. Colours are HSL triples (see :root) so plain CSS can also write hsl(var(--brand) / 0.2).
+ */
+@theme inline {
+  --radius-*: initial;
+  --radius-full: 9999px;
+
+  --color-bg: hsl(var(--bg));
+  --color-surface: hsl(var(--surface));
+  --color-surface2: hsl(var(--surface-2));
+  --color-raised: hsl(var(--raised));
+  --color-sunken: hsl(var(--sunken));
+  --color-fg: hsl(var(--fg));
+  --color-muted: hsl(var(--muted));
+  --color-faint: hsl(var(--faint));
+  --color-border: hsl(var(--border));
+  --color-line-strong: hsl(var(--line-strong));
+  --color-hover: hsl(var(--fg) / 0.05);
+  --color-active: hsl(var(--fg) / 0.09);
+  --color-brand: hsl(var(--brand));
+  --color-brand2: hsl(var(--brand-2));
+  --color-brand-fill: hsl(var(--brand-fill));
+  --color-brand-hover: hsl(var(--brand-hover));
+  --color-brand-fg: hsl(var(--brand-fg));
+  --color-accent: hsl(var(--accent));
+  --color-scrim: hsl(var(--scrim) / 0.62);
+
+  --font-sans: var(--body);
+  --font-display: var(--body);
+  --font-mono: var(--mono);
+
+  --spacing-gutter: var(--gutter);
+  --spacing-page: var(--space-page);
+  --spacing-title: var(--space-title);
+  --spacing-section: var(--space-section);
+  --spacing-heading: var(--space-heading);
+  --spacing-list: var(--space-grid);
+  --spacing-card: var(--space-card);
+  --spacing-panel: var(--space-panel);
+  --spacing-control: 2rem;
+  --spacing-control-sm: 1.75rem;
+  --spacing-control-lg: 2.75rem;
+  --spacing-control-touch: 2.5rem;
+
+  --shadow-glow: 0 0 0 1px hsl(var(--brand) / 0.25), 0 12px 28px -16px rgb(0 0 0 / 0.35);
+  --shadow-pop: var(--pop);
+
+  --ease-standard: var(--ease);
+  --default-transition-duration: 120ms;
+  --default-transition-timing-function: var(--ease);
+
+  --animate-fade-up: fade-up 0.5s var(--ease) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-spin: spin 0.8s linear infinite;
+}
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(8px); }
+}
+@keyframes shimmer {
+  50% { opacity: 0.55; }
+}
+
+/* The micro-label voice: mono, uppercase, letter-spaced. Buttons, badges, tabs and eyebrows. */
+@utility hud {
+  font: 500 0.6875rem/1rem var(--mono);
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+/* A page's column: up to 1280px, inside the gutter. */
+@utility container-page {
+  width: min(100% - var(--gutter) * 2, 1280px);
+  margin-inline: auto;
+}
+/* A focused field: brand border and a soft ring instead of the outline. Use as focus-visible:field-focus. */
+@utility field-focus {
+  border-color: hsl(var(--brand));
+  outline: 0;
+  box-shadow: 0 0 0 3px hsl(var(--brand) / 0.18);
+}
+@utility duration-fast { --tw-duration: 100ms; transition-duration: 100ms; }
+@utility duration-base { --tw-duration: 150ms; transition-duration: 150ms; }
+@utility duration-slow { --tw-duration: 180ms; transition-duration: 180ms; }
+
+/* Declared on both so each resolves against its own theme. */
 :root,
 .dark {
   --action: var(--fg);
   --action-fg: var(--bg);
 }
 
-/* Color roles shared by the public site and console. */
+/*
+ * Colour roles shared by the public site and the console. Neutrals lean slightly cool toward the teal brand.
+ * bg is the page, surface a card, surface-2 a well or tab strip, sunken a field, raised a popup.
+ * brand is teal text and lines; brand-fill is the primary button with brand-fg on it.
+ */
 :root {
-  --bg: 40 12% 95%;
-  --surface: 40 20% 98%;
-  --surface-2: 40 10% 90%;
-  --fg: 30 5% 10%;
-  --muted: 32 5% 34%;
-  --border: 39 8% 80%;
-  --brand: 19 83% 32%;
-  --brand-2: 22 73% 43%;
-  --accent: 46 89% 56%;
+  color-scheme: light;
+  --bg: 180 9% 96%;
+  --surface: 0 0% 100%;
+  --surface-2: 185 10% 91%;
+  --raised: 0 0% 100%;
+  --sunken: 185 12% 94%;
+  --fg: 200 14% 10%;
+  --muted: 200 7% 33%;
+  --faint: 200 5% 42%;
+  --border: 190 10% 83%;
+  --line-strong: 192 9% 70%;
+  --brand: 176 82% 24%;
+  --brand-2: 186 72% 30%;
+  --brand-fill: 176 82% 26%;
+  --brand-hover: 176 84% 21%;
+  --brand-fg: 0 0% 100%;
+  --accent: 42 92% 54%;
+  --scrim: 200 20% 8%;
+  --pop: 0 12px 32px -8px rgb(16 28 30 / 0.18), 0 2px 8px -2px rgb(16 28 30 / 0.1);
 
   /* code syntax tokens (light) */
   --code-comment: 240 6% 50%;
@@ -33,15 +138,25 @@
 }
 
 .dark {
-  --bg: 225 7% 9%;
-  --surface: 225 6% 12%;
-  --surface-2: 225 5% 17%;
-  --fg: 40 12% 94%;
-  --muted: 36 6% 72%;
-  --border: 225 4% 27%;
-  --brand: 23 87% 69%;
-  --brand-2: 32 82% 61%;
-  --accent: 45 73% 55%;
+  color-scheme: dark;
+  --bg: 200 9% 9%;
+  --surface: 200 8% 12%;
+  --surface-2: 200 7% 16%;
+  --raised: 200 7% 15%;
+  --sunken: 200 10% 7%;
+  --fg: 180 10% 95%;
+  --muted: 190 6% 72%;
+  --faint: 192 5% 58%;
+  --border: 195 7% 22%;
+  --line-strong: 194 7% 31%;
+  --brand: 170 66% 56%;
+  --brand-2: 182 62% 52%;
+  --brand-fill: 170 72% 47%;
+  --brand-hover: 170 70% 56%;
+  --brand-fg: 180 60% 6%;
+  --accent: 42 82% 58%;
+  --scrim: 200 20% 4%;
+  --pop: 0 12px 32px -8px rgb(0 0 0 / 0.55), 0 2px 8px -2px rgb(0 0 0 / 0.35);
 
   /* code syntax tokens (dark) */
   --code-comment: 250 10% 55%;
@@ -55,11 +170,56 @@
   --code-variable: 26 92% 70%;
 }
 
+:root {
+  --body: "Figtree Variable", "Segoe UI", system-ui, sans-serif;
+  --mono: "JetBrains Mono Variable", "Cascadia Mono", Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+  /* Page gutter: 16px on phones, 24px from 640px, 32px from 1024px. */
+  --gutter: 1rem;
+  /* One spacing scale for every page. */
+  --space-page: clamp(2rem, 4vw, 3.5rem); /* above a page's title */
+  --space-title: clamp(1.5rem, 3vw, 2.25rem); /* from a page's title block to its content */
+  --space-section: clamp(3rem, 5vw, 4.5rem); /* between sections */
+  --space-heading: 1.25rem; /* from a section heading to its content */
+  --space-grid: clamp(0.875rem, 1.2vw, 1.125rem); /* between cards, tiles and rows */
+  --space-card: clamp(1rem, 1.6vw, 1.25rem); /* inside a card */
+  --space-panel: clamp(1.25rem, 3.5vw, 2.75rem); /* inside a hero panel */
+}
+@media (min-width: 640px) { :root { --gutter: 1.5rem; } }
+@media (min-width: 1024px) { :root { --gutter: 2rem; } }
+
+@layer base {
+  *, ::after, ::before, ::backdrop, ::file-selector-button { border-color: hsl(var(--border)); }
+  html { background: hsl(var(--bg)); scroll-behavior: smooth; scrollbar-color: hsl(var(--line-strong)) transparent; }
+  body {
+    margin: 0;
+    background: hsl(var(--bg));
+    color: hsl(var(--fg));
+    font: 450 0.9375rem/1.5 var(--body);
+    letter-spacing: 0.003em;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  h1, h2, h3 { text-wrap: balance; }
+  h1, h2 { letter-spacing: -0.03em; }
+  p { text-wrap: pretty; }
+  ::selection { background: hsl(var(--brand) / 0.3); }
+  :focus-visible { outline: 2px solid hsl(var(--brand)); outline-offset: 2px; }
+  /* iOS zooms the page when a focused field's text is under 16px. */
+  @media (pointer: coarse) {
+    input, select, textarea { font-size: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    *, ::after, ::before { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+  }
+}
+
 /* Prism token colors — theme-aware (flip with .dark via the vars above) */
 .code-hl code {
   color: hsl(var(--fg));
   background: none;
-  font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+  font-family: var(--mono);
 }
 .code-hl .token.comment,
 .code-hl .token.prolog,
@@ -106,43 +266,18 @@
   color: hsl(var(--code-variable));
 }
 
-* {
-  border-color: hsl(var(--border));
-}
-
-html {
-  scroll-behavior: smooth;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
-}
-
-body {
-  margin: 0;
-  font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
 
 /* Utilities */
 .brand-gradient {
-  background-color: hsl(var(--action));
-  color: hsl(var(--action-fg));
+  background-color: hsl(var(--brand-fill));
+  color: hsl(var(--brand-fg));
 }
 .brand-text {
   color: hsl(var(--brand));
 }
+/* TokenCraft's signature: a fine dot grid behind heroes and empty states. */
 .grid-bg {
-  background-image:
-    radial-gradient(hsl(var(--border) / 0.7) 1px, transparent 1px);
+  background-image: radial-gradient(hsl(var(--line-strong) / 0.55) 1px, transparent 1px);
   background-size: 22px 22px;
 }
-.scrollbar-thin::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-.scrollbar-thin::-webkit-scrollbar-thumb {
-  background: hsl(var(--border));
-  border-radius: 9999px;
-}
+.scrollbar-thin { scrollbar-width: thin; }

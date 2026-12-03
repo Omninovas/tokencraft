@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { ArrowRight, Copy, ExternalLink, Play, Wand2, X } from "lucide-react";
-import { Badge, Button } from "@/components/ui";
+import { ArrowRight, Copy, ExternalLink, Play, Wand2 } from "lucide-react";
+import { Badge, Button, ToggleChips, CloseButton } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { categoriesForModel, examplesForModel, techniqueLabel, techniquesForModel, type Example } from "@/lib/gallery";
 
@@ -35,12 +35,8 @@ export function Gallery({ slug, onRemix }: { slug: string; onRemix?: (v: RemixVa
       </p>
 
       {/* technique filter */}
-      <div className="mb-8 flex flex-wrap gap-1.5">
-        <FilterChip label="All" active={active === null} onClick={() => setActive(null)} />
-        {techniques.map((t) => (
-          <FilterChip key={t} label={techniqueLabel(t)} active={active === t} onClick={() => setActive(t)} />
-        ))}
-      </div>
+      <ToggleChips className="mb-8" label="Technique" value={active ?? ""} onValueChange={(t) => setActive(t || null)}
+        items={[{ value: "", label: "All" }, ...techniques.map((t) => ({ value: t, label: techniqueLabel(t) }))]} />
 
       {/* category sections */}
       <div className="space-y-10">
@@ -53,7 +49,7 @@ export function Gallery({ slug, onRemix }: { slug: string; onRemix?: (v: RemixVa
                 <h3 className="font-display text-xl font-bold tracking-tight">{cat}</h3>
                 <Badge>{items.length}</Badge>
               </div>
-              <div className="gap-4 [column-fill:_balance] sm:columns-2 lg:columns-3">
+              <div className="gap-4 [column-fill:balance] sm:columns-2 lg:columns-3">
                 {items.map((e) => (
                   <ExampleCard key={e.id} example={e} onOpen={() => setOpen(e)} />
                 ))}
@@ -68,19 +64,6 @@ export function Gallery({ slug, onRemix }: { slug: string; onRemix?: (v: RemixVa
   );
 }
 
-function FilterChip({ label, active, onClick }: { label: string; active: boolean; onClick: () => void }) {
-  return (
-    <button
-      onClick={onClick}
-      className={cn(
-        "rounded-lg px-3 py-1.5 text-sm font-medium transition",
-        active ? "brand-gradient text-white shadow-glow" : "bg-surface2 text-muted hover:text-fg",
-      )}
-    >
-      {label}
-    </button>
-  );
-}
 
 export function ExampleCard({ example, onOpen }: { example: Example; onOpen: () => void }) {
   return (
@@ -89,14 +72,14 @@ export function ExampleCard({ example, onOpen }: { example: Example; onOpen: () 
         <Media example={example} />
         {/* reference (input) strip — signals reference → output */}
         {example.references.length > 0 && (
-          <div className="absolute left-2 top-2 flex items-center gap-1 rounded-lg bg-black/45 p-1 backdrop-blur-sm">
+          <div className="absolute left-2 top-2 flex items-center gap-1 rounded-lg bg-black/45 p-1 backdrop-blur-xs">
             {example.references.slice(0, 2).map((r) => (
               <img key={r.key} src={r.url} alt={r.label} className="h-9 w-9 rounded-md border border-white/70 object-cover" />
             ))}
             <ArrowRight className="h-4 w-4 text-white" />
           </div>
         )}
-        <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-transparent opacity-0 transition group-hover:opacity-100" />
+        <div className="pointer-events-none absolute inset-0 bg-linear-to-t from-black/70 via-transparent to-transparent opacity-0 transition group-hover:opacity-100" />
         <div className="pointer-events-none absolute inset-x-0 bottom-0 p-3 opacity-0 transition group-hover:opacity-100">
           <p className="line-clamp-2 text-xs text-white/90">{example.prompt}</p>
         </div>
@@ -195,16 +178,14 @@ export function ReferenceFlow({ example }: { example: Example }) {
 
 function ExampleModal({ example, onClose, onRemix }: { example: Example; onClose: () => void; onRemix?: (v: RemixValues) => void }) {
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm" onClick={onClose}>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs" onClick={onClose}>
       <div className="scrollbar-thin max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-border bg-bg shadow-glow" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-border px-5 py-3">
           <div className="flex items-center gap-2">
             <h3 className="font-display font-semibold">{example.title}</h3>
             <Badge>{example.category}</Badge>
           </div>
-          <button onClick={onClose} className="grid h-8 w-8 place-items-center rounded-lg text-muted hover:bg-surface2 hover:text-fg">
-            <X className="h-4 w-4" />
-          </button>
+          <CloseButton onClick={onClose} />
         </div>
         <div className="grid gap-0 lg:grid-cols-[1.2fr_1fr]">
           <div className="bg-surface2/40 p-4">

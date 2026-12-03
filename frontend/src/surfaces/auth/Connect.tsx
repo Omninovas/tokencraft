@@ -42,7 +42,7 @@ function ConnectWorkspace() {
             {accounts.length > 1 && (
               <label className="block min-w-0 max-w-xs space-y-1 text-xs font-medium text-muted">
                 Organization
-                <Select value={current.account_id} onChange={(event) => select(event.target.value)}>
+                <Select value={current.account_id} onValueChange={(value) => select(value)}>
                   {accounts.map((account) => <option key={account.account_id} value={account.account_id}>{accountDisplayName(account)}</option>)}
                 </Select>
               </label>
@@ -131,7 +131,7 @@ function ConnectFlow({ accountId, organization, busy, setBusy }: {
                 <dl className="grid grid-cols-2 gap-3 rounded-xl border border-border bg-bg/70 px-3.5 py-3 text-sm">
                   <div className="min-w-0">
                     <dt className="text-xs text-muted">{project ? "Project" : "Organization"}</dt>
-                    <dd className="mt-0.5 break-words font-medium">{project?.name ?? organization}</dd>
+                    <dd className="mt-0.5 wrap-break-word font-medium">{project?.name ?? organization}</dd>
                   </div>
                   <div className="min-w-0">
                     <dt className="text-xs text-muted">{project ? "Expires in" : "Key type"}</dt>
@@ -266,7 +266,7 @@ function CopySetup({ label, previewLabel, content, primary, code }: { label: str
         </summary>
         <pre tabIndex={0} className={cn(
           "max-w-full border-t border-border px-3.5 py-3 text-xs leading-6",
-          code ? "overflow-x-auto" : "whitespace-pre-wrap break-words font-sans text-sm",
+          code ? "overflow-x-auto" : "whitespace-pre-wrap wrap-break-word font-sans text-sm",
         )}>{code ? <code>{content}</code> : content}</pre>
       </details>
     </div>
