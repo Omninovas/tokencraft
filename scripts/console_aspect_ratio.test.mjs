@@ -49,3 +49,21 @@ test("Playground keeps its single-PNG edit choices and scoped Compare keeps type
     "plain/image", "mask/image", "fixed/image", "jpeg/image",
   ]);
 });
+
+test("image count follows the selected operation and preserves legacy limits", () => {
+  const capability = (kind, max_output_count) => ({ kind, max_output_count, output: { formats: ["png"] } });
+  const model = (id, capabilities) => ({
+    id, image: true, aspect_ratios: ["1:1"], image_edit_aspect_ratios: ["1:1"], capabilities,
+  });
+  const catalog = { models: [
+    model("single", [capability("text_to_image", 1), capability("image_edit", 3)]),
+    model("mixed", [capability("text_to_image", 1), capability("text_to_image", undefined)]),
+    model("legacy", []),
+  ] };
+  const limits = Object.fromEntries(modelChoices(catalog, "legacy").map(([key, choice]) => [key, choice.imageCountLimit]));
+  assert.equal(limits["single/image"], 1);
+  assert.equal(limits["single/image-edit"], 3);
+  assert.equal(limits["mixed/image"], 8);
+  assert.equal(limits["legacy/image"], 8);
+  assert.equal(limits["legacy/image-edit"], 4);
+});

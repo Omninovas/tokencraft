@@ -344,7 +344,8 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
   const maxNanos = parseDollarCap(costCap);
   const validClient = parseClientReference(clientRef) !== undefined;
   const validApp = parseClientReference(appRef) !== undefined;
-  const imageCountLimit = imageEdit ? 4 : 8;
+  const imageCountLimit = choice.imageCountLimit ?? 8;
+  const outputCount = imageCountLimit === 1 ? "1" : imageCount;
   const sourceSha = imageSource?.sha256;
   const editPrompt = imageEdit ? prompt : "";
   const editPromptTooLong = Boolean(imageEdit && new TextEncoder().encode(editPrompt).length > promptLimits.image);
@@ -370,11 +371,11 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
     if (kind === "text" && validInteger(inputTokens, 128000) && validInteger(outputTokens, 64000)) {
       workload = { kind, max_input_tokens: Number(inputTokens), max_output_tokens: Number(outputTokens) };
     }
-    if (kind === "image" && validInteger(imageCount, imageCountLimit)) {
-      workload = { kind, count: Number(imageCount), aspect_ratio: ratio, max_relative_error_bps: null };
+    if (kind === "image" && validInteger(outputCount, imageCountLimit)) {
+      workload = { kind, count: Number(outputCount), aspect_ratio: ratio, max_relative_error_bps: null };
     }
     return workload ? { model, workload, provider: null, max_total_usd_nanos: maxNanos } : null;
-  }, [kind, model, inputTokens, outputTokens, imageCount, imageCountLimit, ratio, preset, maxNanos, validClient]);
+  }, [kind, model, inputTokens, outputTokens, outputCount, imageCountLimit, ratio, preset, maxNanos, validClient]);
   const key = JSON.stringify([quoteInput, clientRef, revision, sourceSha, editPrompt, funding, canFund, fundingProvider?.version]);
   const current = evaluation?.key === key ? evaluation : undefined;
   const quote = current?.quote;
@@ -451,7 +452,8 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
           </Select>
         </label>
         <label className={label}>Image count
-          <Input type="number" min={1} max={imageCountLimit} value={imageCount} onChange={(event) => setImageCount(event.target.value)} required />
+          <Input type="number" min={1} max={imageCountLimit} value={outputCount} onChange={(event) => setImageCount(event.target.value)}
+            readOnly={imageCountLimit === 1} required />
         </label>
       </div>}
       {kind === "text" && <div className="grid grid-cols-2 gap-3">
