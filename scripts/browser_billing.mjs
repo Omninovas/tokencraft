@@ -35,6 +35,12 @@ try {
     assert.equal(await page.getByRole("heading", { name: "Add credits", exact: true }).count(), 0);
     assert.equal((await context.request.get(origin + "/v1/billing/topups")).status(), 404);
     console.log("PASS the production console served Usage with commerce controls absent");
+  } else if (mode === "stripe-paused") {
+    await page.getByRole("heading", { name: "Billing", exact: true }).waitFor();
+    await page.getByText("New checkouts are paused.", { exact: true }).waitFor();
+    await page.getByText("No top-ups yet.", { exact: true }).waitFor();
+    assert.equal(await page.getByRole("button", { name: /^\$\d+\.\d{2}$/ }).count(), 0);
+    console.log("PASS the Stripe-staged console shows billing history and pauses purchases");
   } else {
     const pack = page.getByRole("button", { name: "$25.00", exact: true });
     await pack.waitFor();

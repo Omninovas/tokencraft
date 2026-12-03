@@ -235,6 +235,11 @@ impl DemoConfig {
                 "a database containing test checkout funding cannot serve real managed inference"
             );
         }
+        if hosted {
+            if let Some(checkout) = &self.checkout {
+                checkout.verify_database_access().await?;
+            }
+        }
         Ok(())
     }
 }
@@ -298,7 +303,9 @@ pub(crate) fn startup_config(
     );
     let commerce = commerce::Commerce::from_env();
     let checkout_processors = commerce::Checkout::configured_processors(commerce, environment)?;
-    let test_checkout = !checkout_processors.is_empty();
+    let test_checkout = checkout_processors
+        .iter()
+        .any(|id| id != payment_providers::STRIPE_LIVE_ID);
     let checkout = if role.serves_api() {
         commerce::Checkout::load(&checkout_processors, database_url, console_origin)?
     } else {

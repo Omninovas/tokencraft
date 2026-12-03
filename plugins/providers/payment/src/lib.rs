@@ -1,4 +1,4 @@
-//! Payment provider adapters for TokenCraft's test checkout.
+//! Payment provider adapters for TokenCraft checkout.
 
 mod fixture;
 mod paypal;
@@ -19,6 +19,8 @@ pub struct Provider {
     pub methods: &'static [&'static str],
     pub webhook: Option<&'static str>,
 }
+
+pub const STRIPE_LIVE_ID: &str = "stripe_live";
 
 pub struct Attempt<'a> {
     pub id: &'a str,
@@ -96,6 +98,7 @@ type Loader = fn() -> Result<Box<dyn Processor>>;
 const PLUGINS: &[(&Provider, Loader)] = &[
     (&fixture::PROVIDER, fixture::load),
     (&stripe::PROVIDER, stripe::load),
+    (&stripe::LIVE_PROVIDER, stripe::load_live),
     (&square::PROVIDER, square::load),
     (&paypal::PROVIDER, paypal::load),
 ];
@@ -208,7 +211,8 @@ mod tests {
             configured_ids("stripe_test, square_sandbox,paypal_sandbox").unwrap(),
             ["stripe_test", "square_sandbox", "paypal_sandbox"]
         );
-        for invalid in ["", "stripe_test,", "fixture,fixture", "stripe_live"] {
+        assert_eq!(configured_ids(STRIPE_LIVE_ID).unwrap(), [STRIPE_LIVE_ID]);
+        for invalid in ["", "stripe_test,", "fixture,fixture", "stripe"] {
             assert!(configured_ids(invalid).is_err());
         }
     }

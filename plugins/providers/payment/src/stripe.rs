@@ -14,6 +14,38 @@ pub(super) const PROVIDER: Provider = Provider {
     webhook: Some("stripe"),
 };
 
+pub(super) const LIVE_PROVIDER: Provider = Provider {
+    id: STRIPE_LIVE_ID,
+    ..PROVIDER
+};
+
+#[derive(Clone, Copy)]
+enum Mode {
+    Test,
+    Live,
+}
+
+impl Mode {
+    fn live(self) -> bool {
+        matches!(self, Self::Live)
+    }
+
+    fn session_prefix(self) -> &'static str {
+        match self {
+            Self::Test => "cs_test_",
+            Self::Live => "cs_live_",
+        }
+    }
+
+    fn accepts_key(self, key: &str) -> bool {
+        let prefixes = match self {
+            Self::Test => ["sk_test_", "rk_test_"],
+            Self::Live => ["sk_live_", "rk_live_"],
+        };
+        prefixes.iter().any(|prefix| stripe_ref(key, prefix))
+    }
+}
+
 struct Stripe {
     client: Client,
     api: Url,
@@ -21,16 +53,22 @@ struct Stripe {
     merchant: String,
     signing_key: String,
     verified_account: OnceCell<()>,
+    mode: Mode,
 }
 
 pub(super) fn load() -> Result<Box<dyn Processor>> {
-    let key = required("TOKENCRAFT_STRIPE_TEST_KEY")?;
+    load_mode(Mode::Test, "TOKENCRAFT_STRIPE_TEST_KEY")
+}
+
+pub(super) fn load_live() -> Result<Box<dyn Processor>> {
+    load_mode(Mode::Live, "TOKENCRAFT_STRIPE_LIVE_KEY")
+}
+
+fn load_mode(mode: Mode, key_env: &'static str) -> Result<Box<dyn Processor>> {
+    let key = required(key_env)?;
     let merchant = required("TOKENCRAFT_STRIPE_ACCOUNT_ID")?;
     let signing_key = required("TOKENCRAFT_STRIPE_WEBHOOK_SECRET")?;
-    ensure!(
-        key.starts_with("sk_test_") || key.starts_with("rk_test_"),
-        "Stripe requires a test-mode API key"
-    );
+    ensure!(mode.accepts_key(&key), "Stripe API key does not match checkout mode");
     ensure!(stripe_ref(&merchant, "acct_"), "invalid Stripe account ID");
     ensure!(
         signing_key.starts_with("whsec_"),
@@ -43,6 +81,7 @@ pub(super) fn load() -> Result<Box<dyn Processor>> {
         merchant,
         signing_key,
         verified_account: OnceCell::new(),
+        mode,
     }))
 }
 
@@ -129,7 +168,10 @@ impl Stripe {
 #[async_trait]
 impl Processor for Stripe {
     fn provider(&self) -> &'static Provider {
-        &PROVIDER
+        match self.mode {
+            Mode::Test => &PROVIDER,
+            Mode::Live => &LIVE_PROVIDER,
+        }
     }
 
     fn merchant(&self) -> &str {
@@ -146,6 +188,10 @@ impl Processor for Stripe {
         check_retry_window(attempt.created_at, TimeDelta::hours(23))?;
         self.verify_account().await?;
         let cents = attempt.amount_cents.to_string();
+        let product = match self.mode {
+            Mode::Test => "TokenCraft test credits",
+            Mode::Live => "TokenCraft credits",
+        };
         let request = self
             .request(Method::POST, &["checkout", "sessions"])
             .header("Idempotency-Key", attempt.id)
@@ -162,13 +208,13 @@ impl Processor for Stripe {
                 ("line_items[0][price_data][unit_amount]", &cents),
                 (
                     "line_items[0][price_data][product_data][name]",
-                    "TokenCraft test credits",
+                    product,
                 ),
             ]);
         let session: Created = request_json(request, PROVIDER.label).await?;
         ensure!(
-            !session.livemode && stripe_ref(&session.id, "cs_test_"),
-            "unexpected Stripe test session"
+            session.livemode == self.mode.live() && stripe_ref(&session.id, self.mode.session_prefix()),
+            "Stripe session does not match checkout mode"
         );
         Ok(CheckoutLink {
             order: session.id,
@@ -182,14 +228,14 @@ impl Processor for Stripe {
         order: &str,
         payment_hint: Option<&str>,
     ) -> Result<Option<Capture>> {
-        ensure!(stripe_ref(order, "cs_test_"), "invalid Stripe session ID");
+        ensure!(stripe_ref(order, self.mode.session_prefix()), "invalid Stripe session ID");
         self.verify_account().await?;
         let request = self
             .request(Method::GET, &["checkout", "sessions", order])
             .query(&[("expand[]", "payment_intent")]);
         let session: Session = request_json(request, PROVIDER.label).await?;
         ensure!(
-            !session.livemode
+            session.livemode == self.mode.live()
                 && session.id == order
                 && session.mode == "payment"
                 && session.client_reference_id.as_deref() == Some(attempt.id)
@@ -204,7 +250,7 @@ impl Processor for Stripe {
             .payment_intent
             .context("missing Stripe PaymentIntent")?;
         ensure!(
-            !intent.livemode
+            intent.livemode == self.mode.live()
                 && stripe_ref(&intent.id, "pi_")
                 && payment_hint.is_none_or(|id| id == intent.id)
                 && intent.status == "succeeded"
@@ -295,7 +341,7 @@ impl Processor for Stripe {
         )?;
         let event: Envelope = serde_json::from_slice(body)?;
         ensure!(
-            !event.livemode && event.account.is_none_or(|id| id == self.merchant),
+            event.livemode == self.mode.live() && event.account.is_none_or(|id| id == self.merchant),
             "unexpected Stripe webhook account or mode"
         );
         if !matches!(
@@ -313,7 +359,7 @@ impl Processor for Stripe {
             .context("missing Stripe webhook payment")?;
         ensure!(
             stripe_ref(&event.id, "evt_")
-                && stripe_ref(&payment.id, "cs_test_")
+                && stripe_ref(&payment.id, self.mode.session_prefix())
                 && stripe_ref(&intent, "pi_"),
             "invalid Stripe webhook reference"
         );

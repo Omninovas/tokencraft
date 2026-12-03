@@ -126,6 +126,10 @@ The workflow defaults to the `preserve` inference profile. It reads the enabled 
 
 For a console-only release, supply the active verified image as `gateway_image` and its full Git SHA as `gateway_revision`. For a manual release, pass that SHA as the third argument to `deploy/cloudflare/production-config.mjs` and set the active inference modes when generating the config. The generator checks that the two revisions differ only in console, documentation, and release verification files. The same gateway image, gateway revision, and container settings reuse the same instance, including when inference is enabled. Runtime changes such as credential rotation select a fresh instance. Allow database connection headroom for old and new instances during gateway updates, including the first release that uses this runtime identity. For a manual smoke check, export `TOKENCRAFT_GATEWAY_SOURCE_REVISION` with the active gateway's full SHA and pass the new console revision and build manifest to `scripts/smoke_hosted_console.sh`. This checks each component against its own revision.
 
+### Stage Stripe billing
+
+The normal release keeps the current Stripe setting. Deploy the Stripe-capable gateway and compatible migration with checkout off to prepare the infrastructure without a merchant account. The optional paused profile connects a dedicated checkout role and Stripe credentials while keeping purchases closed. [Stripe infrastructure setup](commerce.md#stage-stripe-infrastructure-on-cloudflare)
+
 ### Enable the fal production pilot
 
 Set the encrypted `FAL_KEY` in the production Worker. Select `fal` or `both` in **Cloudflare production**, or set `TOKENCRAFT_PROVIDER_PILOT=true` when generating the production Wrangler config for a manual release. The pilot loads one managed connector-backed offer, `fal_flux_schnell`, for FLUX.1 Schnell. The Worker gives the vendor key to the fal connector and the gateway receives a separate loopback connector token.

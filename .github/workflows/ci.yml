@@ -130,6 +130,8 @@ jobs:
         run: python3 -B scripts/smoke_provider_credentials.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify personal provider credentials and sandbox checkout
         run: python3 -B scripts/smoke_consumer_byok.py target/debug/api-gateway target/debug/admin-cli --checkout
+      - name: Verify production billing off and staged Stripe
+        run: python3 -B scripts/smoke_commerce_off.py target/debug/api-gateway target/debug/admin-cli
       - name: Verify supplier reconciliation and cost review authorization
         run: |
           python3 -B scripts/smoke_cost_reconciliation.py target/debug/api-gateway target/debug/admin-cli

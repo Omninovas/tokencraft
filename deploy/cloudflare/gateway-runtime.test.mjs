@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { gatewayName, gatewayRuntime } from "./gateway-runtime.mjs";
+import { gatewayName, gatewayRuntime, stripeCheckoutSecrets } from "./gateway-runtime.mjs";
 
 const runtime = {
   CONSOLE_ORIGIN: "https://console.example.test",
@@ -44,4 +44,26 @@ test("inactive provider secrets stay out of the runtime and changing them never 
   assert.equal(await gatewayName(inactive), await gatewayName({ ...inactive, FAL_KEY: "other-fixture-key" }));
   await assert.rejects(gatewayName({ ...runtime, FAL_KEY: undefined }), /fal Worker secret is missing/);
   await assert.rejects(gatewayName({ ...runtime, TOKENCRAFT_GATEWAY_IMAGE: undefined }), /release identity is missing/);
+});
+
+test("staged Stripe reaches the gateway with checkout purchases paused", async () => {
+  const secrets = Object.fromEntries(stripeCheckoutSecrets.map((key) => [key, `fixture-${key}`]));
+  const unconfigured = { ...runtime, ...secrets };
+  for (const key of stripeCheckoutSecrets) {
+    assert.equal(Object.hasOwn(gatewayRuntime(unconfigured).processEnv, key), false);
+  }
+  assert.equal(await gatewayName(unconfigured), await gatewayName(runtime));
+
+  const staged = { ...unconfigured, TOKENCRAFT_STRIPE_CHECKOUT: "paused" };
+  const { processEnv } = gatewayRuntime(staged);
+  assert.equal(processEnv.TOKENCRAFT_ENABLE_MANAGED_CREDITS, "true");
+  assert.equal(processEnv.TOKENCRAFT_CHECKOUT_PROCESSOR, "stripe_live");
+  assert.equal(processEnv.TOKENCRAFT_PAUSE_NEW_CHECKOUTS, "true");
+  assert.notEqual(await gatewayName(staged), await gatewayName(unconfigured));
+  for (const [key, value] of Object.entries(secrets)) {
+    assert.equal(processEnv[key], value);
+    assert.throws(() => gatewayRuntime({ ...staged, [key]: "" }), new RegExp(key));
+    assert.notEqual(await gatewayName({ ...staged, [key]: `${value}-rotated` }), await gatewayName(staged));
+  }
+  assert.throws(() => gatewayRuntime({ ...staged, TOKENCRAFT_STRIPE_CHECKOUT: "open" }), /Unknown Cloudflare Stripe/);
 });

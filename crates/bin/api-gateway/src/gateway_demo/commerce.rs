@@ -91,17 +91,12 @@ impl Checkout {
         let Some(processors) = std::env::var_os("TOKENCRAFT_CHECKOUT_PROCESSOR") else {
             return Ok(Vec::new());
         };
-        ensure!(
-            environment.is_dev(),
-            "checkout accepts only test funding in development"
-        );
         let processors = processors
             .to_str()
             .context("invalid checkout processor list")?;
-        Ok(payment_providers::configured_ids(processors)?
-            .into_iter()
-            .map(str::to_owned)
-            .collect())
+        let ids = payment_providers::configured_ids(processors)?;
+        validate_processor_environment(&ids, environment)?;
+        Ok(ids.into_iter().map(str::to_owned).collect())
     }
 
     pub(super) fn load(
@@ -112,6 +107,12 @@ impl Checkout {
         if ids.is_empty() {
             return Ok(None);
         }
+        let live = ids.iter().any(|id| id == payment_providers::STRIPE_LIVE_ID);
+        let accepting_new = std::env::var("TOKENCRAFT_PAUSE_NEW_CHECKOUTS").as_deref() != Ok("true");
+        ensure!(
+            !live || !accepting_new,
+            "live Stripe infrastructure requires new checkouts to be paused"
+        );
         let processors = ids
             .iter()
             .map(|id| payment_providers::load(id).map(Arc::from))
@@ -119,8 +120,12 @@ impl Checkout {
         let database: PgConnectOptions = database
             .parse()
             .map_err(|_| anyhow::anyhow!("invalid gateway database URL"))?;
-        let checkout_database: PgConnectOptions = std::env::var("TOKENCRAFT_CHECKOUT_DATABASE_URL")
-            .context("set TOKENCRAFT_CHECKOUT_DATABASE_URL for the dedicated checkout role")?
+        let checkout_url = std::env::var("TOKENCRAFT_CHECKOUT_DATABASE_URL")
+            .context("set TOKENCRAFT_CHECKOUT_DATABASE_URL for the dedicated checkout role")?;
+        if live {
+            db::verify_hosted_url(&checkout_url).context("validate TOKENCRAFT_CHECKOUT_DATABASE_URL")?;
+        }
+        let checkout_database: PgConnectOptions = checkout_url
             .parse()
             .map_err(|_| anyhow::anyhow!("invalid checkout database URL"))?;
         ensure!(
@@ -142,6 +147,7 @@ impl Checkout {
                 && console.path() == "/"
                 && (console.scheme() == "https"
                     || console.scheme() == "http"
+                        && !live
                         && matches!(console.host_str(), Some("localhost" | "127.0.0.1"))),
             "checkout requires a canonical console origin"
         );
@@ -155,8 +161,24 @@ impl Checkout {
                 .connect_lazy_with(checkout_database),
             processors,
             console,
-            accepting_new: std::env::var("TOKENCRAFT_PAUSE_NEW_CHECKOUTS").as_deref() != Ok("true"),
+            accepting_new,
         })))
+    }
+
+    pub(super) async fn verify_database_access(&self) -> anyhow::Result<()> {
+        let granted: bool = sqlx::query_scalar(
+            "SELECT has_table_privilege('public.gateway_checkout_events', 'SELECT')
+                AND has_table_privilege('public.gateway_checkout_events', 'INSERT')
+                AND has_table_privilege('public.gateway_checkout_topups', 'SELECT')
+                AND has_function_privilege(
+                    'public.gateway_checkout_capture(text,text,text,text,text,bigint)', 'EXECUTE'
+                )",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .context("verify the dedicated checkout database connection")?;
+        ensure!(granted, "apply the dedicated checkout role grants");
+        Ok(())
     }
 
     fn processor(&self, id: &str) -> Option<&dyn Processor> {
@@ -397,6 +419,21 @@ impl Checkout {
         }
         tx.commit().await
     }
+}
+
+fn validate_processor_environment(
+    ids: &[&str],
+    environment: &config::Environment,
+) -> anyhow::Result<()> {
+    if ids.contains(&payment_providers::STRIPE_LIVE_ID) {
+        ensure!(
+            ids.len() == 1 && *environment == config::Environment::Prod,
+            "live Stripe checkout requires production and a dedicated processor configuration"
+        );
+    } else {
+        ensure!(environment.is_dev(), "test checkout requires development");
+    }
+    Ok(())
 }
 
 fn attempt(topup: &Topup) -> Attempt<'_> {
@@ -831,4 +868,24 @@ pub(super) fn routes(checkout: Arc<Checkout>) -> Router<AppState> {
         }
     }
     router.layer(Extension(checkout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use config::Environment;
+    use payment_providers::STRIPE_LIVE_ID;
+
+    #[test]
+    fn hosted_checkout_cannot_use_test_processors() {
+        assert!(validate_processor_environment(&[STRIPE_LIVE_ID], &Environment::Prod).is_ok());
+        for environment in [Environment::Dev, Environment::Stage, Environment::Test] {
+            assert!(validate_processor_environment(&[STRIPE_LIVE_ID], &environment).is_err());
+        }
+        for processor in ["stripe_test", "fixture", "square_sandbox", "paypal_sandbox"] {
+            assert!(validate_processor_environment(&[processor], &Environment::Dev).is_ok());
+            assert!(validate_processor_environment(&[processor], &Environment::Prod).is_err());
+            assert!(validate_processor_environment(&[STRIPE_LIVE_ID, processor], &Environment::Prod).is_err());
+        }
+    }
 }

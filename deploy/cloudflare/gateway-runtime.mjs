@@ -1,6 +1,34 @@
 export const gatewayPort = 4000;
 export const journalHost = "tokencraft-provider-state.invalid";
 
+export const stripeCheckoutSecrets = [
+  "TOKENCRAFT_CHECKOUT_DATABASE_URL",
+  "TOKENCRAFT_STRIPE_LIVE_KEY",
+  "TOKENCRAFT_STRIPE_ACCOUNT_ID",
+  "TOKENCRAFT_STRIPE_WEBHOOK_SECRET",
+];
+
+export function stagesStripeCheckout(mode) {
+  if (mode === "paused") return true;
+  if (mode === undefined || mode === "off") return false;
+  throw new Error("Unknown Cloudflare Stripe checkout setting");
+}
+
+function stripeRuntime(env) {
+  if (!stagesStripeCheckout(env.TOKENCRAFT_STRIPE_CHECKOUT)) return {};
+  const secrets = {};
+  for (const key of stripeCheckoutSecrets) {
+    if (!env[key]?.trim()) throw new Error(`Missing Stripe checkout Worker binding: ${key}`);
+    secrets[key] = env[key];
+  }
+  return {
+    ...secrets,
+    TOKENCRAFT_ENABLE_MANAGED_CREDITS: "true",
+    TOKENCRAFT_CHECKOUT_PROCESSOR: "stripe_live",
+    TOKENCRAFT_PAUSE_NEW_CHECKOUTS: "true",
+  };
+}
+
 export function gatewayRuntime(env) {
   const { DATABASE_URL, SESSION_SECRET, TOKENCRAFT_DEMO_PAYLOAD_KEY, CONSOLE_ORIGIN } = env;
   const catalog = env.TOKENCRAFT_PROVIDER_CATALOG;
@@ -30,6 +58,7 @@ export function gatewayRuntime(env) {
       DATABASE_URL,
       SESSION_SECRET,
       TOKENCRAFT_DEMO_PAYLOAD_KEY,
+      ...stripeRuntime(env),
       ...(usesConnectors && { TOKENCRAFT_QUEUE_STATE_ORIGIN: `http://${journalHost}` }),
       ...(catalog && { FAL_KEY: env.FAL_KEY, TOKENCRAFT_PROVIDER_CATALOG: catalog }),
       ...(artcraft && {

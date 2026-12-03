@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { stagesStripeCheckout } from "./gateway-runtime.mjs";
 
 export function activeVersion(deployments) {
   const active = [...deployments].sort((a, b) => Date.parse(b.created_on) - Date.parse(a.created_on))[0];
@@ -47,16 +48,33 @@ export function productionProfile(mode, version) {
   return { fal: catalog !== undefined, artcraft: artcraft === "true" };
 }
 
+export function stripeProfile(mode, version) {
+  if (mode !== "preserve") return stagesStripeCheckout(mode) ? "paused" : "off";
+  const bindings = version?.resources?.bindings;
+  if (!Array.isArray(bindings)) throw new Error("The active Worker configuration is unavailable");
+  const stripe = bindings.filter((item) => item.name === "TOKENCRAFT_STRIPE_CHECKOUT");
+  if (!stripe.length) return "off";
+  if (stripe.length !== 1 || stripe[0].type !== "plain_text" ||
+      !["paused", "off"].includes(stripe[0].text)) {
+    throw new Error("The active Worker has an unsupported Stripe checkout setting");
+  }
+  return stripe[0].text;
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const mode = process.argv[2];
+  const [, , mode, stripeMode = "off"] = process.argv;
   try {
     if (mode === "active-version") {
       console.log(activeVersion(JSON.parse(readFileSync(0, "utf8"))));
     } else {
-      const version = mode === "preserve" ? JSON.parse(readFileSync(0, "utf8")) : undefined;
+      const version = mode === "preserve" || stripeMode === "preserve"
+        ? JSON.parse(readFileSync(0, "utf8"))
+        : undefined;
       const profile = productionProfile(mode, version);
+      const stripe = stripeProfile(stripeMode, version);
       console.log(`TOKENCRAFT_PROVIDER_PILOT=${profile.fal}`);
       console.log(`TOKENCRAFT_ARTCRAFT_INFERENCE=${profile.artcraft}`);
+      console.log(`TOKENCRAFT_STRIPE_CHECKOUT=${stripe}`);
     }
   } catch (error) {
     if (error instanceof SyntaxError) console.error("Cloudflare did not return valid release metadata");

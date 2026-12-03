@@ -1,7 +1,9 @@
-"""Run production self-hosting over HTTPS and PostgreSQL TLS, with commerce off."""
+"""Verify production with commerce off and with Stripe infrastructure staged."""
 
 import argparse
 from contextlib import ExitStack
+from functools import partial
+import hmac
 from http.client import HTTPSConnection
 import json
 import os
@@ -11,12 +13,43 @@ import signal
 import ssl
 import subprocess
 from tempfile import TemporaryDirectory
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.parse import urlencode, urlsplit
 
 from billing_ingress import check_browser, ingress
 from postgres_tools import create_tls_files, postgres_bin
 from smoke_workflow_contract import ComputeFixture, FIXTURES, HOST, ROOT, command, compute_profile, loopback_port, ready, service
+
+
+def verify_stripe_staging(call, session, scope, signing_key):
+    assert call("/v1/commerce", 200)[0] == {"managed_credits": True, "checkout": True}
+    assert call("/v1/consumer-credits" + scope, 200, headers=session)[0]["available_usd_nanos"] == "0"
+    call("/v1/billing/topups" + scope, 401)
+    history, _ = call("/v1/billing/topups" + scope, 200, headers=session)
+    assert history["amounts_cents"] == [] and history["topups"] == []
+    assert [provider["id"] for provider in history["processors"]] == ["stripe_live"]
+    call("/v1/billing/topups" + scope, 409, method="POST",
+         headers={**session, "Idempotency-Key": "paused-stripe-fixture"},
+         body={"processor": "stripe_live", "amount_cents": 1000})
+
+    webhook = "/v1/billing/webhooks/stripe"
+    call(webhook, 401, method="POST", body={}, send_origin=False)
+    event = {
+        "id": "evt_fixture", "livemode": True, "account": "acct_fixture",
+        "type": "checkout.session.completed",
+        "data": {"object": {"id": "cs_live_fixture", "payment_status": "unpaid"}},
+    }
+
+    def signed_headers():
+        timestamp = int(time())
+        body = f"{timestamp}." + json.dumps(event)
+        signature = hmac.new(signing_key.encode(), body.encode(), "sha256").hexdigest()
+        return {"Stripe-Signature": f"t={timestamp},v1={signature}"}
+
+    call(webhook, 204, method="POST", body=event, headers=signed_headers(), send_origin=False)
+    event["livemode"] = False
+    call(webhook, 401, method="POST", body=event, headers=signed_headers(), send_origin=False)
+    print("PASS staged Stripe authenticated billing reads, paused purchases and signed raw webhooks")
 
 
 class KeyedProvider(ComputeFixture):
@@ -35,6 +68,7 @@ def verify(gateway, admin, folder, console):
             "--auth=scram-sha-256", "--username=tokencraft", "--pwfile=/dev/stdin",
             cwd=folder, env=path, stdin=owner_password + "\n")
     ca, server_key, certificate = create_tls_files(folder, lambda *args: command(*args, cwd=folder, env=path))
+    server_key.chmod(0o600)
     db_port, gateway_port = loopback_port(), loopback_port()
     ssl_query = urlencode({"sslmode": "verify-full", "sslrootcert": ca})
 
@@ -79,9 +113,11 @@ def verify(gateway, admin, folder, console):
         stack.enter_context(service("production-commerce-off", [gateway], folder, env, lambda: ready(gateway_port)))
         tls = ssl.create_default_context(cafile=str(ca))
 
-        def call(pathname, expected, *, method="GET", body=None, headers=None):
-            connection = HTTPSConnection("localhost", urlsplit(origin).port, context=tls, timeout=15)
-            values = {"Origin": origin, **(headers or {})}
+        def call(pathname, expected, *, method="GET", body=None, headers=None, target=origin, send_origin=True):
+            connection = HTTPSConnection("localhost", urlsplit(target).port, context=tls, timeout=15)
+            values = dict(headers or {})
+            if send_origin:
+                values["Origin"] = target
             if body is not None:
                 values["Content-Type"] = "application/json"
             try:
@@ -146,6 +182,53 @@ def verify(gateway, admin, folder, console):
         print("PASS production HTTPS and PostgreSQL TLS, operator key and compute, budgets, scoped exports and zero checkout or wallet activity")
         if console:
             check_browser(origin, "off")
+
+        checkout_password = token_hex(24)
+        command(*psql, "-c", f"CREATE ROLE tokencraft_checkout LOGIN PASSWORD '{checkout_password}'",
+                "-v", "checkout_role=tokencraft_checkout", "-f", ROOT / "deploy/postgres/grant-checkout.sql",
+                cwd=folder, env=postgres_env)
+        stripe_port = loopback_port()
+        stripe_origin = stack.enter_context(ingress(stripe_port, console or folder, tls=(certificate, server_key)))
+        signing_key = "whsec_" + token_hex(24)
+        stripe_env = dict(env, API_GATEWAY_PORT=str(stripe_port), APP_BASE_URL=stripe_origin,
+                          TOKENCRAFT_ENABLE_MANAGED_CREDITS="true", TOKENCRAFT_PAUSE_NEW_CHECKOUTS="true",
+                          TOKENCRAFT_CHECKOUT_PROCESSOR="stripe_live",
+                          TOKENCRAFT_CHECKOUT_DATABASE_URL=url("tokencraft_checkout", checkout_password),
+                          TOKENCRAFT_STRIPE_LIVE_KEY="rk_live_fixture", TOKENCRAFT_STRIPE_ACCOUNT_ID="acct_fixture",
+                          TOKENCRAFT_STRIPE_WEBHOOK_SECRET=signing_key)
+        stack.enter_context(service("production-stripe-paused", [gateway], folder, stripe_env, lambda: ready(stripe_port)))
+        verify_stripe_staging(partial(call, target=stripe_origin), session, scope, signing_key)
+        if console:
+            check_browser(stripe_origin, "stripe-paused")
+        unpaused = subprocess.run([gateway], cwd=folder, env=dict(stripe_env,
+            API_GATEWAY_PORT=str(loopback_port()), TOKENCRAFT_PAUSE_NEW_CHECKOUTS="false"),
+            capture_output=True, text=True, timeout=15)
+        assert unpaused.returncode != 0 and "requires new checkouts to be paused" in unpaused.stderr
+        assert command(*psql, "-c", """SELECT (SELECT count(*) FROM gateway_credit_postings),
+            (SELECT count(*) FROM gateway_checkout_topups), (SELECT count(*) FROM gateway_checkout_events)""",
+                       cwd=folder, env=postgres_env) == "0|0|0"
+        captured = command(*psql, "-q", "-v", f"fixture_account={account}", cwd=folder, env=postgres_env, stdin="""
+            BEGIN;
+            SET LOCAL ROLE tokencraft_checkout;
+            INSERT INTO gateway_checkout_topups (id, account_id, intent_key, processor, merchant, amount_cents)
+                VALUES (repeat('a', 32), :'fixture_account', 'production-fixture', 'stripe_live', 'acct_fixture', 1000);
+            UPDATE gateway_checkout_topups
+                SET order_id = 'cs_live_fixture', checkout_url = 'https://checkout.stripe.com/c/pay/cs_live_fixture'
+                WHERE id = repeat('a', 32);
+            SELECT gateway_checkout_capture(
+                repeat('a', 32), 'stripe_live', 'acct_fixture', 'cs_live_fixture', 'pi_fixture', 1000
+            );
+            SELECT gateway_checkout_capture(
+                repeat('a', 32), 'stripe_live', 'acct_fixture', 'cs_live_fixture', 'pi_fixture', 1000
+            );
+            RESET ROLE;
+            SELECT count(*), sum(amount_usd_nanos), EXISTS (SELECT 1 FROM gateway_checkout_test_funding)
+                FROM gateway_credit_postings;
+            ROLLBACK;
+        """)
+        assert captured.splitlines() == ["t", "f", "1|10000000000|f"]
+        print("PASS restricted Stripe settlement posts once and keeps the production journal separate from tests")
+
         command(*psql, "-c", "INSERT INTO gateway_checkout_test_funding VALUES (true)", cwd=folder, env=postgres_env)
         refused = subprocess.run([gateway], cwd=folder, env=dict(env, API_GATEWAY_PORT=str(loopback_port())),
                                  capture_output=True, text=True, timeout=15)

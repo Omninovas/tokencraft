@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import { gatewayRoutes } from "./production-routes.mjs";
-import { gatewayName, gatewayPort, gatewayRuntime, journalHost } from "./gateway-runtime.mjs";
+import { gatewayName, gatewayPort, gatewayRuntime, journalHost, stagesStripeCheckout } from "./gateway-runtime.mjs";
 
 export { ProviderJobState, ProviderStateOutbound } from "./provider-job-state.mjs";
 
@@ -35,7 +35,8 @@ export class Gateway extends DurableObject {
         entrypoint,
       });
     }
-    await container.setInactivityTimeout(usesConnectors ? 90_000 : idleTimeoutMs);
+    const keepWarm = usesConnectors || stagesStripeCheckout(this.env.TOKENCRAFT_STRIPE_CHECKOUT);
+    await container.setInactivityTimeout(keepWarm ? 90_000 : idleTimeoutMs);
     const port = container.getTcpPort(gatewayPort);
     const deadline = Date.now() + 45_000;
     while (Date.now() < deadline) {
@@ -85,11 +86,12 @@ export class Gateway extends DurableObject {
 
 export default {
   async scheduled(_event, env) {
-    if (!env.TOKENCRAFT_PROVIDER_CATALOG && !env.TOKENCRAFT_ARTCRAFT_INFERENCE) return;
+    if (!env.TOKENCRAFT_PROVIDER_CATALOG && !env.TOKENCRAFT_ARTCRAFT_INFERENCE &&
+        !stagesStripeCheckout(env.TOKENCRAFT_STRIPE_CHECKOUT)) return;
     const instance = await gatewayInstance(env);
     const response = await instance.fetch(new Request(`${env.CONSOLE_ORIGIN}/ready`));
     await response.body?.cancel();
-    if (!response.ok) throw new Error("TokenCraft inference gateway is unavailable");
+    if (!response.ok) throw new Error("TokenCraft gateway is unavailable");
   },
 
   fetch(request, env) {

@@ -4,6 +4,23 @@ The same TokenCraft gateway, worker and console artifacts serve hosted and self-
 
 With commerce off, configure provider bindings and credentials or point offers at compute you operate. Users can sign in to the deployment, use project keys, inspect usage and enforce budgets, and export scoped request events. The billing URL shows Usage. Top-up and wallet routes and the checkout worker are absent. The gateway needs no checkout database login, merchant account, or processor credentials in this mode.
 
+## Stage Stripe infrastructure on Cloudflare
+
+The production release works with Stripe off and requires no Stripe account or secrets in that mode. The **Cloudflare production** workflow defaults to preserving the current setting. A Worker that has never staged Stripe resolves to **off**.
+
+For a later infrastructure rehearsal with a merchant account, apply migration 151 and use the matching gateway image. The schema still supports gateway 150 during rollout. Create a dedicated checkout login on the same PlanetScale writer as the gateway and apply `deploy/postgres/grant-checkout.sql` as the migration owner. Configure these encrypted bindings on the production Worker.
+
+| Worker secret | Purpose |
+| --- | --- |
+| `TOKENCRAFT_CHECKOUT_DATABASE_URL` | Dedicated checkout login on the gateway's database, with `sslmode=verify-full` |
+| `TOKENCRAFT_STRIPE_LIVE_KEY` | Account's Stripe restricted live key for account lookup, Checkout Sessions, PaymentIntents, and refunds |
+| `TOKENCRAFT_STRIPE_ACCOUNT_ID` | Merchant account ID used by the key |
+| `TOKENCRAFT_STRIPE_WEBHOOK_SECRET` | Signing secret for the merchant's Stripe webhook endpoint |
+
+Select **paused** for **stripe_checkout** when dispatching the workflow. For a manual deployment, set `TOKENCRAFT_STRIPE_CHECKOUT=paused` when generating the Wrangler config. This starts reconciliation, exposes the billing views and accepts signed live-mode Stripe events. New purchases stay paused at the gateway, and Billing shows no credit packs. Leave the Stripe destination disabled until the gateway exposes `POST /v1/billing/webhooks/stripe` and rejects unsigned requests with HTTP 401. The Stripe destination uses account events in snapshot format for `checkout.session.completed` and `checkout.session.async_payment_succeeded`. [Stripe webhook setup](https://docs.stripe.com/webhooks)
+
+Use **off** to remove the staged routes after any existing payment work drains. A launch that can accept new payments requires a separate release and a review of spendable managed offers, payment terms, and refund and dispute operations.
+
 ## Run the isolated proof of concept
 
 Apply migrations to a disposable PostgreSQL database. The shared migration history adds the credit journal at 132, checkout at 137, payment plugins at 138, checkout session checks at 139, and checkout link claims at 140. The earlier isolated prototype used a different migration history and needs a fresh disposable database. Checkout uses test funding in `FOUNDATION_ENV=development` with loopback managed inference bindings. Use a synthetic inference connector. A successful top-up marks the database as test-funded. The gateway rejects that database in a hosted profile or if managed inference is enabled without an isolated test checkout configuration.
@@ -81,7 +98,7 @@ python3 -B scripts/smoke_consumer_byok.py "$GATEWAY" "$ADMIN_CLI" --checkout --c
 python3 -B scripts/smoke_commerce_off.py "$GATEWAY" "$ADMIN_CLI" --console "$CONSOLE_DIST"
 ```
 
-The console option uses an existing Playwright and Chromium installation. Set `PLAYWRIGHT_MODULE` and `CHROMIUM_PATH` if those tools are outside the project's normal package and browser locations. The production rehearsal verifies TLS with its disposable CA, uses a credential-verifying external-provider stand-in and separate compute bindings, and checks scoped exports, budget rejection and the absence of checkout and wallet activity. All paid traffic in the fixture rehearsal uses test funds.
+The console option uses an existing Playwright and Chromium installation. Set `PLAYWRIGHT_MODULE` and `CHROMIUM_PATH` if those tools are outside the project's normal package and browser locations. The production rehearsal verifies TLS with its disposable CA, checks scoped exports and budgets with commerce off, then verifies the paused Stripe configuration with fixture credentials and locally signed events. All settlement checks run against a disposable database.
 
 ## Integrate separately developed billing software
 

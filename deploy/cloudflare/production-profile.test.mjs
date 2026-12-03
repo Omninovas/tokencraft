@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activeVersion, productionProfile } from "./production-profile.mjs";
+import { activeVersion, productionProfile, stripeProfile } from "./production-profile.mjs";
 
 const fal = { type: "plain_text", name: "TOKENCRAFT_PROVIDER_CATALOG",
   text: JSON.stringify({ version: 1, offers: [{ id: "fal_flux_schnell" }] }) };
@@ -22,6 +22,17 @@ test("an ambiguous configuration fails without exposing binding contents", () =>
   assert.throws(() => productionProfile("preserve", worker([{ ...fal, text: "sensitive fixture" }])),
     { message: "The active Worker has an invalid managed catalog" });
   assert.throws(() => productionProfile("preserve"), /configuration is unavailable/);
+});
+
+test("production preserves Stripe staging and rejects unsupported configurations", () => {
+  const stripe = { type: "plain_text", name: "TOKENCRAFT_STRIPE_CHECKOUT", text: "paused" };
+  assert.equal(stripeProfile("preserve", worker([fal, stripe])), "paused");
+  assert.equal(stripeProfile("preserve", worker([fal])), "off");
+  assert.equal(stripeProfile("off", worker([stripe])), "off");
+  assert.equal(stripeProfile("paused"), "paused");
+  assert.throws(() => stripeProfile("preserve", worker([stripe, stripe])), /unsupported Stripe/);
+  assert.throws(() => stripeProfile("preserve", worker([{ ...stripe, type: "secret_text" }])), /unsupported Stripe/);
+  assert.throws(() => stripeProfile("preserve", worker([{ ...stripe, text: "open" }])), /unsupported Stripe/);
 });
 
 test("the latest deployment must send all traffic to exactly one version", () => {

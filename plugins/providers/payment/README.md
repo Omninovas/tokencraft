@@ -1,6 +1,6 @@
 # Payment provider plugins
 
-The gateway uses one checkout contract for Stripe test mode, Square Sandbox, PayPal Sandbox, and the local fixture. See [optional checkout](../../../docs/commerce.md) for deployment settings and merchant setup. These adapters are compiled into the gateway. Operators choose which to enable at startup.
+The gateway uses one checkout contract for Stripe, Square Sandbox, PayPal Sandbox, and the local fixture. Stripe uses distinct processor IDs and credentials for development test checkout and paused production infrastructure. These adapters are compiled into the gateway. Operators choose which to enable at startup. [Checkout settings](../../../docs/commerce.md)
 
 Each adapter has a stable ID, a display label, the payment methods it offers, and an optional webhook route. The gateway uses this metadata to populate the checkout API and console. Add a provider by implementing `Processor` in `src/lib.rs`, registering its loader in `PLUGINS`, and adding adapter and checkout coverage.
 
