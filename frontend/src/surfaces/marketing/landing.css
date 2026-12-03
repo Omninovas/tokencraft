@@ -306,7 +306,7 @@
   background: #132b29;
 }
 
-.landing-gateway-node img { flex: none; }
+.landing-gateway-node svg { flex: none; width: 2.625rem; height: 2.625rem; }
 .landing-gateway-node::after {
   inset: 50% auto auto 100%;
   width: calc(var(--route-gap) - var(--route-branch));

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <mask id="cut"><rect width="32" height="32" fill="#fff"/><path d="M5 16 32 5M5 16H32M5 16 32 27" stroke="#000" stroke-width="2"/></mask>
+  <clipPath id="outside"><path clip-rule="evenodd" d="M0 0H32V32H0ZM15 3.5 27.5 16 15 28.5 2.5 16Z"/></clipPath>
+  <path d="M15 3.5 27.5 16 15 28.5 2.5 16Z" fill="#14b8a6" mask="url(#cut)"/>
+  <path d="M5 16 32 5M5 16H32M5 16 32 27" stroke="#14b8a6" stroke-width="2" clip-path="url(#outside)"/>
+</svg>

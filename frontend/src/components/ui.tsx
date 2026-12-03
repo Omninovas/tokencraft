@@ -1,4 +1,4 @@
-import { Children, isValidElement, type ComponentProps, type ReactElement, type ReactNode } from "react";
+import { Children, isValidElement, useId, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Button as BButton } from "@base-ui/react/button";
 import { Checkbox as BCheckbox } from "@base-ui/react/checkbox";
@@ -15,10 +15,26 @@ import { cn } from "@/lib/cn";
 import { useTheme } from "@/lib/theme";
 
 /* ── Brand mark ── */
+const RAYS = "M5 16 32 5M5 16H32M5 16 32 27";
+const DIAMOND = "M15 3.5 27.5 16 15 28.5 2.5 16Z";
+
+/** The mark: a prism that splits one beam into three. Drawn in the brand colour, so it follows the theme. */
+export function LogoMark({ className }: { className?: string }) {
+  const id = useId();
+  return (
+    <svg viewBox="0 0 32 32" aria-hidden className={cn("shrink-0 text-brand", className)}>
+      <mask id={`${id}rays`}><rect width="32" height="32" fill="#fff" /><path d={RAYS} stroke="#000" strokeWidth="2" /></mask>
+      <clipPath id={`${id}outside`}><path clipRule="evenodd" d={`M0 0H32V32H0Z${DIAMOND}`} /></clipPath>
+      <path d={DIAMOND} fill="currentColor" mask={`url(#${id}rays)`} />
+      <path d={RAYS} stroke="currentColor" strokeWidth="2" fill="none" clipPath={`url(#${id}outside)`} />
+    </svg>
+  );
+}
+
 export function Logo({ className, withText = true }: { className?: string; withText?: boolean }) {
   return (
     <Link to="/" aria-label="TokenCraft home" className={cn("flex items-center gap-2 font-display font-extrabold", className)}>
-      <img src="/brand/tokencraft-mark.png" alt="" width={32} height={32} className="h-8 w-8 shrink-0" />
+      <LogoMark className="h-8 w-8" />
       {withText && <span className="text-lg tracking-tight">TokenCraft</span>}
     </Link>
   );

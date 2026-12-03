@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { ArrowUpRight, AudioLines, Box, Check, ChevronDown, Database, GitBranch, Github, Globe, Image, KeyRound, ListTree, MessageSquare, Pause, Play, Terminal, Video, type LucideIcon } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Container, buttonClass } from "@/components/ui";
+import { Container, LogoMark, buttonClass } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { staticPreview } from "@/lib/gateway";
 import { getStartedPath } from "@/lib/onboarding";
@@ -291,7 +291,7 @@ function RoutingExplorer() {
               <div><p>Your request</p><strong>{example.request}</strong><p>{example.settings}</p></div>
             </div>
             <div className="landing-request landing-gateway-node">
-              <img src="/brand/tokencraft-mark.png" width={42} height={42} alt="" loading="lazy" />
+              <LogoMark />
               <div><strong>TokenCraft</strong><p>One API across providers</p></div>
             </div>
           </div>
