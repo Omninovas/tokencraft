@@ -122,6 +122,16 @@ The [Cloudflare production workflow](https://github.com/storytold/tokencraft/blo
 
 Run **Container smoke** on the release commit and publish its checked Linux gateway image to the account's Cloudflare registry. For the first deployment, supply `DATABASE_URL`, `SESSION_SECRET`, and `TOKENCRAFT_DEMO_PAYLOAD_KEY` as Worker secrets via Wrangler's `--secrets-file` setting or the Worker dashboard. Keep those values in Cloudflare and use a separate migration login. For PlanetScale's public CA, use the direct URL with `sslmode=verify-full` and omit libpq's `sslrootcert=system` option in the SQLx connection string. Once configured, dispatch **Cloudflare production** from the same commit on `main` with the image's digest reference and a token authorized for that Worker and its Container deployment. [Cloudflare Container deployments](https://developers.cloudflare.com/containers/guides/deploy/)
 
+### ArtCraft ID in production
+
+Save the confidential Keycloak client secret for `craft-tokencraft` as the Worker secret `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET`. The production config supplies the public issuer and client ID. Enable the authorization code flow with S256 PKCE, RS256 ID tokens, and the optional `email` scope. Register the exact redirect URI `https://tokencraft-console.brandon-396.workers.dev/v1/auth/craft/callback` for this client. The gateway connects to the public ArtCraft realm over HTTPS.
+
+Apply migration 150 and the runtime grants before deploying this release. The previous gateway at schema 149 can still start after the migration. The new gateway reads and consumes temporary OIDC flows in PostgreSQL and issues the same locally revocable TokenCraft sessions as its other sign-in methods.
+
+First-time users with a verified ArtCraft email can create a TokenCraft account with **Continue with ArtCraft ID**. Existing users sign in with their current TokenCraft method and use **User settings → Connected sign-in methods → ArtCraft ID** to connect. They can then use ArtCraft ID to access the same workspaces. The gateway resolves the account using the issuer and subject and checks the existing TokenCraft session before linking.
+
+For a self-hosted same-origin deployment, set `TOKENCRAFT_ARTCRAFT_ISSUER`, `TOKENCRAFT_ARTCRAFT_CLIENT_ID`, and `TOKENCRAFT_ARTCRAFT_CLIENT_SECRET` on the gateway and register `APP_BASE_URL` plus `/v1/auth/craft/callback` in Keycloak. Leaving all three settings unset disables the option.
+
 ### Start one cell and scale by tier
 
 Start in one region with one API replica, one continuously running worker, one dedicated PlanetScale PostgreSQL 17 writer, and a private Standard R2 artifact bucket. Use the same immutable gateway image for the API and worker. PlanetScale Postgres keeps the existing SQLx queries, migration ledger, job leases, and idempotency state. Start with the direct writer over hostname-verified TLS. Leave runtime pooling changes until they pass transaction, reconnect, and lease tests. Keep the migration owner on the direct endpoint to preserve session-scoped migration locks. [PlanetScale connection pooling](https://planetscale.com/blog/scaling-postgres-connections-with-pgbouncer) · [Hyperdrive connection pooling](https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/)

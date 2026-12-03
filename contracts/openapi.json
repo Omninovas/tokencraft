@@ -1792,6 +1792,110 @@
         ]
       }
     },
+    "/v1/auth/craft": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "artcraft_availability",
+        "responses": {
+          "200": {
+            "description": "ArtCraft ID sign-in availability",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtcraftAvailability"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/auth/craft/callback": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "artcraft_callback",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "error",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Returns to TokenCraft with a local session or a sign-in status"
+          },
+          "503": {
+            "description": "ArtCraft ID sign-in is unavailable"
+          }
+        }
+      }
+    },
+    "/v1/auth/craft/start": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "artcraft_start",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ArtcraftStart"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "ArtCraft ID authorization URL and browser binding cookie",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtcraftAuthorization"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid return path"
+          },
+          "401": {
+            "description": "Connecting a sign-in method requires a regular TokenCraft session"
+          },
+          "403": {
+            "description": "Request did not originate from the console"
+          },
+          "503": {
+            "description": "ArtCraft ID sign-in is unavailable"
+          }
+        }
+      }
+    },
     "/v1/auth/email": {
       "put": {
         "tags": [
@@ -10154,6 +10258,43 @@
           },
           "sha256": {
             "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ArtcraftAuthorization": {
+        "type": "object",
+        "required": [
+          "authorization_url"
+        ],
+        "properties": {
+          "authorization_url": {
+            "type": "string"
+          }
+        }
+      },
+      "ArtcraftAvailability": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ArtcraftStart": {
+        "type": "object",
+        "properties": {
+          "link": {
+            "type": "boolean"
+          },
+          "return_to": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "additionalProperties": false

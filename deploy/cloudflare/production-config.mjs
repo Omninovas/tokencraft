@@ -26,7 +26,12 @@ console.log(JSON.stringify({
   compatibility_flags: ["enable_request_signal"],
   workers_dev: true,
   preview_urls: false,
-  vars: { CONSOLE_ORIGIN: "https://tokencraft-console.brandon-396.workers.dev", SOURCE_REVISION: revision },
+  vars: {
+    CONSOLE_ORIGIN: "https://tokencraft-console.brandon-396.workers.dev",
+    SOURCE_REVISION: revision,
+    TOKENCRAFT_ARTCRAFT_ISSUER: "https://auth.craft.ing/realms/artcraft",
+    TOKENCRAFT_ARTCRAFT_CLIENT_ID: "craft-tokencraft",
+  },
   assets: {
     directory: fileURLToPath(assets),
     binding: "ASSETS",

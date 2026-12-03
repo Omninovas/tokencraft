@@ -57,6 +57,8 @@ jobs:
           remote_main=$(git ls-remote --exit-code origin refs/heads/main)
           read -r revision _ <<< "$remote_main"
           test "$revision" = "$GITHUB_SHA"
+          npx --offline --yes "wrangler@$WRANGLER_VERSION" secret list --format json --config "$RUNNER_TEMP/wrangler.json" |
+            jq -e 'any(.[]; .name == "TOKENCRAFT_ARTCRAFT_CLIENT_SECRET")' >/dev/null
           npx --offline --yes "wrangler@$WRANGLER_VERSION" deploy \
             --config "$RUNNER_TEMP/wrangler.json" --message "TokenCraft $GITHUB_SHA"
           for attempt in {1..12}; do
@@ -66,6 +68,8 @@ jobs:
                 "$GITHUB_SHA" frontend/dist/release.json
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/catalog/offers" |
                 jq -e '.offers == []' >/dev/null
+              curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/auth/craft" |
+                jq -e '.enabled == true' >/dev/null
               exit 0
             fi
             sleep 5

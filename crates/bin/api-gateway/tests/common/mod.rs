@@ -30,6 +30,7 @@ pub fn test_state(pool: db::PgPool) -> AppState {
     status_message: None,
     google: None,
     github: None,
+    artcraft: None,
   }
 }
 

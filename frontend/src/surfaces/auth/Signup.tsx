@@ -6,7 +6,7 @@ import { useAuth } from "@/lib/auth";
 import { gatewayEnabled } from "@/lib/gateway";
 import { defaultSignupDestination, isConnectDestination } from "@/lib/onboarding";
 import { safeRedirectPath } from "@/lib/redirect";
-import { AuthCard, Divider, SsoRow } from "./AuthCard";
+import { AuthCard, SsoRow } from "./AuthCard";
 
 export default function Signup() {
   const navigate = useNavigate();
@@ -52,7 +52,6 @@ export default function Signup() {
         onSignedIn={() => navigate(destination, { replace: true })}
         destination={destination}
       />
-      <Divider />
       <form className="space-y-4" onSubmit={submit}>
         {(!requestedDestination || !connecting) && <label className="block space-y-1.5 text-sm font-medium">
           <span>Full name</span>

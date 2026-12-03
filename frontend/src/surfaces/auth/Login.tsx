@@ -2,10 +2,11 @@ import { useState, type FormEvent } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Button, Input } from "@/components/ui";
 import { ApiError } from "@/lib/api";
+import { artcraftNotice } from "@/lib/artcraft";
 import { useAuth } from "@/lib/auth";
 import { isConnectDestination } from "@/lib/onboarding";
 import { safeRedirectPath } from "@/lib/redirect";
-import { AuthCard, Divider, SsoRow } from "./AuthCard";
+import { AuthCard, SsoRow } from "./AuthCard";
 
 export default function Login() {
   const navigate = useNavigate();
@@ -16,6 +17,7 @@ export default function Login() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const providerNotice = artcraftNotice(params.get("artcraft"));
 
   // Post-login destination: a safe same-origin ?redirect_to, else where RequireAuth
   // bounced them from, else the dashboard.
@@ -51,8 +53,8 @@ export default function Login() {
         </>
       }
     >
+      {providerNotice && <p role="alert" className="rounded-lg bg-rose-500/10 px-3 py-2 text-sm text-rose-500">{providerNotice}</p>}
       <SsoRow onSignedIn={() => navigate(from, { replace: true })} destination={from} />
-      <Divider />
       <form className="space-y-4" onSubmit={submit}>
         <label className="block space-y-1.5 text-sm font-medium">
           <span>Email</span>

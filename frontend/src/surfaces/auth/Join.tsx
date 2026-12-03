@@ -4,7 +4,7 @@ import { Button, Input, Label } from "@/components/ui";
 import { api, ApiError, type ApiInvitation } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { rememberLastAccount } from "@/lib/org";
-import { AuthCard, Divider, SsoRow } from "./AuthCard";
+import { AuthCard, SsoRow } from "./AuthCard";
 
 /**
  * The join page (accounts.md §4). Entry: the emailed magic link (`/join?token=…`), the
@@ -193,7 +193,6 @@ function LoginAndJoin({ invite, orgName, credential }: JoinProps) {
         destination={`/join?token=${encodeURIComponent(credential)}`}
         onSignedIn={() => void refresh()}
       />
-      <Divider />
       <form className="space-y-4" onSubmit={submit}>
         <div>
           <Label>Email</Label>

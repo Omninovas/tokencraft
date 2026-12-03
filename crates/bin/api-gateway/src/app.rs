@@ -109,6 +109,8 @@ pub async fn run(mut cfg: config::Config) -> anyhow::Result<()> {
       .github_oauth
       .clone()
       .map(|g| Arc::new(crate::auth::github::GithubAuth::new(g.client_id, g.client_secret))),
+    artcraft: crate::auth::artcraft::ArtcraftAuth::from_env(&cfg.app_base_url, cfg.environment.is_hosted())?
+      .map(Arc::new),
   };
   if state.resend_api_key.is_none() {
     tracing::warn!("RESEND_API_KEY not set — outbound email will be logged and skipped");
@@ -303,6 +305,9 @@ fn build_router_inner(
     .route("/v1/auth/logout", post(auth::logout_handler))
     .route("/v1/auth/me", get(auth::me_handler))
     .route("/v1/auth/oauth/:provider/callback", post(auth::oauth_callback_handler))
+    .route("/v1/auth/craft", get(auth::artcraft_availability))
+    .route("/v1/auth/craft/start", post(auth::artcraft_start))
+    .route(crate::auth::artcraft::CALLBACK, get(auth::artcraft_callback))
     // account security: password, email, forgot/reset, sessions
     .route("/v1/auth/password", put(account::change_password_handler))
     // login methods: the password entry + SSO connections (POST {provider} links, DELETE

@@ -7,6 +7,7 @@
 pub mod account_audit_logs;
 pub mod accounts;
 pub mod api_keys;
+pub mod artcraft_oidc;
 pub mod email_changes;
 pub mod email_sends;
 pub mod email_verifications;

@@ -35,6 +35,11 @@ export class Gateway extends DurableObject {
           DATABASE_URL,
           SESSION_SECRET,
           TOKENCRAFT_DEMO_PAYLOAD_KEY,
+          ...(this.env.TOKENCRAFT_ARTCRAFT_CLIENT_SECRET ? {
+            TOKENCRAFT_ARTCRAFT_ISSUER: this.env.TOKENCRAFT_ARTCRAFT_ISSUER,
+            TOKENCRAFT_ARTCRAFT_CLIENT_ID: this.env.TOKENCRAFT_ARTCRAFT_CLIENT_ID,
+            TOKENCRAFT_ARTCRAFT_CLIENT_SECRET: this.env.TOKENCRAFT_ARTCRAFT_CLIENT_SECRET,
+          } : {}),
         },
         entrypoint: [
           "/bin/sh", "-ec",

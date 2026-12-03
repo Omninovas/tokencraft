@@ -492,6 +492,12 @@ export const api = {
 
   listLoginMethods: () => request<ApiLoginMethods>("GET", "/v1/auth/login_methods"),
 
+  artcraftAvailability: (signal: AbortSignal) =>
+    request<{ enabled: boolean }>("GET", "/v1/auth/craft", undefined, signal),
+
+  startArtcraft: (returnTo: string, link: boolean) =>
+    request<{ authorization_url: string }>("POST", "/v1/auth/craft/start", { return_to: returnTo, link }),
+
   /** Link Google to the CURRENT user (verified server-side; 409 if linked elsewhere). */
   linkGoogle: (credential: string) =>
     request<ApiLoginMethods>("POST", "/v1/auth/login_methods/google", { credential }),

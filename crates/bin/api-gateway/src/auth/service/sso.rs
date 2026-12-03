@@ -8,6 +8,7 @@ use db_queries::{
 };
 use enums::{AuditEvent, SessionCreationType};
 
+use crate::auth::artcraft::{Identity, PROVIDER as ARTCRAFT};
 use crate::auth::email::{canonicalize, canonicalize_clean};
 use crate::auth::token::JwtKeys;
 use crate::error::{ApiError, ApiResult};
@@ -32,7 +33,7 @@ pub struct SsoLoginArgs<'a> {
 /// NEVER on email. A matching email with no existing connection is a hard stop (no silent
 /// merge — prevents takeover).
 pub async fn oauth_login(pool: &db::PgPool, jwt: &JwtKeys, args: SsoLoginArgs<'_>, meta: &ReqMeta) -> ApiResult<AuthOutcome> {
-  if args.provider != "google" && args.provider != "github" {
+  if !matches!(args.provider, "google" | "github" | ARTCRAFT) {
     return Err(ApiError::BadRequest(format!("unsupported provider: {}", args.provider)));
   }
 
@@ -52,6 +53,26 @@ pub async fn oauth_login(pool: &db::PgPool, jwt: &JwtKeys, args: SsoLoginArgs<'_
     .await?
     .ok_or_else(|| ApiError::Conflict("sign in to your account to connect this provider".into()))?;
   sign_in_connected(pool, jwt, conn, meta).await
+}
+
+pub async fn artcraft_login(
+  pool: &db::PgPool,
+  jwt: &JwtKeys,
+  identity: &Identity,
+  meta: &ReqMeta,
+) -> ApiResult<AuthOutcome> {
+  if let Some(email) = &identity.verified_email {
+    return oauth_login(pool, jwt, SsoLoginArgs {
+      provider: ARTCRAFT,
+      provider_user_id: &identity.subject,
+      email,
+      display_name: identity.name.as_deref(),
+    }, meta).await;
+  }
+  let connection = sso::find_sso_by_provider_sub(pool, ARTCRAFT, &identity.subject)
+    .await?
+    .ok_or_else(|| ApiError::Forbidden("Verify your email with ArtCraft ID before creating an account".into()))?;
+  sign_in_connected(pool, jwt, connection, meta).await
 }
 
 async fn sign_in_connected(
@@ -199,6 +220,9 @@ pub async fn unlink_sso(
     .find(|c| &c.id == sso_id)
     .ok_or_else(|| ApiError::NotFound("connection not found".into()))?;
 
+  if conn.provider == ARTCRAFT && identity.password_hash.is_none() {
+    return Err(ApiError::Forbidden("Set a TokenCraft password before disconnecting ArtCraft ID".into()));
+  }
   if identity.password_hash.is_none() && identity.email_verified_at.is_none() {
     return Err(ApiError::Forbidden(
       "set a password or verify your email first — removing this connection could lock you out".into(),

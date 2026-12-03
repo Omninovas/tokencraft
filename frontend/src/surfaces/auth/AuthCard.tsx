@@ -1,5 +1,6 @@
-import { type ReactNode } from "react";
-import { Card } from "@/components/ui";
+import { useState, type ReactNode } from "react";
+import { Button, Card } from "@/components/ui";
+import { startArtcraftSignIn, useArtcraftAvailability } from "@/lib/artcraft";
 import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { githubSsoEnabled, startGithubSignIn } from "@/lib/github";
 import { googleSsoEnabled } from "@/lib/google";
@@ -22,9 +23,31 @@ export function AuthCard({ title, subtitle, children, footer }: { title: string;
  * establishes the session in-page; GitHub leaves the page entirely, so it stashes
  * `destination` and the callback route finishes the journey. */
 export function SsoRow({ onSignedIn, destination }: { onSignedIn: () => void; destination: string }) {
-  if (!googleSsoEnabled && !githubSsoEnabled) return null;
+  const artcraftEnabled = useArtcraftAvailability();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (!artcraftEnabled && !googleSsoEnabled && !githubSsoEnabled) return null;
+
+  const continueWithArtcraft = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await startArtcraftSignIn(destination);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "ArtCraft ID sign-in failed. Try again.");
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-2">
+      {artcraftEnabled && (
+        <Button type="button" variant="outline" className="w-full" disabled={busy}
+          onClick={() => void continueWithArtcraft()}>
+          {busy ? "Opening ArtCraft ID…" : "Continue with ArtCraft ID"}
+        </Button>
+      )}
+      {error && <p role="alert" className="text-sm text-rose-500">{error}</p>}
       {googleSsoEnabled && <GoogleSignInButton onSuccess={onSignedIn} />}
       {githubSsoEnabled && (
         <button
@@ -36,6 +59,7 @@ export function SsoRow({ onSignedIn, destination }: { onSignedIn: () => void; de
           Continue with GitHub
         </button>
       )}
+      <Divider />
     </div>
   );
 }
@@ -50,8 +74,7 @@ function GithubMark({ className }: { className?: string }) {
 }
 
 /** Renders nothing when there are no SSO options to divide from. */
-export function Divider() {
-  if (!googleSsoEnabled && !githubSsoEnabled) return null;
+function Divider() {
   return (
     <div className="flex items-center gap-3 text-xs text-muted">
       <span className="h-px flex-1 bg-border" />

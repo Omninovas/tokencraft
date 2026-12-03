@@ -40,4 +40,5 @@ pub struct AppState {
   pub google: Option<Arc<crate::auth::google::GoogleAuth>>,
   /// GitHub code exchanger. `None` when GITHUB_CLIENT_ID/SECRET are unset — same graceful-off.
   pub github: Option<Arc<crate::auth::github::GithubAuth>>,
+  pub artcraft: Option<Arc<crate::auth::artcraft::ArtcraftAuth>>,
 }

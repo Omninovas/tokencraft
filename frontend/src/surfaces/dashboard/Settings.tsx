@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Check, Image as ImageIcon, Laptop, Loader2, Palette, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { Badge, Button, Card, Input, Label } from "@/components/ui";
 import { AvatarEditorModal } from "@/components/AvatarEditorModal";
 import { UserAvatar, userInitials } from "@/components/UserAvatar";
 import { api, ApiError, type ApiLoginMethods, type ApiSession } from "@/lib/api";
+import { artcraftNotice, startArtcraftSignIn, useArtcraftAvailability } from "@/lib/artcraft";
 import { useAuth } from "@/lib/auth";
 import { MONOGRAM_GRADIENTS, monogramGradientCss } from "@/lib/gradients";
 import { githubSsoEnabled, startGithubSignIn } from "@/lib/github";
@@ -626,6 +627,10 @@ function ChangePasswordCard() {
 
 function LoginMethodsCard() {
   const { user, refresh } = useAuth();
+  const artcraftEnabled = useArtcraftAvailability();
+  const [params] = useSearchParams();
+  const artcraftStatus = params.get("artcraft");
+  const artcraftMessage = artcraftNotice(artcraftStatus);
   const [methods, setMethods] = useState<ApiLoginMethods | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice>(null);
@@ -684,8 +689,9 @@ function LoginMethodsCard() {
 
   const connection = (provider: string) => methods?.sso_connections.find((c) => c.provider === provider);
 
-  const row = (provider: "google" | "github", label: string, connectUi: ReactNode) => {
+  const row = (provider: "artcraft" | "google" | "github", label: string, connectUi: ReactNode) => {
     const conn = connection(provider);
+    const mayRemove = provider === "artcraft" ? user?.has_password === true : canRemove;
     return (
       <div
         key={provider}
@@ -706,9 +712,10 @@ function LoginMethodsCard() {
             variant="outline"
             size="sm"
             onClick={() => void unlink(conn.id, label)}
-            disabled={busy !== null || !canRemove}
+            disabled={busy !== null || !mayRemove}
             title={
-              canRemove ? undefined : "Set a password or verify your email first — otherwise you could be locked out."
+              mayRemove ? undefined : provider === "artcraft" ? "Set a TokenCraft password first."
+                : "Set a password or verify your email first — otherwise you could be locked out."
             }
             className="border-rose-500/40 text-rose-500 hover:border-rose-500 disabled:opacity-50"
           >
@@ -725,10 +732,27 @@ function LoginMethodsCard() {
     <Card className="p-6">
       <h2 className="font-display font-semibold">Connected sign-in methods</h2>
       <p className="mt-1 text-sm text-muted">
-        Sign in with Google or GitHub alongside your email.
+        Manage the accounts you use to sign in to TokenCraft.
         {!canRemove && " Disconnecting is disabled until you set a password or verify your email."}
       </p>
       <div className="mt-4 space-y-2">
+        {(connection("artcraft") || (artcraftEnabled && methods)) && row(
+          "artcraft",
+          "ArtCraft ID",
+          <Button variant="outline" size="sm" disabled={busy !== null}
+            onClick={async () => {
+              setBusy("artcraft-connect");
+              setNotice(null);
+              try {
+                await startArtcraftSignIn("/dashboard/user/settings", true);
+              } catch (error) {
+                setNotice({ tone: "err", text: error instanceof Error ? error.message : "Couldn't connect ArtCraft ID." });
+                setBusy(null);
+              }
+            }}>
+            {busy === "artcraft-connect" ? "Opening ArtCraft ID…" : "Connect"}
+          </Button>,
+        )}
         {row(
           "google",
           "Google",
@@ -757,7 +781,9 @@ function LoginMethodsCard() {
           ),
         )}
       </div>
-      <NoticeRow notice={notice} />
+      <NoticeRow notice={notice ?? (artcraftMessage ? {
+        tone: artcraftStatus === "connected" ? "ok" : "err", text: artcraftMessage,
+      } : null)} />
     </Card>
   );
 }
