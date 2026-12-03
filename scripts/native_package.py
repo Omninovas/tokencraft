@@ -71,6 +71,7 @@ SUPPORT_FILES = (
     "examples/postgres/export_to_postgres.py", "examples/postgres/postgres_usage_views.sql",
     "examples/postgres/grant_sync_role.sql", "examples/postgres/smoke.py",
     "frontend/public/design/index.html", "sdk/rust/README.md", "sdk/typescript/README.md",
+    "deploy/cloudflare/artcraft-inference.json",
     "scripts/smoke_hosted_console.sh", "scripts/smoke_authenticated_gateway.py", "scripts/console_security_headers.mjs",
     "deploy/postgres/grant-runtime.sql", "deploy/postgres/grant-checkout.sql",
     "deploy/postgres/grant-example-connector.sql", "deploy/haproxy/cell-api.cfg",

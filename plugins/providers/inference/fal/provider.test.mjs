@@ -46,6 +46,18 @@ test('enforces the image prompt limit in UTF-8 bytes', () => {
   assert.equal(provider.input({ model, input: { ...jobInput, prompt: prompt + 'x' } }), undefined);
 });
 
+test('maps the fixed Veo preset without admitting a different duration or reference', () => {
+  const provider = fal({ origin: 'http://127.0.0.1', key: 'test-vendor-key', artifactOrigins: [] });
+  const model = 'fal-ai/veo3.1/fast';
+  const input = { kind: 'video', prompt: 'a square', duration_seconds: 4, aspect_ratio: '16:9', resolution: '720p' };
+  assert.deepEqual(provider.input({ model, input }), {
+    prompt: input.prompt, duration: '4s', aspect_ratio: '16:9', resolution: '720p', generate_audio: true,
+  });
+  assert.equal(provider.input({ model, input: { ...input, duration_seconds: 8 } }), undefined);
+  assert.equal(provider.input({ model, input: { ...input, first_frame: {} } }), undefined);
+  assert.equal(provider.model(model).statusPath, 'fal-ai/veo3.1');
+});
+
 test('requires the dedicated PNG input for single-frame video', () => {
   const provider = fal({ origin: 'http://127.0.0.1', key: 'test-vendor-key', artifactOrigins: [] });
   const model = 'fal-ai/pixverse/v6/image-to-video';

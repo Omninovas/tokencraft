@@ -179,6 +179,44 @@ test('retries a confirmed throttle once across a restart', async () => {
   }
 });
 
+test('pins a Seedance 2.5 task to its submitted model across restart', async (t) => {
+  const state = await mkdtemp(join(tmpdir(), 'tokencraft-kinovi-model-'));
+  t.after(() => rm(state, { recursive: true }));
+  const model = 'seedance2-5';
+  const id = 'seedance-preset';
+  const vendor = createServer(async (request, response) => {
+    if (request.method === 'POST') {
+      assert.equal(request.url, submitPath);
+      const payload = await readJson(request);
+      assert.equal(payload.model, model);
+      assert.equal(payload.inputs.duration, 5);
+      return send(response, 200, acknowledgement);
+    }
+    return send(response, 200, { ...resultReply('https://static.kinovi.ai/fixture.mp4'), model });
+  });
+  const origin = await listen(vendor);
+  const provider = kinovi({ origin, key: 'test-vendor-key', artifactOrigins: [] });
+  const start = () => queueServer({ state, token: 'test-gateway-key', provider });
+  let plugin = await start();
+  try {
+    const first = await listen(plugin);
+    const authorization = 'Bearer test-gateway-key';
+    const receipt = await fetch(`${first}/v1/jobs`, {
+      method: 'POST', headers: { authorization, 'idempotency-key': id },
+      body: JSON.stringify({ version: 1, request_id: id, model, input: jobInput }),
+    });
+    assert.equal((await receipt.json()).outcome.status, 'accepted');
+    await close(plugin);
+    plugin = await start();
+    const second = await listen(plugin);
+    const poll = await fetch(`${second}/v1/jobs/${id}`, { headers: { authorization } });
+    assert.equal((await poll.json()).status, 'succeeded');
+  } finally {
+    await close(plugin);
+    await close(vendor);
+  }
+});
+
 test('maps queued work, persists the handle on restart, and fetches artifact bytes', { timeout: 5000 }, async (t) => {
   const state = await mkdtemp(join(tmpdir(), 'tokencraft-plugin-'));
   let plugin;
