@@ -88,7 +88,7 @@ export default function ModelPage() {
         </div>
       </header>
 
-      <nav aria-label="Model sections" className="sticky top-0 z-30 -mx-3.5 mt-2.5 border-b border-border bg-bg/95 px-3.5 backdrop-blur-sm sm:-mx-8 sm:mt-3 sm:px-8">
+      <nav aria-label="Model sections" className="sticky top-[var(--site-header,0px)] z-30 -mx-3.5 mt-2.5 border-b border-border bg-bg/95 px-3.5 backdrop-blur-sm sm:-mx-8 sm:mt-3 sm:px-8">
         <div className="grid grid-cols-3 gap-x-1 sm:flex">
           {TABS.map((t) => (
             <Link

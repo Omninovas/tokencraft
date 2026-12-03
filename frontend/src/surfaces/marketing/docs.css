@@ -112,13 +112,13 @@
 .docs-intro p { max-width: 60ch; margin-top: 0.55rem; color: hsl(var(--muted)); font-size: 0.95rem; line-height: 1.65; }
 
 .docs-section {
-  scroll-margin-top: 1.75rem;
+  scroll-margin-top: calc(1.75rem + var(--site-header, 0px));
   padding-top: 0.05px;
   margin-top: clamp(2.1rem, 5vw, 3.5rem);
 }
 .docs-intro + .docs-section { margin-top: clamp(1.5rem, 3vw, 2rem); }
 .docs-section + .docs-section { border-top: 1px solid var(--docs-line); padding-top: clamp(1.4rem, 4vw, 2.5rem); }
-.docs-content, .docs-steps li, .docs-topic, .docs-endpoints tr { scroll-margin-top: 1.75rem; }
+.docs-content, .docs-steps li, .docs-topic, .docs-endpoints tr { scroll-margin-top: calc(1.75rem + var(--site-header, 0px)); }
 .docs-content:focus, .docs-section:focus, .docs-steps li:focus, .docs-topic:focus { outline: none; }
 
 .docs-section-title {
@@ -409,9 +409,9 @@ a.docs-endpoint-link:hover code { text-decoration: underline; text-underline-off
   .docs-desktop-toc {
     display: grid;
     position: sticky;
-    top: 0;
+    top: var(--site-header, 0px);
     gap: 1.45rem;
-    max-height: 100vh;
+    max-height: calc(100vh - var(--site-header, 0px));
     overflow-y: auto;
     overscroll-behavior: contain;
     padding: 1.75rem 1rem 1.75rem 0.55rem;

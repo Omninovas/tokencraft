@@ -31,8 +31,9 @@ export default function MarketingLayout() {
   }, [hash, navigationType, pathname]);
 
   return (
-    <div className="min-h-screen bg-bg text-fg">
-      <header className="border-b border-border bg-bg">
+    // --site-header is the sticky bar's height (48px and its border), for whatever sticks or scrolls to an anchor under it.
+    <div className="min-h-screen bg-bg text-fg [--site-header:3.0625rem]">
+      <header className="sticky top-0 z-40 border-b border-border bg-bg">
         <Container className="flex max-w-none px-0 sm:px-0">
           <Logo className="h-12 shrink-0 border-r border-border pe-4 sm:pe-5" />
           {/* The page links sit in the bar from 768px; below that they move into the menu at its end, so the bar stays one row. */}
