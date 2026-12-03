@@ -19,6 +19,16 @@ Set `VITE_TOKENCRAFT_PACKAGED=true` for a native launcher build, `VITE_TOKENCRAF
 
 Pages are built from the tokens and component kit described in the [design system](design-system.md).
 
+## Sign-in tests
+
+Run the sign-in browser tests against the production console build with a fixture identity provider.
+
+```sh
+npm run build
+npx playwright install --only-shell chromium
+npm run test:auth
+```
+
 ## Shared example prompts
 
 Use the exact prompt and settings from the [image suite](content/benchmark-suites/image-1.json) or the [video, mesh, and world suites](src/lib/model-examples.ts). Confirm the request, model, provider, and output before publishing approved media. Create a new suite revision when a prompt or comparison setting changes.

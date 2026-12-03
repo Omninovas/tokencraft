@@ -14,7 +14,7 @@ export function AuthCard({ title, subtitle, children, footer }: { title: string;
         {subtitle && <p className="mt-1 text-sm text-muted">{subtitle}</p>}
         <div className="mt-6 space-y-4">{children}</div>
       </Card>
-      <p className="mt-5 text-center text-sm text-muted">{footer}</p>
+      {footer && <p className="mt-5 text-center text-sm text-muted">{footer}</p>}
     </div>
   );
 }
