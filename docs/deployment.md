@@ -132,11 +132,14 @@ The normal release keeps the current Stripe setting. Deploy the Stripe-capable g
 
 ### Enable the fal production pilot
 
-Set the encrypted `FAL_KEY` in the production Worker. Select `fal` or `both` in **Cloudflare production**, or set `TOKENCRAFT_PROVIDER_PILOT=true` when generating the production Wrangler config for a manual release. The pilot loads one managed connector-backed offer, `fal_flux_schnell`, for FLUX.1 Schnell. The Worker gives the vendor key to the fal connector and the gateway receives a separate loopback connector token.
+Set the encrypted `FAL_KEY` in the production Worker. Select the `fal` or `both` inference profile in **Cloudflare production**, or set `TOKENCRAFT_PROVIDER_PILOT=true` when generating Wrangler config manually. The Worker starts separate fal image and chat connectors and gives the gateway an independent loopback token for each.
 
-The pilot allows one 512×512 PNG per request at the reviewed list rate of $0.003 per image. A shared Durable Object reserves each upstream submission attempt before it leaves TokenCraft. Its 1,000-attempt allowance persists across restarts, redeployments, and retries, bounding the pilot at $3 at that rate. Successful receipts can still be polled when the allowance is exhausted. A minute-by-minute trigger keeps polling available during the pilot. [fal pricing](https://fal.ai/models/fal-ai/flux/schnell)
+- `flux_schnell` generates one 512×512 PNG per request at the reviewed list rate of $0.003 per image. Its Durable Object allowance covers 1,000 upstream attempts and existing receipts can still be polled after the allowance runs out. [fal pricing](https://fal.ai/models/fal-ai/flux/schnell)
+- `gpt_41_mini` serves GPT‑4.1 mini through fal's Chat Completions endpoint. The pilot accepts text requests up to 16 KiB and 1,024 output tokens. Its separate Durable Object allowance covers 100 upstream attempts. The pilot uses the upstream model's published OpenRouter token rates for TokenCraft quotes. [fal chat API](https://fal.ai/models/openrouter/router/openai/v1/chat/completions) · [OpenRouter model pricing](https://openrouter.ai/openai/gpt-4.1-mini)
 
-Verify the binding with the [catalog preflight](provider-connectors.md#check-catalog-bindings) and send a limited request from a scoped project key. Check the result and its digest, the request trace, the project's usage, and its connector logs. Drain accepted jobs before disabling the pilot.
+The allowances persist across restarts and releases and reserve each attempt before upstream I/O. A minute-by-minute trigger keeps the gateway available for polling and queued work.
+
+Verify the bindings with the [catalog preflight](provider-connectors.md#check-catalog-bindings). Send a limited request from a scoped project key. For chat, set `model` to `gpt_41_mini`, `stream` to `true`, and `stream_options.include_usage` to `true` on `POST /v1/chat/completions`. Check for incremental text, a final usage frame, and `[DONE]`. Drain accepted jobs before disabling the pilot.
 
 ### Enable ArtCraft inference presets
 

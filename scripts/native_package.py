@@ -38,7 +38,7 @@ INFERENCE = "plugins/providers/inference"
 PLUGIN_COMMON = ("LICENSE", "README.md", "bindings.example.json", "catalog.example.json",
                  "index.mjs", "package.json", "service-auth.mjs", "service-auth.test.mjs")
 PLUGIN_FILES = {
-    "fal": ("fal-webhooks.mjs", "models.mjs", "provider.mjs", "provider.test.mjs", "queue.mjs",
+    "fal": ("chat.mjs", "chat.test.mjs", "fal-webhooks.mjs", "models.mjs", "provider.mjs", "provider.test.mjs", "queue.mjs",
             "tenant-keys.mjs", "tenant-keys.test.mjs"),
     "kinovi": ("provider.mjs", "provider.test.mjs", "queue.mjs", "tenant-keys.mjs", "tenant-keys.test.mjs"),
     "openrouter": ("proxy.mjs", "proxy.test.mjs"),
@@ -71,7 +71,7 @@ SUPPORT_FILES = (
     "examples/postgres/export_to_postgres.py", "examples/postgres/postgres_usage_views.sql",
     "examples/postgres/grant_sync_role.sql", "examples/postgres/smoke.py",
     "frontend/public/design/index.html", "sdk/rust/README.md", "sdk/typescript/README.md",
-    "deploy/cloudflare/artcraft-inference.json",
+    "deploy/cloudflare/artcraft-inference.json", "deploy/cloudflare/provider-pilot.json",
     "scripts/smoke_hosted_console.sh", "scripts/smoke_authenticated_gateway.py", "scripts/console_security_headers.mjs",
     "deploy/postgres/grant-runtime.sql", "deploy/postgres/grant-checkout.sql",
     "deploy/postgres/grant-example-connector.sql", "deploy/haproxy/cell-api.cfg",

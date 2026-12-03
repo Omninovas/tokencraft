@@ -59,8 +59,9 @@ function validContentPart(part, role) {
   }
 }
 
-export function openRouterProxy({ endpoint, upstreamKey, tenantKeys = false, gatewayKey, models,
-  previousToken, previousTokenExpiresAt, monitoringToken, traceLogs = false }) {
+export function chatProxy({ endpoint, upstreamKey, tenantKeys = false, gatewayKey, models,
+  previousToken, previousTokenExpiresAt, monitoringToken, traceLogs = false,
+  authorizationScheme = 'Bearer', service = 'tokencraft-plugin-openrouter', checkUpstream }) {
   const monitor = monitoringProbe(monitoringToken, gatewayKey, previousToken, ['chat']);
   const authorize = serviceAuthorization(gatewayKey, {
     previousToken, previousTokenExpiresAt, minimumPreviousLength: tenantKeys ? 32 : 1,
@@ -74,7 +75,7 @@ export function openRouterProxy({ endpoint, upstreamKey, tenantKeys = false, gat
       return error(response, 404, 'unknown endpoint');
     }
     monitor?.record('chat', response);
-    if (traceLogs) logRequestTrace(request, response, 'tokencraft-plugin-openrouter', 'chat');
+    if (traceLogs) logRequestTrace(request, response, service, 'chat');
     const delegated = request.headersDistinct[tenantKeyHeader];
     const tenantKey = delegated?.length === 1 ? delegated[0] : '';
     if (tenantKeys ? !/^sk-or-v1-[a-f0-9]{64}$/.test(tenantKey) : delegated !== undefined) {
@@ -95,12 +96,16 @@ export function openRouterProxy({ endpoint, upstreamKey, tenantKeys = false, gat
     const abort = new AbortController();
     response.once('close', () => abort.abort());
     try {
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(90_000)]);
+      const payload = JSON.stringify(requestOptions(body));
+      const denied = await checkUpstream?.(payload, body, signal);
+      if (denied) return error(response, denied, 'chat request unavailable');
       const upstream = await fetch(endpoint, {
         method: 'POST',
         redirect: 'error',
-        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(90_000)]),
-        headers: { authorization: `Bearer ${providerKey}`, 'content-type': 'application/json' },
-        body: JSON.stringify(requestOptions(body)),
+        signal,
+        headers: { authorization: `${authorizationScheme} ${providerKey}`, 'content-type': 'application/json' },
+        body: payload,
       });
       if (!upstream.ok) {
         const known = [400, 401, 402, 403, 413, 422, 429];

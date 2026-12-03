@@ -122,6 +122,8 @@
 !plugins/providers/inference/fal/catalog.example.json
 !plugins/providers/inference/fal/fal-webhooks.mjs
 !plugins/providers/inference/fal/index.mjs
+!plugins/providers/inference/fal/chat.mjs
+!plugins/providers/inference/fal/chat.test.mjs
 !plugins/providers/inference/fal/models.mjs
 !plugins/providers/inference/fal/package.json
 !plugins/providers/inference/fal/provider.mjs
@@ -182,6 +184,7 @@
 !deploy/container/run-demo.sh
 !deploy/container/provider-pilot.mjs
 !deploy/cloudflare/artcraft-inference.json
+!deploy/cloudflare/provider-pilot.json
 !scripts/native_package.py
 !scripts/compute_plugins.py
 !scripts/postgres_tools.py

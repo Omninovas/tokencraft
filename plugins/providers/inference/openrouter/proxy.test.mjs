@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
-import { openRouterProxy } from './proxy.mjs';
+import { chatProxy } from './proxy.mjs';
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -36,7 +36,7 @@ test('forwards JSON and SSE with the vendor key and strips provider overrides', 
     return response.end('{"choices":[]}');
   });
   const base = await listen(vendor);
-  const proxy = openRouterProxy({
+  const proxy = chatProxy({
     endpoint: `${base}/api/v1/chat/completions`,
     upstreamKey: 'test-vendor-key',
     gatewayKey: 'test-gateway-key',
@@ -87,7 +87,7 @@ test('uses only a delegated key on a tenant binding after authenticating the gat
     response.writeHead(200, { 'content-type': 'application/json' }).end('{"choices":[]}');
   });
   const endpoint = await listen(vendor);
-  const proxy = openRouterProxy({ endpoint, tenantKeys: true, gatewayKey: 'fixture-gateway-token',
+  const proxy = chatProxy({ endpoint, tenantKeys: true, gatewayKey: 'fixture-gateway-token',
     models: new Set(['vendor/model']) });
   const url = `${await listen(proxy)}/v1/chat/completions`;
   t.after(async () => {

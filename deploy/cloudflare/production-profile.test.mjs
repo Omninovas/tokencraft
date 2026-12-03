@@ -11,6 +11,10 @@ test("preserve retains the modes in the active configuration", () => {
   assert.deepEqual(productionProfile("preserve", worker([fal, artcraft, { name: "FAL_KEY", type: "secret_text" }])),
     productionProfile("both"));
   assert.deepEqual(productionProfile("preserve", worker([fal])), productionProfile("fal"));
+  const current = { ...fal, text: JSON.stringify({ version: 1,
+    offers: [{ id: "fal_gpt_41_mini" }, { id: "fal_flux_schnell" }],
+  }) };
+  assert.deepEqual(productionProfile("preserve", worker([current])), productionProfile("fal"));
   assert.deepEqual(productionProfile("preserve", worker([artcraft])), productionProfile("artcraft"));
   assert.deepEqual(productionProfile("preserve", worker([])), productionProfile("none"));
 });

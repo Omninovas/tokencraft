@@ -73,3 +73,22 @@ each for `source_image` and `mask`, with a 1024 × 1024 PNG result. The transiti
 declares one PNG each for `first_frame` and `last_frame`. Use the scoped
 operation API to send these roles as uploaded assets or prior artifact slots.
 Configure prices for your own supplier account before enabling the examples.
+
+## Stream chat
+
+Start the separate OpenAI-compatible chat service with `npm run start:chat`. Set `FAL_KEY` in the plugin environment, `FAL_CHAT_MODEL` to the one allowed upstream model (for example, `openai/gpt-4.1-mini`), and `TOKENCRAFT_LOCAL_CHAT_KEY_FAL` to a gateway-to-plugin bearer token. The default listener is `127.0.0.1:4024`.
+
+Use the `fal_gpt_41_mini` text offer from the [hosted pilot catalog](../../../../deploy/cloudflare/provider-pilot.json) as a template. Review the token rates and add this binding to your local `chat-bindings.json`.
+
+```json
+{
+  "version": 1,
+  "bindings": [{
+    "name": "fal-chat",
+    "endpoint": "http://127.0.0.1:4024/v1/chat/completions",
+    "key_env": "TOKENCRAFT_LOCAL_CHAT_KEY_FAL"
+  }]
+}
+```
+
+Set the same bearer token in the gateway environment and run [binding preflight](../../../../docs/provider-connectors.md#check-catalog-bindings). The connector sends the vendor key using fal's `Key` authorization scheme and forwards both JSON and SSE. [fal Chat Completions API](https://fal.ai/models/openrouter/router/openai/v1/chat/completions)

@@ -1,4 +1,4 @@
-import { openRouterProxy } from './proxy.mjs';
+import { chatProxy } from './proxy.mjs';
 
 const {
   OPENROUTER_API_KEY: upstreamKey,
@@ -16,7 +16,7 @@ if (!gatewayKey || !OPENROUTER_MODELS || (tenantKeys ? upstreamKey || gatewayKey
 }
 const models = new Set(OPENROUTER_MODELS.split(',').map((model) => model.trim()).filter(Boolean));
 if (!models.size) throw new Error('configure at least one OpenRouter model');
-openRouterProxy({
+chatProxy({
   endpoint: 'https://openrouter.ai/api/v1/chat/completions',
   upstreamKey, tenantKeys, gatewayKey, models,
   traceLogs: process.env.TOKENCRAFT_PLUGIN_TRACE_LOGS === 'true',

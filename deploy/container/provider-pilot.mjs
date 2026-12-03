@@ -70,6 +70,7 @@ async function start() {
     TOKENCRAFT_QUEUE_STATE_ORIGIN: origin, FAL_KEY, ...gatewayEnv } = process.env;
   const offers = pilot ? JSON.parse(pilot).offers : [];
   const bindings = [];
+  const chatOffer = offers.find(({ local_binding }) => local_binding === "fal-chat");
   const falArtifactOrigins = "https://v3.fal.media,https://v3b.fal.media,https://v3c.fal.media";
   if (pilot) {
     await hostedQueueState(origin, "fal").load("__startup_probe__");
@@ -98,6 +99,19 @@ async function start() {
       }),
     ]));
   }
+  if (chatOffer) {
+    const token = randomBytes(32).toString("hex");
+    gatewayEnv.TOKENCRAFT_LOCAL_CHAT_KEY_FAL = token;
+    launch(process.execPath, [new URL("./plugins/providers/inference/fal/chat.mjs", import.meta.url).pathname], {
+      PORT: "4024",
+      FAL_KEY,
+      FAL_CHAT_MODEL: chatOffer.upstream_model,
+      TOKENCRAFT_LOCAL_CHAT_KEY_FAL: token,
+      TOKENCRAFT_QUEUE_STATE_ORIGIN: origin,
+      TOKENCRAFT_PLUGIN_TRACE_LOGS: "true",
+    });
+    await waitForConnector(4024);
+  }
   const dir = await mkdtemp("/tmp/tokencraft-provider-pilot-");
   gatewayEnv.TOKENCRAFT_CORE_CATALOG = join(dir, "catalog.json");
   gatewayEnv.TOKENCRAFT_CONNECTORS = join(dir, "connectors.json");
@@ -105,6 +119,17 @@ async function start() {
     writeFile(gatewayEnv.TOKENCRAFT_CORE_CATALOG, JSON.stringify({ version: 1, offers }), { mode: 0o600 }),
     writeFile(gatewayEnv.TOKENCRAFT_CONNECTORS, JSON.stringify({ version: 1, bindings }), { mode: 0o600 }),
   ]);
+  if (chatOffer) {
+    gatewayEnv.TOKENCRAFT_LOCAL_CHAT_BINDINGS = join(dir, "chat-bindings.json");
+    await writeFile(gatewayEnv.TOKENCRAFT_LOCAL_CHAT_BINDINGS, JSON.stringify({
+      version: 1,
+      bindings: [{
+        name: chatOffer.local_binding,
+        endpoint: "http://127.0.0.1:4024/v1/chat/completions",
+        key_env: "TOKENCRAFT_LOCAL_CHAT_KEY_FAL",
+      }],
+    }), { mode: 0o600 });
+  }
   if (!stopping) launch("/usr/local/bin/api-gateway", [], gatewayEnv);
 }
 

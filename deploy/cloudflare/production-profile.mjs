@@ -40,8 +40,8 @@ export function productionProfile(mode, version) {
     } catch {
       throw new Error("The active Worker has an invalid managed catalog");
     }
-    if (managed?.version !== 1 || !Array.isArray(managed.offers) || managed.offers.length !== 1 ||
-        managed.offers[0]?.id !== "fal_flux_schnell") {
+    if (managed?.version !== 1 || !Array.isArray(managed.offers) || !["fal_flux_schnell", "fal_flux_schnell,fal_gpt_41_mini"].includes(
+          managed.offers.map((offer) => offer?.id).sort().join(","))) {
       throw new Error("The active Worker has an unsupported managed catalog");
     }
   }

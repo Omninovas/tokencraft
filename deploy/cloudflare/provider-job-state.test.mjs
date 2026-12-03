@@ -87,6 +87,11 @@ test("the hosted queue journal survives a new client and fences competing writes
     }
     assert.equal(granted, 1000);
     assert.equal((await allowance()).status, 402);
+    const chatAllowance = () => fetch(new URL("/fal-chat/budget/reserve", origin), { method: "POST" });
+    const chatAttempts = await Promise.all(Array.from({ length: 101 }, chatAllowance));
+    assert.equal(chatAttempts.filter(({ status }) => status === 204).length, 100);
+    assert.equal(chatAttempts.filter(({ status }) => status === 402).length, 1);
+    assert.equal((await chatAllowance()).status, 402);
     const foreign = new Request(`http://${journalHost}/openrouter/${request}`);
     assert.equal((await outbound.fetch(foreign)).status, 404);
   } finally {

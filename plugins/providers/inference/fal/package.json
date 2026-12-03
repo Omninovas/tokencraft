@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node index.mjs",
+    "start:chat": "node chat.mjs",
     "test": "node --test"
   }
 }

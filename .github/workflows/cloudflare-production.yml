@@ -140,9 +140,10 @@ jobs:
                 "$GITHUB_SHA" frontend/dist/release.json
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/catalog/offers" |
                 jq -e --arg pilot "$TOKENCRAFT_PROVIDER_PILOT" --arg artcraft "$TOKENCRAFT_ARTCRAFT_INFERENCE" \
-                  --slurpfile profile deploy/cloudflare/artcraft-inference.json '
+                  --slurpfile profile deploy/cloudflare/artcraft-inference.json \
+                  --slurpfile managed deploy/cloudflare/provider-pilot.json '
                   ([.offers[].id] | sort) == (
-                    (if $pilot == "true" then ["fal_flux_schnell"] else [] end) +
+                    (if $pilot == "true" then [$managed[0].offers[].id] else [] end) +
                     (if $artcraft == "true" then [$profile[0].offers[].id] else [] end) | sort
                   )' >/dev/null
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/catalog/artcraft-models.json" |
