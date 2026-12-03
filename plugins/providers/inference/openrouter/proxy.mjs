@@ -132,3 +132,5 @@ export function chatProxy({ endpoint, upstreamKey, tenantKeys = false, gatewayKe
     }
   });
 }
+
+export { chatProxy as openRouterProxy };
