@@ -243,6 +243,7 @@ impl Accumulator {
         let Ok(frame) = serde_json::from_slice::<Frame>(data) else {
             return Ok(false);
         };
+        let usage_footer = frame.is_usage_footer(self.finish_reason.as_deref());
         let Some(handle) = safe_label(frame.id, 160) else {
             return Ok(false);
         };
@@ -261,7 +262,6 @@ impl Accumulator {
         if let Some(provider) = provider_label(frame.provider.as_ref().and_then(Value::as_str)) {
             self.provider = Some(provider.to_owned());
         }
-        let usage_footer = frame.is_usage_footer(self.finish_reason.as_deref());
         if let Some(usage) = frame.usage {
             if usage_footer && usage.cost.is_some() {
                 match usage.billed_usd_nanos() {
