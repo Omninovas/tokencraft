@@ -32,7 +32,7 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/console.js": ("console.js", "text/javascript; charset=utf-8"),
     "/console.css": ("console.css", "text/css; charset=utf-8"),
-    "/tokencraft-mark.png": ("tokencraft-mark.png", "image/png"),
+    "/tokencraft-mark.svg": ("tokencraft-mark.svg", "image/svg+xml"),
 }
 
 
