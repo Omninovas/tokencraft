@@ -1,82 +1,118 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { artcraftNotice, startArtcraftSignIn, tokenCraftLoginPath } from "@/lib/artcraft";
+import { artcraftNotice, startArtcraftSignIn } from "@/lib/artcraft";
 import { gatewayEnabled } from "@/lib/gateway";
 import { AuthCard } from "./AuthCard";
 
-export function ArtcraftEntry({ destination, children }: { destination: string; children: ReactNode }) {
+export function ArtcraftEntry({ destination, signup = false, children }: {
+  destination: string;
+  signup?: boolean;
+  children: ReactNode;
+}) {
   const [params] = useSearchParams();
   const status = params.get("artcraft");
-  if (!gatewayEnabled || params.get("method") === "tokencraft" || status === "link_required") {
+  if (!gatewayEnabled || (!signup && status === "link_required")) {
     return children;
   }
 
   return (
-    <ArtcraftRedirect key={JSON.stringify([destination, status])} destination={destination} notice={artcraftNotice(status)}>
+    <ArtcraftChoice key={JSON.stringify([destination, status, signup])} destination={destination}
+      signup={signup} notice={artcraftNotice(status)}>
       {children}
-    </ArtcraftRedirect>
+    </ArtcraftChoice>
   );
 }
 
-function ArtcraftRedirect({ destination, notice, children }: {
+function ArtcraftChoice({ destination, signup, notice, children }: {
   destination: string;
+  signup: boolean;
   notice: string | null;
   children: ReactNode;
 }) {
-  const [phase, setPhase] = useState<"opening" | "retry" | "error" | "local">(notice ? "retry" : "opening");
+  const [availability, setAvailability] = useState<"checking" | "ready" | "local" | "unavailable">("checking");
   const [attempt, setAttempt] = useState(0);
+  const [pending, setPending] = useState<"google" | "register" | "login" | null>(null);
+  const [error, setError] = useState(notice);
+  const navigation = useRef<AbortController | null>(null);
 
   useEffect(() => {
-    if (notice && attempt === 0) return;
-
     const controller = new AbortController();
-    const { signal } = controller;
-    async function openArtcraft() {
-      const { enabled } = await api.artcraftAvailability(signal);
-      if (signal.aborted) return;
-      if (!enabled) {
-        setPhase("local");
-        return;
-      }
-      await startArtcraftSignIn(destination, false, { signal, replace: true });
-    }
-    void openArtcraft().catch((error: unknown) => {
-      if (!signal.aborted) {
-        setPhase(error instanceof ApiError && error.status === 404 ? "local" : "error");
+    void api.artcraftAvailability(controller.signal).then(({ enabled }) => {
+      if (!controller.signal.aborted) setAvailability(enabled ? "ready" : "local");
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) {
+        setAvailability(failure instanceof ApiError && failure.status === 404 ? "local" : "unavailable");
       }
     });
-    return () => controller.abort();
-  }, [attempt, destination, notice]);
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) setPending(null);
+    }
+    window.addEventListener("pageshow", restore);
+    return () => {
+      window.removeEventListener("pageshow", restore);
+      controller.abort();
+      navigation.current?.abort();
+    };
+  }, [attempt]);
 
-  if (phase === "local") return children;
+  if (availability === "local") return children;
 
-  const retry = phase === "retry" || phase === "error";
+  const otherPath = `${signup ? "/login" : "/signup"}?${new URLSearchParams({ redirect_to: destination })}`;
+  const alternative = signup ? "register" : "login";
+
+  async function start(intent: "google" | "register" | "login") {
+    const controller = new AbortController();
+    navigation.current = controller;
+    setPending(intent);
+    setError(null);
+    try {
+      await startArtcraftSignIn(destination, false, { signal: controller.signal, intent });
+    } catch {
+      if (!controller.signal.aborted) {
+        setError(signup ? "Couldn’t open registration. Try again." : "Couldn’t open sign-in. Try again.");
+        setPending(null);
+      }
+    }
+  }
+
   return (
     <AuthCard
-      title="Sign in to TokenCraft"
+      title={signup ? "Create your TokenCraft account" : "Sign in to TokenCraft"}
+      subtitle={signup ? "Sign up with Google or register with email." : "Use Google or sign in with your ArtCraft ID."}
       footer={
-        <Link to={`${tokenCraftLoginPath}&${new URLSearchParams({ redirect_to: destination })}`}
-          className="font-medium text-brand hover:underline">
-          Use an existing TokenCraft sign-in
-        </Link>
+        <>
+          {signup ? "Already have an account? " : "New to TokenCraft? "}
+          <Link to={otherPath} className="font-medium text-brand hover:underline">
+            {signup ? "Sign in" : "Create an account"}
+          </Link>
+        </>
       }
     >
-      {retry ? (
+      {availability === "checking" && <p role="status" className="text-sm text-muted">Loading sign-in options…</p>}
+      {availability === "unavailable" && (
         <>
-          <p role="alert" className="text-sm text-muted">
-            {phase === "error" ? "ArtCraft ID is temporarily unavailable. Try again." : notice}
-          </p>
+          <p role="alert" className="text-sm text-muted">Sign-in is temporarily unavailable.</p>
           <Button type="button" className="w-full" onClick={() => {
-            setPhase("opening");
+            setAvailability("checking");
             setAttempt((previous) => previous + 1);
           }}>
-            Continue with ArtCraft ID
+            Try again
           </Button>
         </>
-      ) : (
-        <p role="status" className="text-sm text-muted">Opening ArtCraft ID…</p>
+      )}
+      {availability === "ready" && (
+        <>
+          {error && <p role="alert" className="text-sm text-muted">{error}</p>}
+          <Button type="button" className="w-full" disabled={pending !== null} onClick={() => void start("google")}>
+            {pending === "google" ? "Opening Google…" : signup ? "Sign up with Google" : "Continue with Google"}
+          </Button>
+          <Button type="button" variant="outline" className="w-full" disabled={pending !== null}
+            onClick={() => void start(alternative)}>
+            {pending === alternative ? "Opening ArtCraft ID…" : signup ? "Register with email" : "Sign in with ArtCraft ID"}
+          </Button>
+        </>
       )}
     </AuthCard>
   );

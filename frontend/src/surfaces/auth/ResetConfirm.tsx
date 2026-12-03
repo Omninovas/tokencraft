@@ -2,7 +2,6 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { Button, Input, Label, Checkbox } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { tokenCraftLoginPath } from "@/lib/artcraft";
 import { AuthCard } from "./AuthCard";
 
 /** Where the emailed reset link lands: `/reset-password?token=…`. */
@@ -26,7 +25,7 @@ export default function ResetConfirm() {
     setError(null);
     try {
       await api.confirmPasswordReset(token, password, logoutOthers);
-      navigate(tokenCraftLoginPath, { replace: true });
+      navigate("/login", { replace: true });
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Something went wrong — try again.");
     } finally {
@@ -39,7 +38,7 @@ export default function ResetConfirm() {
       title="Choose a new password"
       subtitle="Almost done — set the new password for your account."
       footer={
-        <Link to={tokenCraftLoginPath} className="font-medium text-brand hover:underline">
+        <Link to="/login" className="font-medium text-brand hover:underline">
           Back to sign in
         </Link>
       }

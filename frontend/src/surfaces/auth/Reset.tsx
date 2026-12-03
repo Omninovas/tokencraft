@@ -3,7 +3,6 @@ import { Link } from "react-router-dom";
 import { CheckCircle2 } from "lucide-react";
 import { Button, Input, Label } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { tokenCraftLoginPath } from "@/lib/artcraft";
 import { AuthCard } from "./AuthCard";
 
 export default function Reset() {
@@ -31,7 +30,7 @@ export default function Reset() {
       title="Reset password"
       subtitle={sent ? "Check your inbox for the reset link." : "We'll email you a link to reset your password."}
       footer={
-        <Link to={tokenCraftLoginPath} className="font-medium text-brand hover:underline">
+        <Link to="/login" className="font-medium text-brand hover:underline">
           Back to sign in
         </Link>
       }
