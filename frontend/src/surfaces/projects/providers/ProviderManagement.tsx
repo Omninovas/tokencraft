@@ -180,7 +180,7 @@ export function ProviderManagement({ scope, projects, children }: { scope: Provi
                 onChange={(event) => setFilter(event.target.value)} />
             </Field>}
             {offers.length ? (
-              <ul className="max-h-[28rem] divide-y divide-border overflow-y-auto rounded-lg border border-border">
+              <ul className="max-h-112 divide-y divide-border overflow-y-auto rounded-lg border border-border">
                 {offers.map((offer) => (
                   <li key={offer.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
                     <div className="min-w-0 flex-[1_1_13rem]">
@@ -189,8 +189,8 @@ export function ProviderManagement({ scope, projects, children }: { scope: Provi
                         <Badge>{kindLabel[offer.pricing.kind]}</Badge>
                         {!offer.allowed_by_policy && <Badge tone="amber">Blocked by organization allowlist</Badge>}
                       </div>
-                      <p className="break-words text-muted">{providerTitle(offer)}{offer.binding && ` · ${offer.binding}`}</p>
-                      <p className="break-words"><Rate price={offer.pricing} /></p>
+                      <p className="wrap-break-word text-muted">{providerTitle(offer)}{offer.binding && ` · ${offer.binding}`}</p>
+                      <p className="wrap-break-word"><Rate price={offer.pricing} /></p>
                       {firstOfferByConnection.get(offer.connection_id) === offer.id && inventory.policy_revision !== undefined &&
                         <p className="text-xs text-muted">{offer.selected_projects
                           ? `Shared with ${offer.selected_projects.length} selected ${offer.selected_projects.length === 1 ? "project" : "projects"}`
@@ -216,7 +216,7 @@ export function ProviderManagement({ scope, projects, children }: { scope: Provi
         revision={inventory.policy_revision} offer={sharing} projects={projects} onCancel={() => setSharing(undefined)}
         onSaved={() => { setNotice("Project sharing saved."); reload(); }} />}
       {editor && inventory && (
-        <div ref={editorSection} tabIndex={-1} className="outline-none">
+        <div ref={editorSection} tabIndex={-1} className="outline-hidden">
           {editor.kind === "price" ? (
             <PriceEditor key={editor.offer.id} offer={editor.offer} busy={busy}
               onPreview={(change) => void preview(change, [])} onCancel={() => selectEditor()} clearPreview={clearPreview} />
@@ -230,7 +230,7 @@ export function ProviderManagement({ scope, projects, children }: { scope: Provi
       )}
       {error && <p className="text-sm text-rose-600 dark:text-rose-300" role="alert">{error}</p>}
       {review && (
-        <div ref={reviewSection} tabIndex={-1} className="outline-none">
+        <div ref={reviewSection} tabIndex={-1} className="outline-hidden">
           <ChangeReview review={review} />
         </div>
       )}
@@ -313,7 +313,7 @@ function ChangeReview({ review }: { review: ReviewedChange }) {
       </p>
       <ul className="list-inside list-disc text-sm">
         {preview.catalog.offers.filter((offer) => preview.changed_offer_ids.includes(offer.id)).map((offer) => (
-          <li className="break-words" key={offer.id}>{offer.id} · <Rate price={offer.pricing} /></li>
+          <li className="wrap-break-word" key={offer.id}>{offer.id} · <Rate price={offer.pricing} /></li>
         ))}
       </ul>
       {preview.catalog_patch && <p className="text-sm text-muted">Apply the patch to the reviewed catalog during deployment.</p>}

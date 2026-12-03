@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
-import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown, Code2, Copy, Link2, List, MessageCircle, Send, Terminal, X } from "lucide-react";
+import { ArrowRight, ArrowUpRight, BookOpen, Check, ChevronDown, Code2, Copy, Link2, List, MessageCircle, Send, Terminal } from "lucide-react";
 import { Link } from "react-router-dom";
 import { CodeBlock } from "@/components/CodeBlock";
+import { Button, CloseButton, Input } from "@/components/ui";
 import { API_BASE_URL } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
 import { gatewayEnabled, staticPreview } from "@/lib/gateway";
@@ -72,7 +73,7 @@ export default function Docs() {
           <div className="docs-breadcrumb"><Link to="/">TokenCraft</Link><span aria-hidden>/</span><span>Docs</span></div>
           <div className="docs-actions">
             <CopyButton label="Copy context" value={copyContext} onManual={setManual} />
-            <button className="docs-button docs-assistant-button" type="button" onClick={openChat}><MessageCircle size={16} aria-hidden /> Ask docs</button>
+            <Button variant="outline" type="button" onClick={openChat}><MessageCircle size={16} aria-hidden /> Ask docs</Button>
           </div>
         </div>
 
@@ -113,7 +114,7 @@ export default function Docs() {
 
         <footer className="docs-next">
           <div><h2>Need help with a step?</h2><p>Ask about a command, an endpoint, or an error from this guide.</p></div>
-          <button className="docs-button docs-assistant-button" type="button" onClick={openChat}><MessageCircle size={16} aria-hidden /> Ask docs</button>
+          <Button variant="outline" type="button" onClick={openChat}><MessageCircle size={16} aria-hidden /> Ask docs</Button>
         </footer>
       </article>
 
@@ -122,11 +123,11 @@ export default function Docs() {
         onClick={(event) => { if (event.target === event.currentTarget) event.currentTarget.close(); }}>
         <div className="docs-dialog-header">
           <h2 id="docs-copy-title">Copy manually</h2>
-          <CloseButton onClick={() => manualDialog.current?.close()} />
+          <CloseButton className="ms-auto" onClick={() => manualDialog.current?.close()} />
         </div>
         <p>Clipboard access is unavailable. The text is ready to select and copy.</p>
         <textarea ref={manualText} readOnly value={manual} aria-label="Text to copy" />
-        <button className="docs-button" type="button" onClick={() => manualText.current?.select()}>Select all</button>
+        <Button variant="secondary" type="button" onClick={() => manualText.current?.select()}>Select all</Button>
       </dialog>
     </div>
   );
@@ -282,16 +283,13 @@ function CopyButton({ label, accessibleLabel, value, onManual }: { label: string
   }
 
   return (
-    <button type="button" className="docs-button docs-copy-button" onClick={() => void copy()} aria-label={accessibleLabel}>
+    <Button variant="ghost" size="sm" type="button" className="ms-auto" onClick={() => void copy()} aria-label={accessibleLabel}>
       {copied ? <Check size={16} aria-hidden /> : <Copy size={16} aria-hidden />}
       <span aria-live="polite">{copied ? "Copied" : label}</span>
-    </button>
+    </Button>
   );
 }
 
-function CloseButton({ onClick }: { onClick: () => void }) {
-  return <button className="docs-close" type="button" onClick={onClick} aria-label="Close"><X size={20} aria-hidden /></button>;
-}
 
 function DocsChat({ dialog, docs }: { dialog: React.RefObject<HTMLDialogElement | null>; docs: DocsData }) {
   const [question, setQuestion] = useState("");
@@ -329,7 +327,7 @@ function DocsChat({ dialog, docs }: { dialog: React.RefObject<HTMLDialogElement 
         <div className="docs-dialog-header">
           <div className="docs-chat-brand"><MessageCircle size={20} aria-hidden /></div>
           <div><h2 id="docs-chat-title">Ask docs</h2><p>Answers from the TokenCraft guide</p></div>
-          <CloseButton onClick={() => dialog.current?.close()} />
+          <CloseButton className="ms-auto" onClick={() => dialog.current?.close()} />
         </div>
         <div className="docs-transcript" ref={transcript} role="log" aria-label="Conversation" aria-live="polite">
           {!turns.length && <div className="docs-chat-intro">
@@ -365,8 +363,8 @@ function DocsChat({ dialog, docs }: { dialog: React.RefObject<HTMLDialogElement 
         <form className="docs-chat-form" onSubmit={submit}>
           <label className="sr-only" htmlFor="docs-question">Ask a setup question</label>
           <div>
-            <input id="docs-question" ref={input} autoFocus value={question} maxLength={500} placeholder="Ask a setup question…" onChange={(event) => setQuestion(event.target.value)} />
-            <button className="docs-button docs-primary" type="submit" aria-label="Send question" disabled={!question.trim()}><Send size={18} aria-hidden /></button>
+            <Input id="docs-question" ref={input} autoFocus value={question} maxLength={500} placeholder="Ask a setup question…" onChange={(event) => setQuestion(event.target.value)} />
+            <Button aria-label="Send question" disabled={!question.trim()}><Send size={18} aria-hidden /></Button>
           </div>
           <p>Questions stay in this browser. Keep API keys out of chat.</p>
         </form>

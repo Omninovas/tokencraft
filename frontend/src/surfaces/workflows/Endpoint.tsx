@@ -5,6 +5,7 @@ import { errorMessage, type ProjectScope } from "@/lib/gateway";
 import { workflowApi, workflowEndpoint } from "./api";
 import { Dialog } from "./IntentDialog";
 import type { AppKey, IssuedKey, Permission, Release, Workflow } from "./types";
+import { Button } from "@/components/ui";
 
 const permissions: Record<Permission, string> = {
   "runs:submit": "Invoke", "runs:read": "Read status", "outputs:read": "Read outputs", "runs:cancel": "Cancel runs",
@@ -12,11 +13,11 @@ const permissions: Record<Permission, string> = {
 
 function CopyAction({ value, label = "Copy" }: { value: string; label?: string }) {
   const [feedback, setFeedback] = useState("");
-  return <button className="wf-button wf-small" type="button" onClick={async () => {
+  return <Button variant="secondary" size="sm" type="button" onClick={async () => {
     try { await navigator.clipboard.writeText(value); setFeedback("Copied"); }
     catch { setFeedback("Select and copy the text"); }
     window.setTimeout(() => setFeedback(""), 2500);
-  }}><Copy size={14} /> {feedback || label}</button>;
+  }}><Copy size={14} /> {feedback || label}</Button>;
 }
 
 function NewApp({ onClose, onCreate }: {
@@ -40,7 +41,7 @@ function NewApp({ onClose, onCreate }: {
           <label className="wf-checkbox" key={scope}><input type="checkbox" name="scopes" value={scope} defaultChecked={scope !== "runs:cancel"} /> {label}</label>)}
       </fieldset>
       {error && <p role="alert" className="wf-error">{error}</p>}
-      <footer className="wf-actions"><button className="wf-button wf-primary" type="submit" disabled={busy}>Create key</button></footer>
+      <footer className="wf-actions"><Button type="submit" disabled={busy}>Create key</Button></footer>
     </form>
   </Dialog>;
 }
@@ -101,10 +102,10 @@ export function Endpoint({ scope, workflow, admin, onUpdate }: {
         <div className="wf-url"><strong>POST</strong> <code>{endpoint}/runs</code></div>
         <div className="wf-actions">
           <CopyAction value={`${endpoint}/runs`} label="Copy URL" />
-          {admin && active !== null && <button className="wf-button wf-small" disabled={busy} type="button" onClick={() => void doAction(async () =>
+          {admin && active !== null && <Button variant="secondary" size="sm" disabled={busy} type="button" onClick={() => void doAction(async () =>
             onUpdate(await workflowApi.activation(scope, workflow, active, !workflow.paused)))}>
             {workflow.paused ? "Resume endpoint" : "Pause endpoint"}
-          </button>}
+          </Button>}
         </div>
         {active === null && <p className="wf-muted">Test and publish a draft to enable external invocations.</p>}
       </section>
@@ -116,8 +117,8 @@ export function Endpoint({ scope, workflow, admin, onUpdate }: {
         </p>}
         {contract ? <pre>{example}</pre> : <p className="wf-muted">Loading the published contract…</p>}
         <p className="wf-muted">Store the key on your application server. Save the run ID and poll the URL in the receipt.</p>
-        {contract && <div><button type="button" className="wf-button wf-small" aria-expanded={showContract}
-          onClick={() => setShowContract(!showContract)}>{showContract ? "Hide OpenAPI" : "View OpenAPI"}</button></div>}
+        {contract && <div><Button type="button" variant="secondary" size="sm" aria-expanded={showContract}
+          onClick={() => setShowContract(!showContract)}>{showContract ? "Hide OpenAPI" : "View OpenAPI"}</Button></div>}
         {showContract && contract && <><pre>{JSON.stringify(contract, null, 2)}</pre>
           <CopyAction value={JSON.stringify(contract, null, 2)} label="Copy OpenAPI" /></>}
       </section>}
@@ -126,13 +127,13 @@ export function Endpoint({ scope, workflow, admin, onUpdate }: {
         {releases.map((release) => <div className="wf-panel-heading" key={release.version}>
           <div><strong>Version {release.version}</strong><p className="wf-muted">Draft {release.draft_revision} · {new Date(release.published_at).toLocaleDateString()}</p></div>
           {active === release.version ? <span className="wf-status wf-status-succeeded">Selected</span>
-            : admin && <button type="button" className="wf-button wf-small" onClick={() => setVersion(release.version)}>Activate</button>}
+            : admin && <Button type="button" variant="secondary" size="sm" onClick={() => setVersion(release.version)}>Activate</Button>}
         </div>)}
       </section>}
     </div>
     <section className="wf-panel wf-stack">
       <div className="wf-panel-heading"><h3><ShieldCheck size={17} /> Application access</h3>
-        {admin && <button className="wf-button wf-small" type="button" onClick={() => setNewApp(true)}><Plus size={14} /> Add app</button>}
+        {admin && <Button variant="secondary" size="sm" type="button" onClick={() => setNewApp(true)}><Plus size={14} /> Add app</Button>}
       </div>
       {error && <p className="wf-error" role="alert">{error}</p>}
       {!admin && <p className="wf-muted">An organization admin manages endpoint keys.</p>}
@@ -143,10 +144,10 @@ export function Endpoint({ scope, workflow, admin, onUpdate }: {
         <p className="wf-muted">App ID <code>{key.app_id}</code></p>
         <p className="wf-muted"><code>{key.prefix}…</code> · Expires {new Date(key.expires_at).toLocaleDateString()}</p>
         {accessState(key) === "Active" && <div className="wf-actions">
-          <button type="button" className="wf-button wf-small" disabled={busy} onClick={() => void doAction(async () => setIssued(
+          <Button type="button" variant="secondary" size="sm" disabled={busy} onClick={() => void doAction(async () => setIssued(
             await workflowApi.rotate(scope, workflow.id, key.app_id, 30),
-          ))}><KeyRound size={14} /> Rotate key</button>
-          <button type="button" className="wf-button wf-small wf-danger" disabled={busy} onClick={() => setRevoke(key)}>Revoke</button>
+          ))}><KeyRound size={14} /> Rotate key</Button>
+          <Button type="button" variant="danger" size="sm" disabled={busy} onClick={() => setRevoke(key)}>Revoke</Button>
         </div>}
       </article>)}
     </section>
@@ -161,16 +162,16 @@ export function Endpoint({ scope, workflow, admin, onUpdate }: {
     </Dialog>}
     {revoke && <Dialog title="Revoke key" onClose={() => setRevoke(undefined)}>
       <div className="wf-stack"><p>Requests using this key for {revoke.name} will be rejected.</p>
-        <button className="wf-button wf-danger" type="button" disabled={busy} onClick={() => void doAction(async () => {
+        <Button variant="danger" type="button" disabled={busy} onClick={() => void doAction(async () => {
           await workflowApi.revoke(scope, workflow.id, revoke.key_id); setRevoke(undefined);
-        })}>Revoke key</button>
+        })}>Revoke key</Button>
       </div>
     </Dialog>}
     {version !== undefined && <Dialog title={`Activate version ${version}`} onClose={() => setVersion(undefined)}>
       <div className="wf-stack"><p>New requests will use this version of the workflow. Existing runs keep their pinned version.</p>
-        <button className="wf-button wf-primary" type="button" disabled={busy} onClick={() => void doAction(async () => {
+        <Button type="button" disabled={busy} onClick={() => void doAction(async () => {
           onUpdate(await workflowApi.activation(scope, workflow, version, workflow.paused)); setVersion(undefined); setContract(undefined);
-        })}>Activate this version</button>
+        })}>Activate this version</Button>
       </div>
     </Dialog>}
   </div>;

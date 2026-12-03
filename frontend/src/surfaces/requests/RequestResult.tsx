@@ -118,7 +118,7 @@ export function RequestResult({ scope, id, expiresAt, autoLoad = false }: {
         </div>
       ) : (
         <div className="space-y-2">
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-border bg-surface2/60 p-4 font-mono text-sm leading-6">{result.text}</pre>
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap wrap-break-word rounded-lg border border-border bg-surface2/60 p-4 font-mono text-sm leading-6">{result.text}</pre>
           {autoLoad && <div className="flex items-center gap-2">
             <Button type="button" variant="outline" size="sm" onClick={() => void copyText(result.text)}>Copy text</Button>
             <p className="text-xs text-muted" role="status">{copyNotice}</p>

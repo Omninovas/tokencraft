@@ -109,7 +109,7 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
           </span>
           <div className="min-w-0">
             <p className="text-xs font-medium text-muted">Attached key</p>
-            <p className="mt-0.5 break-words font-semibold">{attached?.name ?? (setupDefault ? "Default" : data ? "No key attached" : readError ? "Keys unavailable" : "Loading…")}</p>
+            <p className="mt-0.5 wrap-break-word font-semibold">{attached?.name ?? (setupDefault ? "Default" : data ? "No key attached" : readError ? "Keys unavailable" : "Loading…")}</p>
             {attached && <p className="mt-1 text-xs text-muted">{liveKeys.has(attached.id) ? attached.scopes.map((permission) => keyScopes[permission]).join(" · ") : "No active token. Rotate this key or attach another one."}</p>}
             {setupDefault && <p className="mt-1 text-xs text-muted">Issue the first key for the Default project.</p>}
           </div>
@@ -150,12 +150,12 @@ export function ProjectCredentials({ scope, isDefault }: { scope: ProjectScope; 
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="break-words text-sm font-semibold">{principal.name}</p>
+                      <p className="wrap-break-word text-sm font-semibold">{principal.name}</p>
                       {selected && <Badge tone="brand">Attached</Badge>}
                       {principal.revoked_at && <Badge>Revoked</Badge>}
                     </div>
-                    {principal.client_ref && <p className="mt-1 break-words text-xs text-muted">Client {principal.client_ref}</p>}
-                    {!selected && <p className="mt-1 break-words text-xs text-muted">{principal.scopes.map((permission) => keyScopes[permission]).join(" · ")}</p>}
+                    {principal.client_ref && <p className="mt-1 wrap-break-word text-xs text-muted">Client {principal.client_ref}</p>}
+                    {!selected && <p className="mt-1 wrap-break-word text-xs text-muted">{principal.scopes.map((permission) => keyScopes[permission]).join(" · ")}</p>}
                   </div>
                   {!principal.revoked_at && <div className="flex flex-wrap gap-1.5">
                     {!selected && liveKeys.has(principal.id) && <Button type="button" variant="outline" size="sm" disabled={disabled}
@@ -238,9 +238,9 @@ function CreateKey({ disabled, onCreate }: { disabled: boolean; onCreate: (input
           <legend className="mb-2 text-sm font-medium">Permissions</legend>
           <div className="grid gap-2 sm:grid-cols-2">
             {scopeOptions.map((permission) => (
-              <label key={permission} className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border border-border p-2.5 text-sm has-[:checked]:bg-brand/5">
-                <Checkbox className="mt-0.5" checked={scopes.includes(permission)} onChange={(event) => {
-                  setScopes((items) => event.target.checked ? [...items, permission] : items.filter((item) => item !== permission));
+              <label key={permission} className="flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border border-border p-2.5 text-sm has-checked:bg-brand/5">
+                <Checkbox className="mt-0.5" checked={scopes.includes(permission)} onCheckedChange={(checked) => {
+                  setScopes((items) => checked ? [...items, permission] : items.filter((item) => item !== permission));
                 }} />
                 <span>{keyScopes[permission]}
                   {permission === "requests:cancel" && <span className="block text-xs text-muted">Available before paid inference starts</span>}
@@ -250,7 +250,7 @@ function CreateKey({ disabled, onCreate }: { disabled: boolean; onCreate: (input
           </div>
         </fieldset>
         <label className="flex cursor-pointer items-center gap-2.5 text-sm">
-          <Checkbox checked={attach} onChange={(event) => setAttach(event.target.checked)} />
+          <Checkbox checked={attach} onCheckedChange={setAttach} />
           Attach as project key
         </label>
         <Button type="submit" disabled={!name.trim() || !scopes.length}>Issue key</Button>

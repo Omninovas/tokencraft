@@ -5,6 +5,7 @@ import { advisorApi } from "@/surfaces/models/model-advisor";
 import { workflowApi } from "./api";
 import type { Graph } from "./types";
 import { sourceName, wireSources } from "./wiring";
+import { Button } from "@/components/ui";
 
 export function Dialog({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
@@ -91,12 +92,12 @@ export function IntentDialog({ scope, onClose, onCreate }: {
         <small>{Object.keys(proposal.outputs).length} response outputs</small>
       </section>}
       <footer className="wf-actions">
-        <button className={proposal ? "wf-button" : "wf-button wf-primary"} disabled={busy || !intent.trim()} type="submit">
+        <Button variant={proposal ? "secondary" : "primary"} disabled={busy || !intent.trim()} type="submit">
           <Sparkles size={15} /> {busy && !proposal ? "Planning…" : "Plan workflow"}
-        </button>
-        {proposal && <button className="wf-button wf-primary" type="button" disabled={busy} onClick={() => void create()}>
+        </Button>
+        {proposal && <Button type="button" disabled={busy} onClick={() => void create()}>
           {busy ? "Creating…" : "Use this draft"}
-        </button>}
+        </Button>}
       </footer>
     </form>
   </Dialog>;

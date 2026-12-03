@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ArrowUpRight, BookOpen } from "lucide-react";
 import { ChoicePicker } from "@/components/ChoicePicker";
-import { Button, Card, Input, Select } from "@/components/ui";
+import { Button, Card, Input, Select, Checkbox } from "@/components/ui";
 import { errorMessage, gatewayRequest, gatewayRoutingPreview, isGatewayEndpointUnavailable, type ProjectScope } from "@/lib/gateway";
 import { operationLabels, type OperationKind } from "@/lib/operation";
 import {
@@ -65,8 +65,7 @@ function OutputDefaults({ defaults, layer, accountId, projectId }: {
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           {fields.map(({ field, choices }) => (
             <label key={field} className={label}>{outputFieldLabels[field]}
-              <Select name={outputFieldName(kind, field)} value={selected[field]} onChange={(event) => {
-                const value = event.currentTarget.value;
+              <Select name={outputFieldName(kind, field)} value={selected[field]} onValueChange={(value) => {
                 setEdits((old) => ({ ...old, [kind]: { ...selected, [field]: value } }));
               }}>
                 <option value="">{inherit}</option>
@@ -130,7 +129,7 @@ function RoutingPolicyCard({ accountId, projectId, layer, onLayerChange }: {
           <p className="mt-1 text-sm text-muted">Set which offers qualify and how the gateway chooses among them. Changes save automatically.</p>
         </div>
         <a href={routingDocsPath} target="_blank" rel="noopener noreferrer"
-          className="inline-flex min-h-8 items-center gap-1.5 rounded-md text-sm font-semibold text-brand underline-offset-4 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+          className="inline-flex min-h-8 items-center gap-1.5 rounded-md text-sm font-semibold text-brand underline-offset-4 hover:underline focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand">
           <BookOpen className="h-4 w-4" aria-hidden /> Policy documentation
           <ArrowUpRight className="h-3.5 w-3.5" aria-hidden /><span className="sr-only"> (opens in a new tab)</span>
         </a>
@@ -486,8 +485,7 @@ function ProviderAllowlist({ allowed, providers }: { allowed?: Provider[] | null
       <legend className="px-1 text-sm font-medium">Allowed providers</legend>
       <div className="flex items-center justify-between gap-2">
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" name="restrict-providers" checked={restricted}
-            onChange={(event) => setRestricted(event.target.checked)} className="h-4 w-4 accent-brand" />
+          <Checkbox name="restrict-providers" checked={restricted} onCheckedChange={setRestricted} />
           Restrict providers
         </label>
         <PolicyInfo title="allowed providers" topic="policy-provider-routing">
@@ -496,8 +494,8 @@ function ProviderAllowlist({ allowed, providers }: { allowed?: Provider[] | null
       </div>
       <div hidden={!restricted} className={restricted ? "flex flex-wrap gap-x-5 gap-y-2" : undefined}>
         {providers.map(([id, name]) => <label key={id} className="flex items-center gap-2 text-sm">
-          <input type="checkbox" name="allowed-provider" value={id} disabled={!restricted}
-            defaultChecked={allowed?.includes(id) ?? true} className="h-4 w-4 accent-brand" />
+          <Checkbox name="allowed-provider" value={id} disabled={!restricted}
+            defaultChecked={allowed?.includes(id) ?? true} />
           {name}
         </label>)}
       </div>

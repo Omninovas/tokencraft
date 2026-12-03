@@ -34,7 +34,7 @@ export default function Projects({ view = "settings" }: { view?: ProjectView }) 
           <p className="text-sm font-medium text-muted">Projects</p>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-2">
             {project && <Folder className="h-6 w-6 shrink-0 text-brand sm:h-7 sm:w-7" aria-hidden />}
-            <h1 className="min-w-0 break-words font-display text-3xl font-bold tracking-tight sm:text-4xl">{project?.name ?? "Project settings"}</h1>
+            <h1 className="min-w-0 wrap-break-word font-display text-3xl font-bold tracking-tight sm:text-4xl">{project?.name ?? "Project settings"}</h1>
             {project?.is_default && <Badge tone="brand">Default project</Badge>}
           </div>
         </div>
@@ -125,7 +125,7 @@ function CreateProject({ accountId }: { accountId: string }) {
         <span className="hidden min-[360px]:inline">New project</span>
       </Button>
       <dialog ref={dialog} aria-labelledby={titleId}
-        className="fixed inset-0 m-auto max-h-[calc(100dvh_-_2rem)] w-[calc(100%_-_2rem)] max-w-sm overflow-y-auto rounded-xl border border-border bg-surface p-5 text-fg shadow-xl backdrop:bg-black/60 sm:p-6"
+        className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto rounded-xl border border-border bg-surface p-5 text-fg shadow-xl backdrop:bg-black/60 sm:p-6"
         onCancel={(event) => { if (saving) event.preventDefault(); }}
         onClose={() => { setName(""); setError(""); }}>
         <h2 id={titleId} className="font-display text-xl font-semibold">Create project</h2>

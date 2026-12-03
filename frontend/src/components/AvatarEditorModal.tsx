@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
-import { X } from "lucide-react";
-import { Button, Modal, Slider } from "@/components/ui";
+import { Button, Modal, Slider, CloseButton } from "@/components/ui";
 import { api, ApiError, type AvatarCrop } from "@/lib/api";
 
 /** Square editing viewport size (CSS pixels). */
@@ -122,9 +121,7 @@ export function AvatarEditorModal({
           <h2 className="font-display text-xl font-bold tracking-tight">Adjust your photo</h2>
           <p className="mt-1 text-sm text-muted">Drag to reposition · slide to zoom.</p>
         </div>
-        <button onClick={onClose} className="rounded-md p-1 text-muted transition hover:text-fg" aria-label="Close">
-          <X className="h-5 w-5" />
-        </button>
+        <CloseButton onClick={onClose} />
       </div>
 
       <div className="mt-4 flex flex-col items-center gap-4">

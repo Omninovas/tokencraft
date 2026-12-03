@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Compass, LayoutGrid, Rows3, Search, TrendingDown, TrendingUp, X } from "lucide-react";
-import { Badge, Button, Container, Input, Select } from "@/components/ui";
+import { Badge, Button, Container, Input, Select, ToggleChips } from "@/components/ui";
 import { Sparkline } from "@/components/Sparkline";
 import { ModelCard } from "@/components/ModelCard";
 import { ModelIcon } from "@/components/ModelArt";
@@ -12,7 +12,7 @@ import { ModelAdvisor } from "./ModelAdvisor";
 import "./catalog.css";
 
 const MODALITIES = ["all", "image", "video", "3d", "world", "chat"] as const;
-const focusRing = "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
+const focusRing = "focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand";
 
 function normalizeSearch(value: string) {
   return value.toLowerCase().replace(/[_\p{Pd}]+/gu, " ").trim();
@@ -131,28 +131,14 @@ export default function Catalog() {
 
       <Container className="pb-12 pt-5 sm:pt-6">
         <div className="flex flex-col gap-3 border-b border-border pb-4 lg:flex-row lg:items-center lg:justify-between">
-          <div role="group" aria-label="Model categories" className="flex flex-wrap gap-1.5">
-            {MODALITIES.map((modality) => (
-              <button
-                key={modality}
-                type="button"
-                aria-pressed={activeModality === modality}
-                onClick={() => setModality(modality)}
-                className={cn(
-                  "min-h-9 border px-3 font-mono text-xs font-medium uppercase tracking-wide motion-safe:transition-colors", focusRing,
-                  activeModality === modality ? "border-transparent brand-gradient" : "border-border text-muted hover:bg-surface2 hover:text-fg",
-                )}
-              >
-                {modality === "all" ? "All models" : MODALITY_LABEL[modality]}
-              </button>
-            ))}
-          </div>
+          <ToggleChips label="Model categories" value={activeModality} onValueChange={setModality}
+            items={MODALITIES.map((modality) => ({ value: modality, label: modality === "all" ? "All models" : MODALITY_LABEL[modality] }))} />
           <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)] gap-2 sm:flex">
-            <Select aria-label="Model creator" value={provider} onChange={(event) => setProvider(event.target.value)} className="h-9 truncate rounded-lg bg-surface motion-reduce:transition-none">
+            <Select aria-label="Model creator" value={provider} onValueChange={(value) => setProvider(value)} className="h-9 truncate rounded-lg bg-surface motion-reduce:transition-none">
               <option value="all">All creators</option>
               {PROVIDERS.map((creator) => <option key={creator} value={creator}>{creator}</option>)}
             </Select>
-            <Select aria-label="Rank by" value={sort} onChange={(event) => setSort(event.target.value as SortKey)} className="h-9 truncate rounded-lg bg-surface motion-reduce:transition-none">
+            <Select aria-label="Rank by" value={sort} onValueChange={(value) => setSort(value as SortKey)} className="h-9 truncate rounded-lg bg-surface motion-reduce:transition-none">
               {SORTS.map(({ key, label }) => <option key={key} value={key}>{label}</option>)}
             </Select>
           </div>
@@ -162,10 +148,10 @@ export default function Catalog() {
           <p role="status" className="text-sm text-muted">
             <span className="font-semibold tabular-nums text-fg">{ranked.length}</span> {ranked.length === 1 ? "model" : "models"}
           </p>
-          <div role="group" aria-label="Catalog view" className="inline-flex gap-0.5 rounded-lg border border-border bg-surface p-0.5">
-            <ViewButton active={view === "grid"} onClick={() => setView("grid")} icon={LayoutGrid} label="Grid" />
-            <ViewButton active={view === "table"} onClick={() => setView("table")} icon={Rows3} label="Table" />
-          </div>
+          <ToggleChips look="segmented" label="Catalog view" value={view} onValueChange={setView} items={[
+            { value: "grid", label: <><LayoutGrid className="h-4 w-4" aria-hidden /><span className="sr-only sm:not-sr-only">Grid</span></> },
+            { value: "table", label: <><Rows3 className="h-4 w-4" aria-hidden /><span className="sr-only sm:not-sr-only">Table</span></> },
+          ]} />
         </div>
 
         {!ranked.length ? (
@@ -191,21 +177,6 @@ export default function Catalog() {
       </Container>
       {advisorOpen && <ModelAdvisor onClose={() => setAdvisorOpen(false)} />}
     </>
-  );
-}
-
-function ViewButton({ active, onClick, icon: Icon, label }: { active: boolean; onClick: () => void; icon: typeof LayoutGrid; label: string }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={label}
-      aria-pressed={active}
-      className={cn("flex min-h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium motion-safe:transition-colors", focusRing, active ? "bg-surface2 text-fg" : "text-muted hover:bg-surface2/60 hover:text-fg")}
-    >
-      <Icon className="h-4 w-4" aria-hidden="true" />
-      <span className="hidden sm:inline">{label}</span>
-    </button>
   );
 }
 

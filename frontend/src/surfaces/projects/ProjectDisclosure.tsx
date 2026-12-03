@@ -19,7 +19,7 @@ export function ProjectDisclosure({ title, description, help, defer, unmountOnCl
         if (unmountOnClose) setVisited(open);
         else if (defer && open) setVisited(true);
       }}>
-        <summary className={`flex cursor-pointer list-none items-center gap-3 rounded-xl py-3 pl-3.5 text-sm hover:bg-surface2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand sm:pl-4 [&::-webkit-details-marker]:hidden ${help ? "pr-12 sm:pr-14" : "pr-3.5 sm:pr-4"}`}>
+        <summary className={`flex cursor-pointer list-none items-center gap-3 rounded-xl py-3 pl-3.5 text-sm hover:bg-surface2 focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand sm:pl-4 [&::-webkit-details-marker]:hidden ${help ? "pr-12 sm:pr-14" : "pr-3.5 sm:pr-4"}`}>
           <ChevronDown className="h-4 w-4 shrink-0 -rotate-90 text-muted transition-transform group-open/disclosure:rotate-0 motion-reduce:transition-none" aria-hidden />
           <span className="min-w-0">
             <span className="block font-semibold">{title}</span>
@@ -62,13 +62,13 @@ export function PolicyInfo({ title, topic, children }: { title: string; topic: s
     }}>
       <button ref={button} type="button" aria-label={`About ${title}`} aria-expanded={open} aria-controls={open ? id : undefined}
         onClick={() => setOpen(!open)}
-        className="grid h-8 w-8 place-items-center rounded-md text-muted hover:bg-surface2 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand aria-expanded:bg-surface2 aria-expanded:text-fg">
+        className="grid h-8 w-8 place-items-center rounded-md text-muted hover:bg-surface2 hover:text-fg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand aria-expanded:bg-surface2 aria-expanded:text-fg">
         <Info className="h-4 w-4" aria-hidden />
       </button>
       {open && <div id={id} className="absolute right-0 top-full z-30 mt-1 w-56 max-w-[calc(100vw-3rem)] space-y-2 rounded-lg border border-border bg-surface p-3 text-xs leading-relaxed text-fg shadow-lg">
         <p>{children}</p>
         <a href={`/docs#${topic}`} target="_blank" rel="noopener noreferrer"
-          className="inline-flex items-center gap-1 font-semibold text-brand underline-offset-2 hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+          className="inline-flex items-center gap-1 font-semibold text-brand underline-offset-2 hover:underline focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand">
           Read documentation <ArrowUpRight className="h-3 w-3" aria-hidden /><span className="sr-only"> (opens in a new tab)</span>
         </a>
       </div>}

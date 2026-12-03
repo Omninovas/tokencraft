@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Badge, Button, Card, Select } from "@/components/ui";
+import { Badge, Button, Card, Select, ToggleChips } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { api, type ApiAccount, type ApiAccountUser, type ApiMember, type AuditItem, type AuditPage } from "@/lib/api";
 import { useAuth } from "@/lib/auth";
@@ -84,23 +84,8 @@ function AuditWorkspace({ account }: { account: ApiAccount | null }) {
       </div>
 
       {tabs.length > 1 && (
-        <div className="inline-flex rounded-lg border border-border bg-surface p-1" role="group" aria-label="Audit activity">
-          {tabs.map((item) => (
-            <button
-              key={item.key}
-              onClick={() => setTab(item.key)}
-              type="button"
-              aria-pressed={tab === item.key}
-              className={
-                tab === item.key
-                  ? "rounded-md px-3 py-1.5 text-xs font-medium brand-gradient text-white shadow-glow"
-                  : "rounded-md px-3 py-1.5 text-xs font-medium text-muted transition hover:text-fg"
-              }
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <ToggleChips look="segmented" label="Audit activity" value={tab} onValueChange={setTab}
+          items={tabs.map((item) => ({ value: item.key, label: item.label }))} />
       )}
 
       {tab === "mine" && (
@@ -227,7 +212,7 @@ function MemberAuditSection({ accountId, actors }: { accountId: string; actors: 
           <h2 className="font-display font-semibold">Member activity</h2>
           <p className="text-xs text-muted">A member's history — organization-visible items only.</p>
         </div>
-        <Select aria-label="Organization member" value={userId} onChange={(event) => setUserId(event.target.value)}
+        <Select aria-label="Organization member" value={userId} onValueChange={(value) => setUserId(value)}
           className="w-56" disabled={!members?.length}>
           <option value="">Choose a member…</option>
           {members?.map((member) => (

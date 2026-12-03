@@ -225,7 +225,7 @@ function ProjectWebhookPanel({ scope, actorId }: { scope: ProjectScope; actorId?
       {error && <p className="text-sm text-rose-600 dark:text-rose-300" role="alert">{error}</p>}
       {notice && <p className="text-sm text-muted" role="status">{notice}</p>}
       {creation && !issued && <div className="space-y-2 rounded-lg border border-border p-3">
-        <p className="break-words text-sm">Pending creation for {creation.input.name}.</p>
+        <p className="wrap-break-word text-sm">Pending creation for {creation.input.name}.</p>
         <div className="flex flex-wrap gap-2">
           <Button size="sm" disabled={busy} onClick={() => void submitCreation(creation, false)}>
             {busy ? "Checking creation…" : "Retry creation"}
@@ -338,12 +338,12 @@ function AddSubscription({ destinations, disabled, create }: {
         <Input value={name} required maxLength={80} disabled={disabled} onChange={(event) => setName(event.target.value)} />
       </label>
       <label className="min-w-0 w-full max-w-52 space-y-1 text-sm font-medium">Webhook destination
-        <Select value={target} required disabled={disabled} onChange={(event) => setTarget(event.target.value)}>
+        <Select value={target} required disabled={disabled} onValueChange={(value) => setTarget(value)}>
           {destinations.map((id) => <option key={id} value={id}>{id}</option>)}
         </Select>
       </label>
       <label className="min-w-0 w-full max-w-52 space-y-1 text-sm font-medium">Event source
-        <Select value={eventSource} disabled={disabled} onChange={(event) => setEventSource(event.target.value)}>
+        <Select value={eventSource} disabled={disabled} onValueChange={(value) => setEventSource(value)}>
           <option value="request">Requests</option>
           <option value="workflow">Workflow app</option>
         </Select>

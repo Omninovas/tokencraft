@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { ArrowUpRight, Loader2, Play, RotateCcw, Sparkles } from "lucide-react";
 import { Link, useSearchParams } from "react-router-dom";
-import { Badge, Button, Card, Input, Label, Select, Slider, Textarea } from "@/components/ui";
+import { Badge, Button, Card, Input, Label, Select, Slider, Textarea, ToggleChips } from "@/components/ui";
 import { AccountModal } from "@/components/AccountModal";
 import { useAuth } from "@/lib/auth";
 import { mockGenerate, playgroundHistory, type GenerateResult, type PlayRun } from "@/lib/mock-api";
@@ -189,23 +189,11 @@ function PlaygroundHistory({ model, sessionRuns }: { model: Model; sessionRuns: 
           <h3 className="font-display font-semibold">Request history</h3>
           <p className="text-xs text-muted">Recent {model.name} runs, newest first.</p>
         </div>
-        <div className="inline-flex rounded-lg border border-border bg-surface p-1">
-          {(["mine", "account"] as const).map((s) => (
-            <button
-              key={s}
-              onClick={() => setScope(s)}
-              className={cn(
-                "rounded-md px-3 py-1.5 text-xs font-medium transition",
-                scope === s ? "brand-gradient text-white shadow-glow" : "text-muted hover:text-fg",
-              )}
-            >
-              {s === "mine" ? "My runs" : "All account traffic"}
-            </button>
-          ))}
-        </div>
+        <ToggleChips look="segmented" label="Runs to show" value={scope} onValueChange={setScope}
+          items={[{ value: "mine", label: "My runs" }, { value: "account", label: "All account traffic" }]} />
       </div>
       {scope === "account" && (
-        <p className="border-b border-border bg-brand/[0.05] px-5 py-2 text-xs text-muted">
+        <p className="border-b border-border bg-brand/5 px-5 py-2 text-xs text-muted">
           Everything that transited the account for this model — including your customers' end-users (via{" "}
           <code className="rounded bg-surface2 px-1 py-0.5">end_user</code>).
         </p>
@@ -285,7 +273,7 @@ function ControlField({ control, value, onChange }: { control: Control; value: u
       return (
         <div>
           <Label hint={control.hint}>{control.label}</Label>
-          <Select value={(value as string) ?? ""} onChange={(e) => onChange(e.target.value)}>
+          <Select value={(value as string) ?? ""} onValueChange={(value) => onChange(value)}>
             {control.options.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -310,7 +298,7 @@ function ControlField({ control, value, onChange }: { control: Control; value: u
             onClick={() => onChange(!value)}
             className={cn("relative h-6 w-11 rounded-full transition", value ? "brand-gradient" : "bg-surface2")}
           >
-            <span className={cn("absolute top-0.5 h-5 w-5 rounded-full bg-white transition", value ? "left-[1.375rem]" : "left-0.5")} />
+            <span className={cn("absolute top-0.5 h-5 w-5 rounded-full bg-white transition", value ? "left-5.5" : "left-0.5")} />
           </button>
         </label>
       );

@@ -53,7 +53,7 @@
 .docs-toc-group > p {
   margin: 0 0 0.42rem 0.6rem;
   color: hsl(var(--muted));
-  font-family: "Geist Mono", ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 0.67rem;
   font-weight: 600;
   letter-spacing: 0.085em;
@@ -99,35 +99,10 @@
 .docs-breadcrumb a:hover { color: hsl(var(--brand)); }
 .docs-breadcrumb span:last-child { color: hsl(var(--fg)); font-weight: 650; }
 
-.docs-button {
-  display: inline-flex;
-  min-height: 2.55rem;
-  align-items: center;
-  justify-content: center;
-  gap: 0.45rem;
-  border: 1px solid var(--docs-line);
-  padding: 0.52rem 0.68rem;
-  background: hsl(var(--surface));
-  color: hsl(var(--fg));
-  font-size: 0.81rem;
-  font-weight: 650;
-  white-space: nowrap;
-  transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, transform 160ms ease;
-}
-
-.docs-button svg { flex: none; }
-.docs-button:hover { border-color: hsl(var(--brand) / 0.5); background: hsl(var(--surface-2)); }
-.docs-button:active:not(:disabled) { transform: translateY(1px); }
-.docs-button:disabled { cursor: default; opacity: 0.46; }
-
-.docs-assistant-button { background: var(--docs-tint); border-color: hsl(var(--brand) / 0.26); color: hsl(var(--brand)); }
-.docs-assistant-button:hover { background: hsl(var(--brand) / 0.15); }
-.docs-primary { background: hsl(var(--action)); color: hsl(var(--action-fg)); border-color: transparent; }
-.docs-primary:hover { background: hsl(var(--action) / 0.86); border-color: transparent; }
 
 .docs-intro h1 {
   margin: 0;
-  font-family: Archivo, Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--body);
   font-size: clamp(2rem, 3.5vw, 3rem);
   font-weight: 800;
   line-height: 1.08;
@@ -147,7 +122,7 @@
 .docs-content:focus, .docs-section:focus, .docs-steps li:focus, .docs-topic:focus { outline: none; }
 
 .docs-section-title {
-  font-family: Archivo, Inter, ui-sans-serif, system-ui, sans-serif;
+  font-family: var(--body);
   font-weight: 760;
   font-size: clamp(1.55rem, 2.6vw, 2.35rem);
   letter-spacing: -0.042em;
@@ -185,7 +160,7 @@
   border: 1px solid hsl(var(--brand) / 0.2);
   background: var(--docs-tint);
   color: hsl(var(--brand));
-  font-family: "Geist Mono", ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 0.76rem;
   font-weight: 650;
 }
@@ -252,9 +227,6 @@
   font-weight: 630;
 }
 .docs-code-header > span svg { color: hsl(var(--brand)); flex: none; }
-.docs-code-header .docs-button { min-height: 1.85rem; margin-inline-start: auto; padding: 0.25rem 0.45rem; background: transparent; color: hsl(var(--muted)); font-size: 0.72rem; }
-.docs-code-header .docs-button:hover { color: hsl(var(--fg)); }
-.docs-code-header .docs-button svg { width: 0.8rem; height: 0.8rem; }
 .docs-code-body { font-size: 0.79rem; line-height: 1.7; }
 
 .docs-endpoints {
@@ -280,7 +252,7 @@ a.docs-endpoint-link:hover code { text-decoration: underline; text-underline-off
   padding: 0.13rem 0.24rem;
   background: hsl(var(--surface-2));
   text-align: center;
-  font-family: "Geist Mono", ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 0.63rem;
   font-weight: 700;
 }
@@ -305,10 +277,10 @@ a.docs-endpoint-link:hover code { text-decoration: underline; text-underline-off
   border: 1px solid var(--docs-line);
   background: hsl(var(--surface));
   color: hsl(var(--fg));
-  box-shadow: 0 22px 85px -22px rgb(17 13 10 / 0.55);
+  box-shadow: var(--pop);
 }
 
-.docs-dialog::backdrop { background: rgb(21 17 14 / 0.42); }
+.docs-dialog::backdrop { background: hsl(var(--scrim) / 0.62); }
 .docs-dialog[open] { animation: docs-enter 180ms ease-out both; }
 .docs-dialog[open]::backdrop { animation: docs-fade 180ms ease-out both; }
 
@@ -323,16 +295,6 @@ a.docs-endpoint-link:hover code { text-decoration: underline; text-underline-off
 .docs-dialog-header h2 { font-size: 1rem; font-weight: 750; line-height: 1.25; }
 .docs-dialog-header p { margin-top: 0.15rem; color: hsl(var(--muted)); font-size: 0.75rem; }
 
-.docs-close {
-  display: grid;
-  width: 2.15rem;
-  height: 2.15rem;
-  place-items: center;
-  margin-left: auto;
-  color: hsl(var(--muted));
-  transition: background-color 160ms ease, color 160ms ease;
-}
-.docs-close:hover { background: hsl(var(--surface-2)); color: hsl(var(--fg)); }
 
 .docs-copy-dialog { width: min(40rem, calc(100vw - 2rem)); }
 .docs-copy-dialog > p { margin: 1rem 1rem 0.7rem; color: hsl(var(--muted)); font-size: 0.85rem; }
@@ -345,7 +307,7 @@ a.docs-endpoint-link:hover code { text-decoration: underline; text-underline-off
   border: 1px solid var(--docs-line);
   padding: 0.65rem;
   background: hsl(var(--bg));
-  font-family: ui-monospace, monospace;
+  font-family: var(--mono);
   font-size: 0.8rem;
 }
 .docs-copy-dialog > button { margin: 0.85rem 1rem 1rem; }
@@ -426,15 +388,6 @@ a.docs-endpoint-link:hover code { text-decoration: underline; text-underline-off
 
 .docs-chat-form { padding: 0.7rem 1rem 0.76rem; border-top: 1px solid var(--docs-line); }
 .docs-chat-form > div { display: flex; gap: 0.45rem; }
-.docs-chat-form input {
-  width: 100%;
-  min-width: 0;
-  border: 1px solid var(--docs-line);
-  padding: 0.54rem 0.68rem;
-  background: hsl(var(--bg));
-  font-size: 1rem;
-}
-.docs-chat-form input::placeholder { color: hsl(var(--muted)); font-size: 0.86rem; }
 .docs-chat-form p { margin-top: 0.33rem; color: hsl(var(--muted)); font-size: 0.69rem; }
 
 @keyframes docs-enter {
@@ -467,7 +420,6 @@ a.docs-endpoint-link:hover code { text-decoration: underline; text-underline-off
   .docs-sidebar-title { display: flex; align-items: center; gap: 0.55rem; padding-left: 0.52rem; font-size: 0.92rem; font-weight: 720; }
   .docs-sidebar-title svg { color: hsl(var(--brand)); }
   .docs-content { padding: 1.5rem clamp(1.45rem, 3.5vw, 3.15rem) 3.6rem; }
-  .docs-button { padding-inline: 0.75rem; }
 }
 
 @media (min-width: 75rem) {

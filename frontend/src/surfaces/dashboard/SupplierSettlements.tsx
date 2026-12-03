@@ -99,7 +99,7 @@ export function SupplierSettlements({ scope, onRecorded }: { scope: ProjectScope
         <Button type="submit" variant="outline" disabled={busy}>Open settlement history</Button>
       </form>
       {history && <>
-        <p className="break-words text-sm text-muted">
+        <p className="wrap-break-word text-sm text-muted">
           <code>{history.request_id}</code> · {providerLabel(history.provider)} · {formatNanoUsd(history.estimated_usd_nanos)} estimated
         </p>
         {history.reversal_available && <p className="text-sm text-muted">

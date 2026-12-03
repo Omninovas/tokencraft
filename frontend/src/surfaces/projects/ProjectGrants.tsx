@@ -63,13 +63,13 @@ export function ProjectGrants({ scope }: { scope: ProjectScope }) {
       {data && members.length > 0 && (
         <form onSubmit={save} className="flex flex-wrap items-end gap-3">
           <label className="block min-w-0 w-full max-w-xs space-y-1 text-sm font-medium">Organization member
-            <Select required value={memberId} disabled={saving} onChange={(event) => edit(event.target.value)}>
+            <Select required value={memberId} disabled={saving} onValueChange={(value) => edit(value)}>
               <option value="">Choose a member</option>
               {members.map((member) => <option key={member.user_id} value={member.user_id}>{memberName(member)}</option>)}
             </Select>
           </label>
           <label className="block min-w-0 w-full max-w-44 space-y-1 text-sm font-medium">Project role
-            <Select value={role} disabled={saving} onChange={(event) => setRole(event.target.value as GrantRole)}>
+            <Select value={role} disabled={saving} onValueChange={(value) => setRole(value as GrantRole)}>
               {Object.entries(grantRoles).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
             </Select>
           </label>

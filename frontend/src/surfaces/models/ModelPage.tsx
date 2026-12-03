@@ -72,7 +72,7 @@ export default function ModelPage() {
             <ModelIcon model={model} className="h-10 w-10 sm:h-12 sm:w-12" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <h1 className="break-words font-display text-[clamp(1.4rem,5vw,2.25rem)] font-extrabold leading-none tracking-tight">{model.name}</h1>
+                <h1 className="wrap-break-word font-display text-[clamp(1.4rem,5vw,2.25rem)] font-extrabold leading-none tracking-tight">{model.name}</h1>
                 {model.status === "new" && <Badge tone="green" className="text-[0.65rem]">New</Badge>}
                 {model.status === "preview" && <Badge tone="amber" className="text-[0.65rem]">Preview</Badge>}
               </div>
@@ -88,7 +88,7 @@ export default function ModelPage() {
         </div>
       </header>
 
-      <nav aria-label="Model sections" className="sticky top-0 z-30 -mx-3.5 mt-2.5 border-b border-border bg-bg/95 px-3.5 backdrop-blur sm:-mx-8 sm:mt-3 sm:px-8">
+      <nav aria-label="Model sections" className="sticky top-0 z-30 -mx-3.5 mt-2.5 border-b border-border bg-bg/95 px-3.5 backdrop-blur-sm sm:-mx-8 sm:mt-3 sm:px-8">
         <div className="grid grid-cols-3 gap-x-1 sm:flex">
           {TABS.map((t) => (
             <Link
@@ -96,7 +96,7 @@ export default function ModelPage() {
               to={{ search: location.search, hash: TAB_HASH[t] }}
               aria-current={tab === t ? "page" : undefined}
               className={cn(
-                "relative rounded-t-sm px-2.5 py-1.5 text-center text-xs font-medium transition focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand sm:px-3 sm:py-2",
+                "relative rounded-t-sm px-2.5 py-1.5 text-center text-xs font-medium transition focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand sm:px-3 sm:py-2",
                 tab === t ? "bg-brand/10 text-brand" : "text-muted hover:bg-surface2 hover:text-fg",
               )}
             >
@@ -224,7 +224,7 @@ function GatewayCapabilities({ slug }: { slug: string }) {
             {[...shapes].map(([key, { capability, presets }]) => (
               <li key={key} className="space-y-0.5">
                 <CapabilityDetails capability={capability} />
-                {[...presets].map((preset) => <p key={preset} className="break-words text-xs">{preset}</p>)}
+                {[...presets].map((preset) => <p key={preset} className="wrap-break-word text-xs">{preset}</p>)}
               </li>
             ))}
           </ul>

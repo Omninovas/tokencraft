@@ -8,8 +8,8 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, X } from "lucide-react";
-import { Badge, Button, Modal } from "@/components/ui";
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink } from "lucide-react";
+import { Badge, Button, Modal, CloseButton } from "@/components/ui";
 import { sampleSetFor, type SampleKind } from "@/lib/model-samples";
 import { cn } from "@/lib/cn";
 
@@ -72,7 +72,7 @@ export function SampleShowcase({ slug, modelName }: { slug: string; modelName: s
             className="group relative block overflow-hidden rounded-xl border border-border bg-surface2/40 text-left"
           >
             <img src={it.output} alt={it.label} loading="lazy" className="aspect-square w-full object-cover transition duration-300 group-hover:scale-[1.03]" />
-            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/70 to-transparent px-3 pb-2 pt-8 opacity-0 transition group-hover:opacity-100">
+            <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-linear-to-t from-black/70 to-transparent px-3 pb-2 pt-8 opacity-0 transition group-hover:opacity-100">
               <span className="text-xs font-medium text-white">{it.label}</span>
               <span className="rounded bg-white/15 px-1.5 py-0.5 text-[10px] text-white">{KIND_LABEL[it.kind]}</span>
             </div>
@@ -154,9 +154,7 @@ function SampleLightbox({
           >
             <ChevronRight className="h-4 w-4" />
           </button>
-          <button onClick={onClose} title="Close" className="rounded-lg p-2 text-muted transition hover:bg-surface2 hover:text-fg">
-            <X className="h-4 w-4" />
-          </button>
+          <CloseButton onClick={onClose} />
         </div>
       </div>
 

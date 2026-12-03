@@ -117,7 +117,7 @@ function UsageWorkspace({ scope, projectName, boundClient, canSettle, canReadReq
       <header className="flex flex-wrap items-end justify-between gap-4 border-b border-border pb-5">
         <div className="min-w-0">
           <h1 className="font-display text-4xl font-extrabold tracking-[-0.045em] sm:text-5xl">Usage</h1>
-          <p className="mt-2 max-w-lg break-words text-sm leading-6 text-muted sm:text-base">
+          <p className="mt-2 max-w-lg wrap-break-word text-sm leading-6 text-muted sm:text-base">
             Track requests, outputs, and costs for <span className="font-medium text-fg">{projectName}</span>.
           </p>
         </div>

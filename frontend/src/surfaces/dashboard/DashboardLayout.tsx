@@ -17,7 +17,7 @@ import {
   Workflow,
 } from "lucide-react";
 import { ApiStatusBanner } from "@/components/ApiStatusBanner";
-import { Badge, Logo, ThemeToggle } from "@/components/ui";
+import { Badge, Logo, ThemeToggle, Select } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { accountDisplayName } from "@/lib/api";
 import { CommerceProvider, useCommerce } from "@/lib/commerce";
@@ -53,11 +53,11 @@ function OrgSwitcher() {
     return <span className="truncate font-display font-semibold">{accountDisplayName(current)}</span>;
   }
   return (
-    <select
+    <Select
       aria-label="Organization"
       value={current?.account_id ?? ""}
-      onChange={(e) => select(e.target.value)}
-      className="h-9 min-w-0 max-w-full rounded-lg border border-border bg-surface px-2 font-display text-sm font-semibold text-fg outline-none focus:border-brand"
+      onValueChange={(value) => select(value)}
+      className="h-9 min-w-0 max-w-full rounded-lg border border-border bg-surface px-2 font-display text-sm font-semibold text-fg outline-hidden focus:border-brand"
     >
       {!current && <option value="" disabled>Choose an organization</option>}
       {accounts.map((a) => (
@@ -65,7 +65,7 @@ function OrgSwitcher() {
           {accountDisplayName(a)} ({a.role})
         </option>
       ))}
-    </select>
+    </Select>
   );
 }
 
@@ -138,13 +138,13 @@ function DashboardShell({ accountInQuery }: { accountInQuery: boolean }) {
         {/* ── Main ── */}
         <div className="flex min-w-0 flex-1 flex-col">
           <ApiStatusBanner />
-          <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border bg-bg/80 px-5 backdrop-blur sm:px-8">
+          <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-border bg-bg/80 px-5 backdrop-blur-sm sm:px-8">
             <div className="flex min-w-0 items-center gap-3">
               <OrgSwitcher />
               {!user.email_verified && (
                 <Link
                   to="/dashboard/user/settings#email-verification"
-                  className="hidden shrink-0 rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand md:inline-block"
+                  className="hidden shrink-0 rounded-sm focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand md:inline-block"
                 >
                   <Badge tone="amber" className="hover:underline">Email unverified</Badge>
                 </Link>

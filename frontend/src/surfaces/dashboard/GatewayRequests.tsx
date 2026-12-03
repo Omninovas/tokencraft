@@ -80,7 +80,7 @@ function RequestLookup({ scope }: { scope?: ProjectScope }) {
     <form aria-label="Find request" role="search" onSubmit={find}>
       <div className="relative flex items-center rounded-lg">
         <Search className="pointer-events-none absolute left-3 h-4 w-4 text-muted" aria-hidden />
-        <Input aria-label="Request ID" className="min-w-0 pl-9 pr-[4.5rem] font-mono" value={draft} onChange={(event) => {
+        <Input aria-label="Request ID" className="min-w-0 pl-9 pr-18 font-mono" value={draft} onChange={(event) => {
           setDraft(event.target.value);
           setError("");
         }} required maxLength={64} placeholder="Find by request ID" title="Searches organizations and projects you can access"

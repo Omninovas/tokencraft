@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { ChevronDown, Filter } from "lucide-react";
-import { Button, Input, Select } from "@/components/ui";
+import { Button, Input, Select, Checkbox } from "@/components/ui";
 import { isProviderId } from "@/lib/gateway";
 import { dateRangeError, diagnosticNames, shiftDate } from "@/surfaces/requests/historyDiagnostics";
 import { providerChoices, providerLabel, type CostState, type HistoryFilters, type Provider, type Trace } from "./api";
@@ -52,7 +52,7 @@ export function RequestHistoryFilters({ applied, boundClient, providers = [], ke
       }}>
       {embedded && (
         <label className="space-y-1 text-xs font-medium">Diagnostic
-          <Select value={draft.diagnostic ?? ""} onChange={(event) => update("diagnostic", event.target.value as HistoryFilters["diagnostic"])}>
+          <Select value={draft.diagnostic ?? ""} onValueChange={(value) => update("diagnostic", value as HistoryFilters["diagnostic"])}>
             <option value="">Any diagnostic</option>
             {Object.entries(diagnosticNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
           </Select>
@@ -65,8 +65,8 @@ export function RequestHistoryFilters({ applied, boundClient, providers = [], ke
               onChange={(event) => update("client_ref", event.target.value)} />
           </label>
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={Boolean(draft.client_unattributed)} className="accent-brand"
-              onChange={(event) => setDraft({ ...draft, client_ref: undefined, client_unattributed: event.target.checked ? "true" : undefined })} />
+            <Checkbox checked={Boolean(draft.client_unattributed)}
+              onCheckedChange={(checked) => setDraft({ ...draft, client_ref: undefined, client_unattributed: checked ? "true" : undefined })} />
             Unattributed clients only
           </label>
         </div>
@@ -77,8 +77,8 @@ export function RequestHistoryFilters({ applied, boundClient, providers = [], ke
             onChange={(event) => update("app_ref", event.target.value)} />
         </label>
         <label className="flex items-center gap-2">
-          <input type="checkbox" checked={Boolean(draft.app_unattributed)} className="accent-brand"
-            onChange={(event) => setDraft({ ...draft, app_ref: undefined, app_unattributed: event.target.checked ? "true" : undefined })} />
+          <Checkbox checked={Boolean(draft.app_unattributed)}
+            onCheckedChange={(checked) => setDraft({ ...draft, app_ref: undefined, app_unattributed: checked ? "true" : undefined })} />
           Unattributed apps only
         </label>
       </div>
@@ -89,9 +89,9 @@ export function RequestHistoryFilters({ applied, boundClient, providers = [], ke
               spellCheck={false} onChange={(event) => update("api_key_ref", event.target.value.trim())} />
           </label>
           <label className="flex items-center gap-2">
-            <input type="checkbox" checked={Boolean(draft.api_key_unattributed)} className="accent-brand"
-              onChange={(event) => setDraft({ ...draft, api_key_ref: undefined, credential_id: undefined,
-                api_key_unattributed: event.target.checked ? "true" : undefined })} />
+            <Checkbox checked={Boolean(draft.api_key_unattributed)}
+              onCheckedChange={(checked) => setDraft({ ...draft, api_key_ref: undefined, credential_id: undefined,
+                api_key_unattributed: checked ? "true" : undefined })} />
             Requests without an API key
           </label>
         </div>
@@ -113,8 +113,8 @@ export function RequestHistoryFilters({ applied, boundClient, providers = [], ke
           }} />
         </label>
         <label className="flex items-center gap-2">
-          <input type="checkbox" checked={Boolean(draft.exact_model)} className="accent-brand"
-            disabled={!draft.model} onChange={(event) => update("exact_model", event.target.checked ? "true" : undefined)} />
+          <Checkbox checked={Boolean(draft.exact_model)}
+            disabled={!draft.model} onCheckedChange={(checked) => update("exact_model", checked ? "true" : undefined)} />
           Exact model ID
         </label>
       </div>
@@ -130,14 +130,14 @@ export function RequestHistoryFilters({ applied, boundClient, providers = [], ke
       </div>
       <div className="space-y-1 text-xs font-medium">
         <label htmlFor={`${id}-status`}>Request status</label>
-        <Select id={`${id}-status`} value={draft.status ?? ""} onChange={(event) => update("status", event.target.value as Trace["status"])}>
+        <Select id={`${id}-status`} value={draft.status ?? ""} onValueChange={(value) => update("status", value as Trace["status"])}>
           <option value="">All statuses</option>
           {Object.entries(statusNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
         </Select>
       </div>
       <div className="space-y-1 text-xs font-medium">
         <label htmlFor={`${id}-cost_state`}>Cost evidence</label>
-        <Select id={`${id}-cost_state`} value={draft.cost_state ?? ""} onChange={(event) => update("cost_state", event.target.value as CostState)}>
+        <Select id={`${id}-cost_state`} value={draft.cost_state ?? ""} onValueChange={(value) => update("cost_state", value as CostState)}>
           <option value="">All cost states</option>
           {Object.entries(costStateNames).map(([key, name]) => <option key={key} value={key}>{name}</option>)}
         </Select>

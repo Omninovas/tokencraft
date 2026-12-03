@@ -26,7 +26,7 @@ html:has(.model-advisor-dialog[open]) {
 }
 
 .model-advisor-dialog::backdrop {
-  background: rgb(14 11 9 / 0.6);
+  background: rgb(10 18 19 / 0.6);
   backdrop-filter: blur(4px);
 }
 

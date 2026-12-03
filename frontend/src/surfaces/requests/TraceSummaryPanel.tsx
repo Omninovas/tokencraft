@@ -37,7 +37,7 @@ export function TraceSummaryPanel({ summary, steps, change, onSelect }: {
       </dl>
       {change && (
         <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
-          <p role="status" className="min-w-0 break-words text-muted">
+          <p role="status" className="min-w-0 wrap-break-word text-muted">
             <strong className="text-fg">What changed</strong> · {change.message}
           </p>
           {available(change.stepId) && (

@@ -103,5 +103,7 @@ export default defineConfig({
   resolve: {
     alias: { "@": path.resolve(__dirname, "src") },
   },
+  // Fonts stay files, because the console's CSP allows fonts only from its own origin, not data: URIs.
+  build: { assetsInlineLimit: (file) => (/\.woff2?$/.test(file) ? false : undefined) },
   server: { port: 3000 },
 });

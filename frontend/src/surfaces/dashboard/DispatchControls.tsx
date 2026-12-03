@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Badge, Button, Card } from "@/components/ui";
+import { Badge, Button, Card, Checkbox } from "@/components/ui";
 import { errorMessage, gatewayRequest, type Provider } from "@/lib/gateway";
 import { providerChoices, providerLabel } from "@/surfaces/comparison/api";
 import { providerOnboarding } from "@/surfaces/projects/providers/provider-onboarding";
@@ -89,17 +89,17 @@ export function DispatchControls({ accountId }: { accountId: string }) {
           <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); void save(); }}>
             <fieldset disabled={pending} className="space-y-3">
               <label className="flex items-center gap-2 text-sm font-medium">
-                <input type="checkbox" className="size-4 accent-current" checked={draft.pause_all}
-                  onChange={(event) => edit({ ...draft, pause_all: event.target.checked })} />
+                <Checkbox checked={draft.pause_all}
+                  onCheckedChange={(checked) => edit({ ...draft, pause_all: checked })} />
                 Pause all providers
               </label>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                 {providerOptions.map((provider) => (
                   <label key={provider} className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" className="size-4 accent-current" disabled={draft.pause_all}
-                      checked={draft.paused_providers.includes(provider)} onChange={(event) => edit({
+                    <Checkbox disabled={draft.pause_all}
+                      checked={draft.paused_providers.includes(provider)} onCheckedChange={(checked) => edit({
                         ...draft,
-                        paused_providers: event.target.checked
+                        paused_providers: checked
                           ? [...draft.paused_providers, provider]
                           : draft.paused_providers.filter((value) => value !== provider),
                       })} />

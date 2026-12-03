@@ -18,7 +18,7 @@ export function UsageBreakdown({ result, groupBy, page, keyAttribution, onGroup,
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-5">
         <h2 className="flex items-center gap-2 font-display text-lg font-semibold"><Table2 className="h-4 w-4 text-brand" aria-hidden /> Usage breakdown</h2>
         <label className="flex items-center gap-2 text-sm text-muted">Group by
-          <Select className="h-9 rounded-lg" value={groupBy} onChange={(event) => onGroup(event.target.value as UsageGroupBy)}>
+          <Select className="h-9 rounded-lg" value={groupBy} onValueChange={(value) => onGroup(value as UsageGroupBy)}>
             {Object.entries(groupLabels).filter(([key]) => key !== "api_key" || keyAttribution)
               .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </Select>
@@ -76,7 +76,7 @@ function GroupTable({ report, requestLink, onKeyFilter }: {
             const name = group.key_label ?? groupLabel(groupBy, key);
             const groupCharges = group.provider_charges ?? [];
             return <tr key={group.key === null ? "unattributed" : `group:${group.key}`} className="hover:bg-surface2/30">
-              <th scope="row" className="sticky left-0 z-10 min-w-40 max-w-56 break-words bg-surface px-4 py-3 font-medium sm:pl-5">
+              <th scope="row" className="sticky left-0 z-10 min-w-40 max-w-56 wrap-break-word bg-surface px-4 py-3 font-medium sm:pl-5">
                 {requestLink ? <Link className="underline decoration-border underline-offset-4 hover:decoration-brand focus-visible:outline-brand"
                   to={requestLink(report, group)} aria-label={`View requests for ${name}`}>{name}</Link> : name}
                 {(groupBy === "model" || groupBy === "api_key") && key && key !== name && <span className="mt-0.5 block font-mono text-xs text-muted">{group.key}</span>}

@@ -7,8 +7,8 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, ImagePlus, TriangleAlert, X } from "lucide-react";
-import { Badge, Button, Modal } from "@/components/ui";
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, ImagePlus, TriangleAlert } from "lucide-react";
+import { Badge, Button, Modal, CloseButton } from "@/components/ui";
 import { api, type ApiJob, type ApiJobRequest } from "@/lib/api";
 import { cn } from "@/lib/cn";
 
@@ -193,13 +193,7 @@ export function OutputLightbox({
               </button>
             </>
           )}
-          <button
-            onClick={onClose}
-            title="Close"
-            className="rounded-lg p-2 text-muted transition hover:bg-surface2 hover:text-fg"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <CloseButton onClick={onClose} />
         </div>
       </div>
 
@@ -222,7 +216,7 @@ export function OutputLightbox({
               className="max-h-[65vh] w-auto max-w-full rounded-lg object-contain"
             />
           ) : (
-            <div className="grid min-h-[16rem] place-items-center px-6 text-center text-sm text-muted">
+            <div className="grid min-h-64 place-items-center px-6 text-center text-sm text-muted">
               {job.status === "failed"
                 ? (job.failure_message ?? "Generation failed — no outputs.")
                 : job.dry_run

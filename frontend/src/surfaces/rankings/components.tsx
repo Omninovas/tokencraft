@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Link } from "react-router-dom";
 import { TrendingDown, TrendingUp } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { Badge } from "@/components/ui";
+import { Badge, ToggleChips } from "@/components/ui";
 import {
   compact,
   metricValue,
@@ -308,39 +308,11 @@ function MoverList({ title, rows }: { title: string; rows: RankRow[] }) {
 }
 
 /* ── Chip row (task / category / language selectors) ── */
-export function Chips<T extends string>({ items, active, onChange }: { items: { key: T; label: string }[]; active: T; onChange: (k: T) => void }) {
-  return (
-    <div className="flex flex-wrap gap-1.5">
-      {items.map((d) => (
-        <button
-          key={d.key}
-          onClick={() => onChange(d.key)}
-          className={cn(
-            "rounded-lg px-3 py-1.5 text-sm font-medium transition",
-            active === d.key ? "brand-gradient text-white shadow-glow" : "bg-surface2 text-muted hover:text-fg",
-          )}
-        >
-          {d.label}
-        </button>
-      ))}
-    </div>
-  );
+export function Chips<T extends string>({ items, active, onChange, label }: { items: { key: T; label: string }[]; active: T; onChange: (k: T) => void; label: string }) {
+  return <ToggleChips label={label} value={active} onValueChange={onChange} items={items.map(({ key, label }) => ({ value: key, label }))} />;
 }
 
-/* ── Metric switch ── */
 export function MetricSwitch({ metrics, active, onChange }: { metrics: Metric[]; active: string; onChange: (k: string) => void }) {
   if (metrics.length < 2) return null;
-  return (
-    <div className="inline-flex rounded-lg border border-border bg-surface p-1">
-      {metrics.map((m) => (
-        <button
-          key={m.key}
-          onClick={() => onChange(m.key)}
-          className={cn("rounded-md px-3 py-1.5 text-xs font-medium transition", active === m.key ? "bg-surface2 text-fg" : "text-muted hover:text-fg")}
-        >
-          {m.label}
-        </button>
-      ))}
-    </div>
-  );
+  return <ToggleChips look="segmented" label="Metric" value={active} onValueChange={onChange} items={metrics.map(({ key, label }) => ({ value: key, label }))} />;
 }

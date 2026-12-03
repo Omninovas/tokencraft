@@ -33,19 +33,19 @@ export function ConnectorProviderKeys({ scope, bindings, refresh }: {
     <div className="space-y-3">
       {bindings.length > 1 && <label className="block max-w-md space-y-1 text-sm font-medium">
         Provider binding
-        <Select value={binding} onChange={(event) => setSelected(event.target.value)}>
+        <Select value={binding} onValueChange={(value) => setSelected(value)}>
           {bindings.map((name) => <option key={name}>{name}</option>)}
         </Select>
       </label>}
       {scope.project_id && <fieldset className="min-w-0">
         <legend className="mb-1.5 text-sm font-medium">Credential scope</legend>
         <div className="flex flex-wrap gap-2">
-          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm has-[:checked]:border-brand/60 has-[:checked]:bg-brand/10">
+          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm has-checked:border-brand/60 has-checked:bg-brand/10">
             <input type="radio" name={scopeId} className="accent-brand" checked={level === "project"}
               onChange={() => setLevel("project")} />
             Project override
           </label>
-          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm has-[:checked]:border-brand/60 has-[:checked]:bg-brand/10">
+          <label className="flex cursor-pointer items-center gap-2 rounded-md border border-border px-3 py-2 text-sm has-checked:border-brand/60 has-checked:bg-brand/10">
             <input type="radio" name={scopeId} className="accent-brand" checked={level === "organization"}
               onChange={() => setLevel("organization")} />
             Organization default
@@ -143,7 +143,7 @@ function ProviderKeyPanel({ scope, refresh = 0, onChange }: Omit<ProviderKeysPro
     <section aria-labelledby={headingId} className="min-w-0">
       <Card className="space-y-3 p-4 sm:p-5">
         <div>
-          <h3 id={headingId} className="break-words font-display text-base font-semibold">
+          <h3 id={headingId} className="wrap-break-word font-display text-base font-semibold">
             {organization ? `Organization key · ${name}` : `Project key · ${name}`}
           </h3>
           <p className="mt-1 text-sm text-muted">

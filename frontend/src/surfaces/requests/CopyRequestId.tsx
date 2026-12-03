@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Check, Copy } from "lucide-react";
+import { Input } from "@/components/ui";
 
 export function CopyRequestId({ id }: { id: string }) {
   const [state, setState] = useState<"ready" | "copied" | "manual">("ready");
@@ -33,16 +34,16 @@ export function CopyRequestId({ id }: { id: string }) {
     <div className="min-w-0">
       <button type="button" onClick={() => void copy()} aria-label="Copy request ID"
         title={copied ? "Copied" : "Copy " + id}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-1.5 text-xs text-muted hover:bg-surface2 hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand">
+        className="inline-flex max-w-full items-center gap-1.5 rounded-md px-1.5 py-1.5 text-xs text-muted hover:bg-surface2 hover:text-fg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-brand">
         <code className="truncate">{short}</code>
         {copied ? <Check className="h-3.5 w-3.5 shrink-0" aria-hidden />
           : <Copy className="h-3.5 w-3.5 shrink-0" aria-hidden />}
       </button>
       <span role="status" className="sr-only">{copied ? "Full request ID copied." : ""}</span>
-      {state === "manual" && <input ref={input} readOnly value={id} aria-label="Full request ID"
+      {state === "manual" && <Input ref={input} readOnly value={id} aria-label="Full request ID"
         onFocus={(event) => event.currentTarget.select()} onBlur={() => setState("ready")}
         onKeyDown={(event) => { if (event.key === "Escape") event.currentTarget.blur(); }}
-        className="block max-w-full rounded border border-border bg-surface px-1.5 py-1 font-mono text-xs" />}
+        className="block min-h-control-sm max-w-full px-1.5 py-0.5 font-mono text-xs" />}
     </div>
   );
 }

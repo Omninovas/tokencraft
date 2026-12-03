@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowUpRight, AudioLines, Box, Check, ChevronDown, Database, GitBranch, Github, Globe, Image, KeyRound, ListTree, MessageSquare, Pause, Play, Terminal, Video, type LucideIcon } from "lucide-react";
 import { Link } from "react-router-dom";
-import { Container } from "@/components/ui";
+import { Container, buttonClass } from "@/components/ui";
 import { useAuth } from "@/lib/auth";
 import { staticPreview } from "@/lib/gateway";
 import { getStartedPath } from "@/lib/onboarding";
 import { useTheme } from "@/lib/theme";
 import "./landing.css";
+
+// The page's calls to action: the shared buttons at their large size.
+const solidCta = buttonClass({ size: "lg" }, "landing-button");
+const outlineCta = buttonClass({ variant: "outline", size: "lg" }, "landing-button");
 
 const catalogLinks = [
   { icon: MessageSquare, title: "Language", body: "Chat, reasoning and text generation.", to: "/models?modality=chat" },
@@ -138,9 +142,9 @@ export default function Landing() {
           </p>
           <div className="landing-actions">
             {staticPreview ? (
-              <Link to="/docs" className="landing-button landing-button-solid">Read the docs</Link>
-            ) : <Link to={start} className="landing-button landing-button-solid"><KeyRound size={18} aria-hidden /> Get API key</Link>}
-            <Link to="/models" className="landing-button landing-button-outline">Explore models</Link>
+              <Link to="/docs" className={solidCta}>Read the docs</Link>
+            ) : <Link to={start} className={solidCta}><KeyRound size={18} aria-hidden /> Get API key</Link>}
+            <Link to="/models" className={outlineCta}>Explore models</Link>
           </div>
         </Container>
         <div
@@ -200,7 +204,7 @@ export default function Landing() {
               <h2 id="landing-catalog-title" className="landing-heading">Many models. One place.</h2>
               <p className="landing-lede">Browse by what you’re making, then compare model capabilities and recorded outputs.</p>
             </div>
-            <Link to="/models" className="landing-button landing-button-outline">Browse all models</Link>
+            <Link to="/models" className={outlineCta}>Browse all models</Link>
           </div>
           <ul className="landing-catalog-grid landing-reveal">
             {catalogLinks.map(({ icon: Icon, title, body, to }) => (
@@ -226,7 +230,7 @@ export default function Landing() {
               <h2 id="landing-open-source-title">The best part? It’s open source.</h2>
               <p>Read the gateway code, see how it routes requests, and run TokenCraft on your own infrastructure.</p>
             </div>
-            <a className="landing-button landing-button-outline" href="https://github.com/storytold/tokencraft">View on GitHub</a>
+            <a className={outlineCta} href="https://github.com/storytold/tokencraft">View on GitHub</a>
           </div>
         </Container>
       </section>
@@ -252,8 +256,8 @@ export default function Landing() {
               <p>Get an API key for your app or connect the agent you already use.</p>
             </div>
             <div className="landing-actions">
-              <Link to={start} className="landing-button landing-button-solid"><KeyRound size={17} aria-hidden /> Get API key</Link>
-              <Link to={agent} className="landing-button landing-button-outline"><Terminal size={18} aria-hidden /> Use your agent</Link>
+              <Link to={start} className={solidCta}><KeyRound size={17} aria-hidden /> Get API key</Link>
+              <Link to={agent} className={outlineCta}><Terminal size={18} aria-hidden /> Use your agent</Link>
             </div>
           </div>}
         </Container>

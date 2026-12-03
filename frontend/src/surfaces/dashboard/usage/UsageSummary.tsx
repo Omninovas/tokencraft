@@ -35,8 +35,8 @@ export function UsageSummary({ report }: { report: UsageReport }) {
             <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-brand/10 text-brand sm:h-7 sm:w-7"><Icon className="h-3.5 w-3.5 sm:h-4 sm:w-4" aria-hidden /></span>
             {label}
           </dt>
-          <dd className="mt-2 break-words font-display text-base font-bold tabular-nums tracking-tight sm:text-2xl">{value}</dd>
-          <dd className="mt-1 break-words text-xs leading-4 text-muted sm:leading-5">{detail}</dd>
+          <dd className="mt-2 wrap-break-word font-display text-base font-bold tabular-nums tracking-tight sm:text-2xl">{value}</dd>
+          <dd className="mt-1 wrap-break-word text-xs leading-4 text-muted sm:leading-5">{detail}</dd>
         </Card>
       ))}
     </dl>
@@ -75,8 +75,8 @@ function ProviderChargeItem({ charge }: { charge: ProviderChargeTotal }) {
 
 function ChargeItem({ label, value, detail }: { label: string; value: string; detail: string }) {
   return <div className="min-w-0 border-l border-border pl-3">
-    <dt className="break-words text-sm font-medium text-muted">{label}</dt>
-    <dd className="mt-1 break-words font-mono text-lg font-semibold">{value}</dd>
+    <dt className="wrap-break-word text-sm font-medium text-muted">{label}</dt>
+    <dd className="mt-1 wrap-break-word font-mono text-lg font-semibold">{value}</dd>
     <dd className="mt-1 text-xs text-muted">{detail}</dd>
   </div>;
 }

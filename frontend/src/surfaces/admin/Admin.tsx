@@ -88,9 +88,9 @@ function Report({ account, project }: Scope) {
         </div>
         <div className="flex items-end gap-2">
           <label className="space-y-1 text-sm font-medium">Date range
-            <Select className="block" value={period} onChange={(event) => {
+            <Select className="block" value={String(period)} onValueChange={(value) => {
               const next = new URLSearchParams(params);
-              next.set("days", event.target.value);
+              next.set("days", value);
               setCursors([]);
               setParams(next, { replace: true });
             }}>

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { ArrowRight, BarChart3 } from "lucide-react";
-import { Badge, Button, Card, Container } from "@/components/ui";
+import { Badge, Card, Container, ToggleChips, buttonClass } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { LeaderboardTable, MoversStrip, ShareDonut, StackedBars } from "./components";
 import {
@@ -54,20 +54,8 @@ export default function RankingsOverview() {
               Weekly {hero.unit} · last 16 weeks
             </p>
           </div>
-          <div className="flex flex-wrap gap-1.5">
-            {HERO_MEDIA.map((k) => (
-              <button
-                key={k}
-                onClick={() => setHeroMedia(k)}
-                className={cn(
-                  "rounded-lg px-3 py-1.5 text-sm font-medium transition",
-                  heroMedia === k ? "brand-gradient text-white shadow-glow" : "bg-surface2 text-muted hover:text-fg",
-                )}
-              >
-                {MEDIA[k].glyph} {MEDIA[k].label}
-              </button>
-            ))}
-          </div>
+          <ToggleChips label="Media" value={heroMedia} onValueChange={setHeroMedia}
+            items={HERO_MEDIA.map((k) => ({ value: k, label: <>{MEDIA[k].glyph} {MEDIA[k].label}</> }))} />
         </div>
         <StackedBars stack={weeklyStack(heroMedia)} metric={heroMetric} />
       </Card>
@@ -110,11 +98,9 @@ export default function RankingsOverview() {
                 <h2 className="font-display text-xl font-bold tracking-tight">{MEDIA[k].label} market share</h2>
                 <p className="text-sm text-muted">By lab · {MEDIA[k].unit}</p>
               </div>
-              <Link to={`/rankings/${k}`}>
-                <Button variant="ghost" size="sm">
+              <Link to={`/rankings/${k}`} className={buttonClass({ variant: "ghost", size: "sm" })}>
                   Details <ArrowRight className="h-4 w-4" />
-                </Button>
-              </Link>
+                </Link>
             </div>
             <ShareDonut slices={marketShare(k, "owner", period)} />
           </Card>
@@ -157,11 +143,9 @@ function FeaturedBoard({ media, period }: { media: MediaKey; period: Period }) {
             <p className="text-xs text-muted">Top 8 by market share</p>
           </div>
         </div>
-        <Link to={`/rankings/${media}`}>
-          <Button variant="outline" size="sm">
+        <Link to={`/rankings/${media}`} className={buttonClass({ variant: "outline", size: "sm" })}>
             Full board <ArrowRight className="h-4 w-4" />
-          </Button>
-        </Link>
+          </Link>
       </div>
       <div className="px-2">
         <LeaderboardTable rows={rows} metric={m.metrics[0]} />
@@ -171,20 +155,5 @@ function FeaturedBoard({ media, period }: { media: MediaKey; period: Period }) {
 }
 
 export function PeriodSwitch({ period, onChange }: { period: Period; onChange: (p: Period) => void }) {
-  return (
-    <div className="inline-flex rounded-lg border border-border bg-surface p-1">
-      {PERIODS.map((p) => (
-        <button
-          key={p.key}
-          onClick={() => onChange(p.key)}
-          className={cn(
-            "rounded-md px-3 py-1.5 text-sm font-medium transition",
-            period === p.key ? "brand-gradient text-white shadow-glow" : "text-muted hover:text-fg",
-          )}
-        >
-          {p.label}
-        </button>
-      ))}
-    </div>
-  );
+  return <ToggleChips look="segmented" label="Period" value={period} onValueChange={onChange} items={PERIODS.map((p) => ({ value: p.key, label: p.label }))} />;
 }
