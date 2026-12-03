@@ -696,6 +696,15 @@
   }
 }
 
+/* Wide screens: the art stays beside the content column instead of drifting to the window edge, and its far side fades into the backdrop. */
+@media (min-width: 90rem) {
+  .landing-hero { --art-end: max(0px, (100vw - 90rem) / 2 - 5rem); }
+  .landing-hero-art,
+  .landing-hero::after { inset-inline-end: var(--art-end); }
+  .landing-hero-art { mask-image: linear-gradient(to left, transparent, #000 min(18%, var(--art-end))); }
+  .landing-prism-toggle { inset-inline-end: calc(var(--art-end) + 1.5rem); }
+}
+
 @media (width < 48rem) {
   .landing-hero {
     --hero-art-height: clamp(16.5rem, 52vw, 23.5rem);

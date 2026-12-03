@@ -34,7 +34,7 @@ export default function MarketingLayout() {
     <div className="min-h-screen bg-bg text-fg">
       <header className="border-b border-border bg-bg">
         <Container className="flex max-w-none flex-wrap px-0 sm:px-0 md:flex-nowrap">
-          <Logo className="h-12 shrink-0 border-r border-border px-4 sm:px-5" />
+          <Logo className="h-12 shrink-0 border-r border-border pe-4 sm:pe-5" />
           <nav aria-label="Main navigation" className="order-last flex w-full flex-wrap items-stretch border-t border-border md:order-0 md:w-auto md:flex-1 md:border-t-0">
             {navigation.map((n) => (
               <NavLink
