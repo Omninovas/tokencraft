@@ -7,14 +7,20 @@ on:
         description: Digest-pinned TokenCraft gateway image in the Storyteller registry
         required: true
         type: string
-      fal_pilot:
-        description: Enable Storyteller-funded FLUX.1 schnell for the fal pilot
-        type: boolean
-        default: false
-      artcraft_inference:
-        description: Enable ArtCraft model presets using customer fal and Kinovi keys
-        type: boolean
-        default: false
+      gateway_revision:
+        description: Full source revision of the verified gateway image for a console-only release
+        required: false
+        type: string
+      inference_profile:
+        description: Keep the active profile, or explicitly select which inference routes to enable
+        type: choice
+        default: preserve
+        options:
+          - preserve
+          - none
+          - fal
+          - artcraft
+          - both
 
 permissions:
   contents: read
@@ -33,8 +39,7 @@ jobs:
       PRODUCTION_ORIGIN: https://tokencraft-console.brandon-396.workers.dev
       WRANGLER_VERSION: 4.170.0
       WRANGLER_SEND_METRICS: "false"
-      TOKENCRAFT_PROVIDER_PILOT: ${{ inputs.fal_pilot }}
-      TOKENCRAFT_ARTCRAFT_INFERENCE: ${{ inputs.artcraft_inference }}
+      TOKENCRAFT_GATEWAY_SOURCE_REVISION: ${{ inputs.gateway_revision || github.sha }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,6 +49,23 @@ jobs:
           node-version: "22"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
+      - name: Resolve the inference profile
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          INFERENCE_PROFILE: ${{ inputs.inference_profile }}
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          if [[ "$INFERENCE_PROFILE" == preserve ]]; then
+            version=$(npx --yes "wrangler@$WRANGLER_VERSION" deployments list --name tokencraft-console --json |
+              node deploy/cloudflare/production-profile.mjs active-version)
+            settings=$(npx --offline --yes "wrangler@$WRANGLER_VERSION" versions view "$version" --name tokencraft-console --json |
+              node deploy/cloudflare/production-profile.mjs preserve)
+            printf 'TOKENCRAFT_EXPECTED_WORKER_VERSION=%s\n%s\n' "$version" "$settings" >> "$GITHUB_ENV"
+          else
+            node deploy/cloudflare/production-profile.mjs "$INFERENCE_PROFILE" >> "$GITHUB_ENV"
+          fi
       - name: Build and validate the production package
         env:
           TOKENCRAFT_SOURCE_REVISION: ${{ github.sha }}
@@ -52,10 +74,15 @@ jobs:
           VITE_TOKENCRAFT_STATIC_PREVIEW: "false"
           GATEWAY_IMAGE: ${{ inputs.gateway_image }}
         run: |
+          [[ "$TOKENCRAFT_GATEWAY_SOURCE_REVISION" =~ ^[a-f0-9]{40}$ ]]
+          if [[ "$TOKENCRAFT_GATEWAY_SOURCE_REVISION" != "$GITHUB_SHA" ]]; then
+            git fetch --no-tags --depth=1 origin "$TOKENCRAFT_GATEWAY_SOURCE_REVISION"
+          fi
           npm --prefix frontend ci --ignore-scripts
           npm --prefix frontend run build
           node scripts/console_security_headers.mjs --cloudflare > frontend/dist/_headers
-          node deploy/cloudflare/production-config.mjs "$GATEWAY_IMAGE" "$GITHUB_SHA" > "$RUNNER_TEMP/wrangler.json"
+          node deploy/cloudflare/production-config.mjs "$GATEWAY_IMAGE" "$GITHUB_SHA" \
+            "$TOKENCRAFT_GATEWAY_SOURCE_REVISION" > "$RUNNER_TEMP/wrangler.json"
           npx --yes "wrangler@$WRANGLER_VERSION" deploy --config "$RUNNER_TEMP/wrangler.json" --dry-run
       - name: Publish and verify the production release
         env:
@@ -67,16 +94,33 @@ jobs:
           remote_main=$(git ls-remote --exit-code origin refs/heads/main)
           read -r revision _ <<< "$remote_main"
           test "$revision" = "$GITHUB_SHA"
-          npx --offline --yes "wrangler@$WRANGLER_VERSION" secret list --format json --config "$RUNNER_TEMP/wrangler.json" |
+          if ! npx --offline --yes "wrangler@$WRANGLER_VERSION" secret list --format json --config "$RUNNER_TEMP/wrangler.json" |
             jq -e --arg pilot "$TOKENCRAFT_PROVIDER_PILOT" --arg artcraft "$TOKENCRAFT_ARTCRAFT_INFERENCE" '
-              any(.[]; .name == "TOKENCRAFT_ARTCRAFT_CLIENT_SECRET") and
-              ($pilot != "true" or any(.[]; .name == "FAL_KEY" and .type == "secret_text")) and
-              ($artcraft != "true" or any(.[]; .name == "TOKENCRAFT_PROVIDER_CREDENTIAL_KEY" and .type == "secret_text"))' >/dev/null
-          npx --offline --yes "wrangler@$WRANGLER_VERSION" deploy \
+              (["DATABASE_URL", "SESSION_SECRET", "TOKENCRAFT_DEMO_PAYLOAD_KEY", "TOKENCRAFT_ARTCRAFT_CLIENT_SECRET"] +
+                (if $pilot == "true" then ["FAL_KEY"] else [] end) +
+                (if $artcraft == "true" then ["TOKENCRAFT_PROVIDER_CREDENTIAL_KEY"] else [] end)) as $required |
+              ($required - [.[] | select(.type == "secret_text") | .name]) == []' >/dev/null; then
+            echo '::error::Unable to verify all required encrypted Worker secrets for the selected profile.'
+            exit 1
+          fi
+          if [[ -n "${TOKENCRAFT_EXPECTED_WORKER_VERSION:-}" ]]; then
+            version=$(npx --offline --yes "wrangler@$WRANGLER_VERSION" deployments list --config "$RUNNER_TEMP/wrangler.json" --json |
+              node deploy/cloudflare/production-profile.mjs active-version)
+            if [[ "$version" != "$TOKENCRAFT_EXPECTED_WORKER_VERSION" ]]; then
+              echo '::error::The active Worker changed during the build. Dispatch the release again to preserve its current settings.'
+              exit 1
+            fi
+          fi
+          # Wrangler's dashboard diff can contain plaintext variable values.
+          WRANGLER_LOG=error WRANGLER_OUTPUT_FILE_PATH="$RUNNER_TEMP/production-deploy.jsonl" \
+            npx --offline --yes "wrangler@$WRANGLER_VERSION" deploy \
             --config "$RUNNER_TEMP/wrangler.json" --message "TokenCraft $GITHUB_SHA"
+          jq -r 'select(.type == "deploy") | "Uploaded Worker version \(.version_id)"' "$RUNNER_TEMP/production-deploy.jsonl"
           for attempt in {1..12}; do
-            if curl -fsS --max-time 35 -H 'Accept: application/json' "$PRODUCTION_ORIGIN/ready" |
-              jq -e '.ready == true' >/dev/null; then
+            if curl -fsS --max-time 55 -D "$RUNNER_TEMP/production-ready.headers" "$PRODUCTION_ORIGIN/ready" |
+              jq -e '.ready == true' >/dev/null &&
+              awk -v revision="$TOKENCRAFT_GATEWAY_SOURCE_REVISION" 'tolower($1) == "tokencraft-source-revision:" {sub(/\r$/, "", $2); if ($2 == revision) found = 1} END {exit !found}' \
+                "$RUNNER_TEMP/production-ready.headers"; then
               bash scripts/smoke_hosted_console.sh "$PRODUCTION_ORIGIN" "$PRODUCTION_ORIGIN" \
                 "$GITHUB_SHA" frontend/dist/release.json
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/catalog/offers" |

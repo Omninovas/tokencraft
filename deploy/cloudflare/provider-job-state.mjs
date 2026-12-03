@@ -1,6 +1,5 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
-
-export const journalHost = "tokencraft-provider-state.invalid";
+import { journalHost } from "./gateway-runtime.mjs";
 // At one 512 px square per attempt, fal's listed $0.003/MP is at most $3 here.
 // Charge every attempt to the allowance before I/O, including known rejections and retries.
 const maxFalAttempts = 1000;
