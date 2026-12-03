@@ -131,7 +131,7 @@ export default function Landing() {
       <section className="landing-hero" aria-labelledby="landing-title">
         <Container className="landing-hero-content">
           <p className="landing-kicker">The open-source AI gateway</p>
-          <h1 id="landing-title">The right AI for <span>what you need.</span></h1>
+          <h1 id="landing-title">All your AI tools. <span>One gateway.</span></h1>
           <p className="landing-hero-description">
             One integration for text, images, video, audio and 3D. Route requests across connected models and providers using your workload and routing policy.
           </p>

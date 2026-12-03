@@ -89,5 +89,5 @@ export default function Signup() {
       </form>
     </AuthCard>
   );
-  return <ArtcraftEntry destination={destination} signup>{localForm}</ArtcraftEntry>;
+  return <ArtcraftEntry destination={destination}>{localForm}</ArtcraftEntry>;
 }
