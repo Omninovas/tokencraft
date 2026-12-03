@@ -101,7 +101,6 @@ async function start() {
   const dir = await mkdtemp("/tmp/tokencraft-provider-pilot-");
   gatewayEnv.TOKENCRAFT_CORE_CATALOG = join(dir, "catalog.json");
   gatewayEnv.TOKENCRAFT_CONNECTORS = join(dir, "connectors.json");
-  gatewayEnv.TOKENCRAFT_CONNECTOR_TOKEN_FAL = token;
   await Promise.all([
     writeFile(gatewayEnv.TOKENCRAFT_CORE_CATALOG, JSON.stringify({ version: 1, offers }), { mode: 0o600 }),
     writeFile(gatewayEnv.TOKENCRAFT_CONNECTORS, JSON.stringify({ version: 1, bindings }), { mode: 0o600 }),
