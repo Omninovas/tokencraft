@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/features";
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Badge, Button, Card, Input, Select } from "@/components/ui";
 import { ApiError } from "@/lib/api";
@@ -101,6 +102,7 @@ function ProviderKeyPanel({ scope, refresh = 0, onChange }: Omit<ProviderKeysPro
     return () => controller.abort();
   }, [scope, refresh, revision]);
 
+  const byok = useFeatures()?.byok === true;
   const latest = keys?.versions[0];
   const fixture = !connector && keys?.mode !== "live";
   const fallback = keys?.organization_default;
@@ -131,7 +133,7 @@ function ProviderKeyPanel({ scope, refresh = 0, onChange }: Omit<ProviderKeysPro
     event.preventDefault();
     const form = event.currentTarget;
     const key = new FormData(form).get("provider_key");
-    if (typeof key !== "string" || disabled || saving.current) return;
+    if (!byok || typeof key !== "string" || disabled || saving.current) return;
     form.reset();
     await change(() => projectsApi.saveProviderKey(scope, latest?.version ?? 0, key),
       latest?.status === "active" ? "Key rotated." : "Key saved.");
@@ -151,16 +153,17 @@ function ProviderKeyPanel({ scope, refresh = 0, onChange }: Omit<ProviderKeysPro
             {latest?.status === "active" && " Queued requests keep their saved version after rotation."}
           </p>
         </div>
-        {!organization && inherits && keys && (
+        {!byok && keys?.enabled && <p className="text-sm text-muted">New provider credentials are disabled.</p>}
+        {byok && !organization && inherits && keys && (
           fallback?.status === "active"
             ? <p className="text-sm text-muted">Using organization key version {fallback.version} for new requests.</p>
             : <p className="text-sm text-muted">Set an organization default or save a project key to enable this binding.</p>
         )}
-        {keys?.enabled && latest && !inherits && (latest.status === "revoked" || latest.status === "unavailable") &&
+        {byok && keys?.enabled && latest && !inherits && (latest.status === "revoked" || latest.status === "unavailable") &&
           <p className="text-sm text-muted">{fallback?.status === "active"
             ? "Save a replacement or use the organization default to resume new requests."
             : "Save a replacement to resume new requests."}</p>}
-        {keys?.enabled && <form className="flex flex-wrap items-end gap-2.5" onSubmit={save}>
+        {byok && keys?.enabled && <form className="flex flex-wrap items-end gap-2.5" onSubmit={save}>
           <label className="block max-w-md flex-[1_1_13rem] space-y-1 text-sm font-medium">
             {connector ? "Provider API key" : `${name} ${fixture ? "fixture key" : "API key"}`}
             <Input name="provider_key" type="password" autoComplete="new-password" spellCheck={false}
@@ -172,7 +175,7 @@ function ProviderKeyPanel({ scope, refresh = 0, onChange }: Omit<ProviderKeysPro
             {pending ? "Updating…" : latest?.status === "active" ? "Rotate key" : "Save key"}
           </Button>
         </form>}
-        {keys?.enabled && latest && !inherits && fallback?.status === "active" &&
+        {byok && keys?.enabled && latest && !inherits && fallback?.status === "active" &&
           <Button type="button" variant="outline" size="sm" className="rounded-md" disabled={disabled}
             onClick={() => void change(() => projectsApi.inheritProviderKey(scope, latest.version),
               "Project now uses the organization default.")}>

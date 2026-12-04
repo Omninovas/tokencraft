@@ -4,6 +4,8 @@ In the signed-in console, open **User settings → Connected providers** or foll
 
 The console lists connections enabled by the operator for your personal default project. **Key saved** confirms encrypted storage. **Verified by a run** means the gateway observed upstream acceptance using that version. Replacing a key affects new requests. Disconnecting prevents additional provider calls with that key. A provider that already accepted work can still charge your account.
 
+Set `TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS=true` to disable new provider-funded requests and new or updated personal, project, and organization provider keys. Existing request receipts and key revocation remain available. To pause only personal BYOK, use the separate admission pause below.
+
 ## Enable personal BYOK on a provider binding
 
 Deploy a provider plugin that supports the TokenCraft tenant-key interface. Use an existing connector or your own implementation. For queued media, register the deployed service in `TOKENCRAFT_CONNECTORS`. For chat, register the deployed proxy in `TOKENCRAFT_LOCAL_CHAT_BINDINGS`. The connector must authenticate TokenCraft with a service token and use the pinned customer key for upstream authentication. [Provider connector interface](provider-connectors.md#accept-organization-and-project-keys-for-chat) · [Provider examples](../plugins/providers/README.md)

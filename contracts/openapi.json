@@ -3973,6 +3973,26 @@
         ]
       }
     },
+    "/v1/features": {
+      "get": {
+        "tags": [
+          "native"
+        ],
+        "operationId": "getGatewayFeatures",
+        "responses": {
+          "200": {
+            "description": "Availability of optional gateway features.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Features"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/files": {
       "post": {
         "tags": [
@@ -13145,6 +13165,21 @@
           "image_output",
           "audio_output"
         ]
+      },
+      "Features": {
+        "type": "object",
+        "required": [
+          "byok",
+          "workflows"
+        ],
+        "properties": {
+          "byok": {
+            "type": "boolean"
+          },
+          "workflows": {
+            "type": "boolean"
+          }
+        }
       },
       "Funding": {
         "oneOf": [

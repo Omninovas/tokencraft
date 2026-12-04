@@ -13,6 +13,7 @@ import Login from "@/surfaces/auth/Login";
 import Signup from "@/surfaces/auth/Signup";
 import { gatewayEnabled } from "@/lib/gateway";
 import { useCommerce } from "@/lib/commerce";
+import { useFeatures } from "@/lib/features";
 import { legalDraftsEnabled } from "@/lib/legalDrafts";
 import { connectPath } from "@/lib/onboarding";
 
@@ -102,6 +103,12 @@ function BillingRoute() {
   const commerce = useCommerce();
   if (!commerce) return <p role="status" className="text-muted">Loading billing availability…</p>;
   return commerce.managed_credits ? <Billing /> : <Usage />;
+}
+
+function WorkflowsRoute() {
+  const features = useFeatures();
+  if (!features) return <p role="status" className="text-muted">Loading workflow availability…</p>;
+  return features.workflows ? <Workflows /> : <p className="text-muted">Workflows are disabled on this gateway.</p>;
 }
 
 export default function App() {
@@ -200,7 +207,7 @@ export default function App() {
           {gatewayEnabled && <Route path="/dashboard/:accountId?/usage" element={<Usage />} />}
           {gatewayEnabled && <Route path="/dashboard/:accountId?/exports" element={<LegacyExportsRoute />} />}
           {gatewayEnabled && <Route path="/dashboard/:accountId?/projects" element={<Projects />} />}
-          {gatewayEnabled && <Route path="/dashboard/:accountId?/workflows" element={<Workflows />} />}
+          {gatewayEnabled && <Route path="/dashboard/:accountId?/workflows" element={<WorkflowsRoute />} />}
           {gatewayEnabled && <Route path="/dashboard/:accountId?/providers" element={<Providers />} />}
           {gatewayEnabled && <Route path="/dashboard/:accountId?/providers/operations" element={<FormerOperationsRoute />} />}
           {gatewayEnabled && <Route path="/dashboard/:accountId?/projects/keys" element={<Projects view="keys" />} />}

@@ -246,6 +246,9 @@ pub(super) async fn save(
     let vault = runtime.as_deref().and_then(|runtime| runtime.vault.as_ref())
         .ok_or(ApiError::ProviderCredentialUnavailable)?;
     let digest = digest.ok_or(ApiError::ProviderCredentialUnavailable)?;
+    if super::features::private_features_disabled() {
+        return Err(ApiError::ProviderCredentialUnavailable);
+    }
     if input.expected_version < 0 || input.key.is_some() == input.inherit
         || (input.inherit && project.is_none())
     {

@@ -562,8 +562,10 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
         workers = stack.enter_context(ExitStack())
         api_runs, worker_runs = count(1), count(1)
 
-        def start_api(*, paused=False, managed_enabled=True, expose_personal=True, checkout_paused=False):
+        def start_api(*, paused=False, features_disabled=False, managed_enabled=True, expose_personal=True,
+                      checkout_paused=False):
             config = dict(env, TOKENCRAFT_PAUSE_CONSUMER_BYOK=str(paused).lower(),
+                          TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS=str(features_disabled).lower(),
                           TOKENCRAFT_ENABLE_MANAGED_CREDITS=str(managed_enabled).lower(),
                           TOKENCRAFT_PAUSE_NEW_CHECKOUTS=str(checkout_paused).lower())
             if not expose_personal:
@@ -823,7 +825,25 @@ def verify(gateway, directory, settings, session, account, named_project, *, own
         save(4, credentials["FIXTURE_CUSTOMER_KEY"], 409)
         submit(intent(saved_quote, "Blocked while paused"), "consumer-pause-new", 409)
         assert submit(prepared, "consumer-lost-receipt", 200) == receipt
+
+        apis.close()
+        start_api(features_disabled=True)
+        assert call(port, "/v1/features", 200)[0] == {"byok": False, "workflows": False}
+        call(port, "/v1/workflows/capabilities", 404)
+        connections, _ = call(port, f"/v1/consumer-providers?{scope}", 200, headers=session)
+        connected, = (item for item in connections if item["binding"] == "connected")
+        assert not connected["can_connect"] and connected["models"] == []
+        assert connected["managed_models"] == [IMAGE["model"]]
+        models, _ = call(port, f"/v1/catalog/models/scoped?{scope}", 200, headers=session)
+        assert CHAT["model"] not in {model["id"] for model in models["models"]}
+        quote(expected=409)
+        save(4, credentials["FIXTURE_CUSTOMER_KEY"], 409)
+        submit(intent(saved_quote, "Blocked by feature flag"), "consumer-flag-new", 409)
+        assert submit(prepared, "consumer-lost-receipt", 200) == receipt
         call(port, key_path, 204, method="DELETE", headers=session, body={"expected_version": 4})
+        print("PASS feature flag blocks BYOK and Workflows and preserves managed funding, receipt replay, and revocation")
+        apis.close()
+        start_api(paused=True)
         assert connection()["status"] == "disconnected"
         wait_for_status(port, revoked, session, "awaiting_reconciliation", 20)
         revoked_state, _ = call(port, f"/v1/requests/{revoked['id']}?{scope}", 200, headers=session)

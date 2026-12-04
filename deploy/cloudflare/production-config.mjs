@@ -43,6 +43,7 @@ const artcraft = process.env.TOKENCRAFT_ARTCRAFT_INFERENCE === "true";
 const connectors = providerPilot || artcraft;
 const stripe = stagesStripeCheckout(process.env.TOKENCRAFT_STRIPE_CHECKOUT);
 const busyGateway = connectors || stripe;
+const disableByokAndWorkflows = process.env.TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS !== "false";
 const catalog = providerPilot
   ? JSON.stringify(JSON.parse(readFileSync(new URL("provider-pilot.json", import.meta.url), "utf8")))
   : undefined;
@@ -67,6 +68,7 @@ console.log(JSON.stringify({
     TOKENCRAFT_PROVIDER_CATALOG: catalog,
     TOKENCRAFT_ARTCRAFT_INFERENCE: artcraft ? "true" : undefined,
     TOKENCRAFT_STRIPE_CHECKOUT: stripe ? "paused" : undefined,
+    TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS: disableByokAndWorkflows ? "true" : undefined,
     TOKENCRAFT_MCP_CLIENTS: JSON.stringify(mcpClients),
     TOKENCRAFT_ARTCRAFT_ISSUER: "https://auth.craft.ing/realms/artcraft",
     TOKENCRAFT_ARTCRAFT_CLIENT_ID: "craft-tokencraft",

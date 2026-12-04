@@ -21,6 +21,7 @@ import { Badge, Logo, ThemeToggle, Select } from "@/components/ui";
 import { UserAvatar } from "@/components/UserAvatar";
 import { accountDisplayName } from "@/lib/api";
 import { CommerceProvider, useCommerce } from "@/lib/commerce";
+import { FeatureProvider, useFeatures } from "@/lib/features";
 import { useAuth } from "@/lib/auth";
 import { OrgProvider, useOrg } from "@/lib/org";
 import { cn } from "@/lib/cn";
@@ -71,11 +72,13 @@ function OrgSwitcher() {
 
 export default function DashboardLayout({ accountInQuery = false }: { accountInQuery?: boolean }) {
   return (
-    <CommerceProvider>
-      <OrgProvider explicitScope={gatewayEnabled} accountInQuery={accountInQuery}>
-        <DashboardProjectScope accountInQuery={accountInQuery} />
-      </OrgProvider>
-    </CommerceProvider>
+    <FeatureProvider>
+      <CommerceProvider>
+        <OrgProvider explicitScope={gatewayEnabled} accountInQuery={accountInQuery}>
+          <DashboardProjectScope accountInQuery={accountInQuery} />
+        </OrgProvider>
+      </CommerceProvider>
+    </FeatureProvider>
   );
 }
 
@@ -204,7 +207,8 @@ function WorkspaceLinks() {
   const links = commerce?.managed_credits
     ? [...NAV, { rest: "/billing", label: "Billing", icon: CreditCard }]
     : NAV;
-  return links.map(({ rest, label, icon: Icon, end }) => (
+  const features = useFeatures();
+  return links.filter(({ rest }) => rest !== "/workflows" || features?.workflows).map(({ rest, label, icon: Icon, end }) => (
     <NavLink key={rest} to={withProject(withScope(rest), projectPages.has(rest) ? project?.id : undefined)} end={end} className={navLinkClass}>
       <Icon className="h-4 w-4" aria-hidden />
       {label}

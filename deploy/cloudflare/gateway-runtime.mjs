@@ -63,6 +63,9 @@ export function gatewayRuntime(env) {
         TOKENCRAFT_MCP_CLIENTS: env.TOKENCRAFT_MCP_CLIENTS,
       }),
       ...stripeRuntime(env),
+      ...(env.TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS === "true" && {
+        TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS: "true",
+      }),
       ...(usesConnectors && { TOKENCRAFT_QUEUE_STATE_ORIGIN: `http://${journalHost}` }),
       ...(catalog && { FAL_KEY: env.FAL_KEY, TOKENCRAFT_PROVIDER_CATALOG: catalog }),
       ...(artcraft && {

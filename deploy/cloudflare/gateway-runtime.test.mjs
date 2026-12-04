@@ -46,6 +46,13 @@ test("inactive provider secrets stay out of the runtime and changing them never 
   await assert.rejects(gatewayName({ ...runtime, TOKENCRAFT_GATEWAY_IMAGE: undefined }), /release identity is missing/);
 });
 
+test("disabling BYOK and Workflows reaches the gateway and selects a fresh instance", async () => {
+  const disabled = { ...runtime, TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS: "true" };
+  assert.equal(gatewayRuntime(runtime).processEnv.TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS, undefined);
+  assert.equal(gatewayRuntime(disabled).processEnv.TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS, "true");
+  assert.notEqual(await gatewayName(disabled), await gatewayName(runtime));
+});
+
 test("MCP registration reaches the gateway and selects a fresh instance", async () => {
   const clients = JSON.stringify([{
     client_id: "fixture-mcp",

@@ -171,10 +171,8 @@ pub(super) fn configure_connections<'a>(
 }
 
 pub(super) fn accepting_connections() -> bool {
-    !matches!(
-        std::env::var("TOKENCRAFT_PAUSE_CONSUMER_BYOK").as_deref(),
-        Ok("true")
-    )
+    !super::features::private_features_disabled()
+        && std::env::var("TOKENCRAFT_PAUSE_CONSUMER_BYOK").as_deref() != Ok("true")
 }
 
 pub(super) fn validate_test_checkout_bindings(catalog: &Catalog, runtime: &ProviderRuntime) -> anyhow::Result<()> {
@@ -449,13 +447,18 @@ pub(super) async fn list(
     }
     let policies = Policies::load(&mut *tx, scope).await?;
     let mut connections = Vec::new();
+    let byok_disabled = super::features::private_features_disabled();
     for (binding, connection) in &catalog.provider_connections {
         let offers = connection.offers(&catalog, binding).collect::<Vec<_>>();
         let Some(first) = offers.first() else { continue; };
         let eligible = offers.iter().filter(|offer| personal && policies.allows_offer(&catalog, offer, scope));
-        let models = eligible.clone().map(|offer| public_model_id(&offer.model).to_owned())
-            .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-        let managed_models = if providers.as_ref().is_some_and(|runtime| runtime.managed_credits_enabled) {
+        let models = if byok_disabled {
+            vec![]
+        } else {
+            eligible.clone().map(|offer| public_model_id(&offer.model).to_owned())
+                .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>()
+        };
+        let managed_models: Vec<_> = if providers.as_ref().is_some_and(|runtime| runtime.managed_credits_enabled) {
             eligible.filter(|offer| {
                 connection.integration.managed_offers.get(&offer.id).is_some_and(|id| {
                     catalog.offers.iter().any(|managed| &managed.id == id && policies.allows_offer(&catalog, managed, scope))
@@ -468,7 +471,9 @@ pub(super) async fn list(
         let slot = || key_scope(scope, binding, connection.adapter);
         let mut versions = keys::versions(&mut tx, slot(), 1).await?;
         let latest = versions.pop();
-        if models.is_empty() && latest.is_none() {
+        let has_saved_key = latest.as_ref().is_some_and(|row| row.revoked_at.is_none() && row.has_key);
+        let show_key_history = if byok_disabled { has_saved_key } else { latest.is_some() };
+        if models.is_empty() && managed_models.is_empty() && !show_key_history {
             continue;
         }
         let version = latest.as_ref().map_or(0, |row| row.version);

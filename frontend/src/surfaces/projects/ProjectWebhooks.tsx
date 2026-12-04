@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Button, Card, Input, Select } from "@/components/ui";
 import { ApiError, isDefiniteClientRejection } from "@/lib/api";
+import { useFeatures } from "@/lib/features";
 import { useAuth } from "@/lib/auth";
 import { errorMessage, isGatewayEndpointUnavailable, withProject, type ProjectScope } from "@/lib/gateway";
 import { OneTimeSecret } from "./OneTimeSecret";
@@ -318,7 +319,8 @@ function AddSubscription({ destinations, disabled, create }: {
   const [client, setClient] = useState("");
   const [eventSource, setEventSource] = useState("request");
   const [app, setApp] = useState("");
-  const workflow = eventSource === "workflow";
+  const workflows = useFeatures()?.workflows;
+  const workflow = workflows && eventSource === "workflow";
   const canSubmit = !disabled && Boolean(name.trim() && target && (!workflow || app.trim()));
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -343,9 +345,9 @@ function AddSubscription({ destinations, disabled, create }: {
         </Select>
       </label>
       <label className="min-w-0 w-full max-w-52 space-y-1 text-sm font-medium">Event source
-        <Select value={eventSource} disabled={disabled} onValueChange={(value) => setEventSource(value)}>
+        <Select value={workflow ? "workflow" : "request"} disabled={disabled} onValueChange={(value) => setEventSource(value)}>
           <option value="request">Requests</option>
-          <option value="workflow">Workflow app</option>
+          {workflows && <option value="workflow">Workflow app</option>}
         </Select>
       </label>
       {workflow ? <label className="min-w-0 w-full max-w-52 space-y-1 text-sm font-medium">Workflow app ID
@@ -361,6 +363,7 @@ function AddSubscription({ destinations, disabled, create }: {
 function DeliveryAttempts({ scope, id, revision, actorId, disabled, redrive }: {
   scope: ProjectScope; id: string; revision: number; actorId?: string; disabled: boolean; redrive: (delivery: WebhookDelivery) => void;
 }) {
+  const workflows = useFeatures()?.workflows;
   const [result, setResult] = useState<{ detail?: WebhookDetail; error?: string; revision: number }>();
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
@@ -390,7 +393,7 @@ function DeliveryAttempts({ scope, id, revision, actorId, disabled, redrive }: {
         <code className="break-all">{delivery.id}</code>
         {delivery.request_id && <Link className="font-medium text-brand hover:underline"
           to={`${withProject(`/dashboard/${scope.account_id}/requests`, scope.project_id)}&request_id=${encodeURIComponent(delivery.request_id)}`}>Open request trace</Link>}
-        {delivery.workflow_run_id && <Link className="font-medium text-brand hover:underline"
+        {workflows && delivery.workflow_run_id && <Link className="font-medium text-brand hover:underline"
           to={withProject(`/dashboard/${scope.account_id}/workflows`, scope.project_id)}>Open Workflows</Link>}
       </div>
       {delivery.state === "pending" && <>

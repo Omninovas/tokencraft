@@ -77,7 +77,10 @@ impl RouteAvailability {
             let (adapter, digest) = providers.tenant_binding(name)?;
             (adapter == offer.adapter).then_some((offer, name, adapter.as_str(), digest))
         }).collect();
-        if !tenant_offers.is_empty() {
+        if super::features::private_features_disabled() {
+            result.credentials = tenant_offers.into_iter()
+                .map(|(offer, ..)| (offer.id.clone(), None)).collect();
+        } else if !tenant_offers.is_empty() {
             let bindings: Vec<_> = tenant_offers.iter()
                 .map(|(_, name, adapter, _)| ((*adapter).to_owned(), (*name).to_owned()))
                 .collect::<BTreeSet<_>>().into_iter().collect();

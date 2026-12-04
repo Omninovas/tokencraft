@@ -94,6 +94,7 @@ pub(super) async fn models(Extension(catalog): Extension<Arc<CatalogStore>>) -> 
 pub(super) async fn scoped_models(
     State(state): State<AppState>,
     Extension(catalog): Extension<Arc<CatalogStore>>,
+    providers: Extension<Option<Arc<ProviderRuntime>>>,
     caller: GatewayCaller,
     Query(query): Query<ScopeQuery>,
 ) -> ApiResult<Json<ModelCatalog>> {
@@ -101,7 +102,12 @@ pub(super) async fn scoped_models(
     let scope = access.scope();
     let policies = Policies::load(&state.pool, scope).await?;
     let catalog = catalog.current();
-    Ok(Json(catalog.model_catalog(Some((&policies, scope)))))
+    let byok_disabled = super::features::private_features_disabled();
+    Ok(Json(catalog.filtered_model_catalog(Some((&policies, scope)), |offer| {
+        !byok_disabled || !offer.local_binding.as_deref()
+            .and_then(|name| providers.as_deref()?.tenant_binding(name))
+            .is_some_and(|(adapter, _)| adapter == offer.adapter)
+    })))
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -134,10 +140,11 @@ struct CompatibleModel {
 pub(super) async fn compatible_models(
     state: State<AppState>,
     catalog: Extension<Arc<CatalogStore>>,
+    providers: Extension<Option<Arc<ProviderRuntime>>>,
     caller: GatewayCaller,
     query: Query<ScopeQuery>,
 ) -> ApiResult<Json<CompatibleModels>> {
-    let Json(models) = scoped_models(state, catalog, caller, query).await?;
+    let Json(models) = scoped_models(state, catalog, providers, caller, query).await?;
     let data = models
         .into_model_ids()
         .map(|id| CompatibleModel {

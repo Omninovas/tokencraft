@@ -6,6 +6,8 @@ A workflow runs a typed graph of TokenCraft requests in a project. Each draft ca
 
 Apply all migrations to the gateway database before starting its API and workers, then configure the scoped gateway catalog. By default, the gateway derives the key that encrypts workflow data and verifies application credentials from its persistent `TOKENCRAFT_DEMO_PAYLOAD_KEY`. Use the same payload key on every API and worker replica, and save it with your recovery credentials. If your deployment already uses an explicit `TOKENCRAFT_WORKFLOW_KEY`, keep the same value on all replicas and during restores so existing workflow data and application credentials remain usable.
 
+Set `TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS=true` on each gateway API replica to disable the Workflows API and console entry points. Workflow workers finish previously admitted runs. Keep the workflow keys and tool bindings in place to drain those runs and regain access to saved workflows and results when the feature is enabled again.
+
 ## Build and invoke
 
 The workflow editor and planner use the selected project's catalog, including private models shared with that project. For session calls to `/v1/workflows/capabilities` and `/v1/workflows/plan`, pass both `account_id` and `project_id` for this view. Calls without either filter use the public catalog. Tests and publication check the current project's provider access.

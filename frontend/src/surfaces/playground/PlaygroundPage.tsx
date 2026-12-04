@@ -351,7 +351,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
   const editPromptTooLong = Boolean(imageEdit && new TextEncoder().encode(editPrompt).length > promptLimits.image);
   const canQuoteEdit = Boolean(sourceSha && editPrompt.trim() && !editPromptTooLong);
   const fundingProviders = imageEdit ? [] : connections.filter((connection) => connection.models.includes(model));
-  const managedProvider = fundingProviders.find((connection) => connection.managed_models.includes(model));
+  const managedProvider = imageEdit ? undefined : connections.find((connection) => connection.managed_models.includes(model));
   const selectedProvider = fundingProviders.find((connection) => `provider:${connection.binding}` === fundingChoice);
   const fallbackProvider = fundingProviders.find((connection) => connection.status === "verified" || connection.status === "saved")
     ?? fundingProviders[0];
@@ -414,7 +414,7 @@ function PlaygroundForm({ choice, scope, clientRef, clientDraft, setClientDraft,
 
   return (
     <form className="space-y-4" onSubmit={submit}>
-      {fundingProviders.length > 0 && <div className="space-y-2">
+      {(managedProvider || fundingProviders.length > 0) && <div className="space-y-2">
         <label className={label}>Payment
           <Select value={fundingMode === "managed_credits" ? "managed_credits" : `provider:${fundingProvider?.binding}`} onValueChange={(value) => setFundingChoice(value)}>
             {managedProvider && <option value="managed_credits">Use TokenCraft credits</option>}

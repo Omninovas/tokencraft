@@ -20,7 +20,10 @@ export function ConnectedProviders() {
   const owner = requested ?? (current?.role === "owner" ? current : accounts.find(({ role }) => role === "owner"));
   const project = requested ? params.get("project_id") ?? undefined : undefined;
   const scope = owner ? { account_id: owner.account_id, project_id: project } : undefined;
-  const { connections, error, reload } = useConsumerProviders(scope);
+  const providers = useConsumerProviders(scope);
+  const { error, reload } = providers;
+  const connections = providers.connections.filter((connection) =>
+    connection.models.length > 0 || connection.status !== "disconnected");
   useEffect(() => {
     const target = hash.slice(1);
     if (connections.some((connection) => target === `connect-${connection.binding}`)) {
@@ -31,7 +34,9 @@ export function ConnectedProviders() {
   return <Card className="space-y-4 p-6">
     <div>
       <h2 className="font-display font-semibold">Connected providers</h2>
-      <p className="mt-1 text-sm text-muted">Connect an API key to run eligible offers in your personal project. The provider bills your account directly.</p>
+      <p className="mt-1 text-sm text-muted">{connections.some((connection) => connection.can_connect)
+        ? "Connect an API key to run eligible offers in your personal project. The provider bills your account directly."
+        : "Manage keys saved in your personal project."}</p>
     </div>
     {error && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{error} <button type="button" onClick={reload} className="underline">Retry</button></p>}
     {connections.map((connection) => <ConnectionCard key={`${scope.account_id}/${scope.project_id}/${connection.binding}`}
@@ -80,7 +85,7 @@ function ConnectionCard({ connection, scope, reload }: {
       <h3 className="font-semibold">{connection.name}</h3>
       <Badge tone={connection.status === "verified" ? "green" : "muted"}>{statusLabels[connection.status]}</Badge>
     </div>
-    <p className="text-sm text-muted">Eligible runs send your prompt to {connection.name}. Replacing the key applies to new runs.</p>
+    {connection.can_connect && <p className="text-sm text-muted">Eligible runs send your prompt to {connection.name}. Replacing the key applies to new runs.</p>}
     {connection.can_connect && <form className="flex flex-wrap items-end gap-2" onSubmit={save}>
       <label className="min-w-0 flex-[1_1_14rem] space-y-1 text-sm font-medium">
         <span>{connection.name} API key</span>

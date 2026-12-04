@@ -21,6 +21,10 @@ on:
           - fal
           - artcraft
           - both
+      disable_byok_and_workflows:
+        description: Disable BYOK and Workflows
+        type: boolean
+        default: true
       stripe_checkout:
         description: Keep the current setting, turn Stripe off, or stage infrastructure with purchases paused
         type: choice
@@ -47,6 +51,7 @@ jobs:
       PRODUCTION_ORIGIN: https://tokencraft-console.brandon-396.workers.dev
       WRANGLER_VERSION: 4.170.0
       WRANGLER_SEND_METRICS: "false"
+      TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS: ${{ inputs.disable_byok_and_workflows }}
       TOKENCRAFT_GATEWAY_SOURCE_REVISION: ${{ inputs.gateway_revision || github.sha }}
     steps:
       - uses: actions/checkout@v4
@@ -150,6 +155,10 @@ jobs:
                 cmp - frontend/public/catalog/artcraft-models.json
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/auth/craft" |
                 jq -e '.enabled == true' >/dev/null
+              curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/features" |
+                jq -e --arg disabled "$TOKENCRAFT_DISABLE_BYOK_AND_WORKFLOWS" '
+                  ($disabled == "false") as $enabled | .byok == $enabled and .workflows == $enabled
+                ' >/dev/null
               curl -fsS --max-time 15 "$PRODUCTION_ORIGIN/v1/commerce" |
                 jq -e --arg stripe "$TOKENCRAFT_STRIPE_CHECKOUT" '
                   ($stripe == "paused") as $staged | .managed_credits == $staged and .checkout == $staged

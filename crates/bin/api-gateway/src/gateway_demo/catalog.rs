@@ -398,6 +398,12 @@ impl Catalog {
     }
 
     pub(super) fn model_catalog(&self, scope: Option<(&Policies, RequestScope<'_>)>) -> ModelCatalog {
+        self.filtered_model_catalog(scope, |_| true)
+    }
+
+    pub(super) fn filtered_model_catalog(
+        &self, scope: Option<(&Policies, RequestScope<'_>)>, include: impl Fn(&Offer) -> bool,
+    ) -> ModelCatalog {
         let mut models = BTreeMap::new();
         let mut providers = scope.map(|_| BTreeSet::new());
         for offer in &self.offers {
@@ -405,7 +411,7 @@ impl Catalog {
                 Some((policies, scope)) => policies.allows_offer(self, offer, scope),
                 None => self.visible_to(offer, None),
             };
-            if !visible {
+            if !visible || !include(offer) {
                 continue;
             }
             if let Some(providers) = &mut providers {
