@@ -46,6 +46,25 @@ test("inactive provider secrets stay out of the runtime and changing them never 
   await assert.rejects(gatewayName({ ...runtime, TOKENCRAFT_GATEWAY_IMAGE: undefined }), /release identity is missing/);
 });
 
+test("MCP registration reaches the gateway and selects a fresh instance", async () => {
+  const clients = JSON.stringify([{
+    client_id: "fixture-mcp",
+    name: "Fixture MCP client",
+    redirect_uris: ["http://127.0.0.1:37653/callback"],
+  }]);
+  const enabled = { ...runtime, TOKENCRAFT_MCP_CLIENTS: clients };
+  assert.equal(gatewayRuntime(runtime).processEnv.TOKENCRAFT_MCP_ORIGIN, undefined);
+  assert.equal(gatewayRuntime(runtime).processEnv.TOKENCRAFT_MCP_CLIENTS, undefined);
+  const { processEnv } = gatewayRuntime(enabled);
+  assert.equal(processEnv.TOKENCRAFT_MCP_ORIGIN, runtime.CONSOLE_ORIGIN);
+  assert.equal(processEnv.TOKENCRAFT_MCP_CLIENTS, clients);
+  assert.notEqual(await gatewayName(enabled), await gatewayName(runtime));
+  assert.notEqual(await gatewayName(enabled), await gatewayName({
+    ...enabled,
+    TOKENCRAFT_MCP_CLIENTS: clients.replace("fixture-mcp", "updated-mcp"),
+  }));
+});
+
 test("staged Stripe reaches the gateway with checkout purchases paused", async () => {
   const secrets = Object.fromEntries(stripeCheckoutSecrets.map((key) => [key, `fixture-${key}`]));
   const unconfigured = { ...runtime, ...secrets };

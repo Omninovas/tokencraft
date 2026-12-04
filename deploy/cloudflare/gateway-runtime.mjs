@@ -58,6 +58,10 @@ export function gatewayRuntime(env) {
       DATABASE_URL,
       SESSION_SECRET,
       TOKENCRAFT_DEMO_PAYLOAD_KEY,
+      ...(env.TOKENCRAFT_MCP_CLIENTS && {
+        TOKENCRAFT_MCP_ORIGIN: CONSOLE_ORIGIN,
+        TOKENCRAFT_MCP_CLIENTS: env.TOKENCRAFT_MCP_CLIENTS,
+      }),
       ...stripeRuntime(env),
       ...(usesConnectors && { TOKENCRAFT_QUEUE_STATE_ORIGIN: `http://${journalHost}` }),
       ...(catalog && { FAL_KEY: env.FAL_KEY, TOKENCRAFT_PROVIDER_CATALOG: catalog }),

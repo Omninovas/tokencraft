@@ -124,11 +124,29 @@ Run **Container smoke** on the release commit and publish its checked Linux gate
 
 The workflow defaults to the `preserve` inference profile. It reads the enabled modes from the single active Worker version and stops if that version changes before deployment. Select `none`, `fal`, `artcraft`, or `both` for an intentional change. Use an explicit profile for a first deployment or to replace a deliberate traffic split. Drain affected requests before disabling their connectors.
 
-For a console-only release, supply the active verified image as `gateway_image` and its full Git SHA as `gateway_revision`. For a manual release, pass that SHA as the third argument to `deploy/cloudflare/production-config.mjs` and set the active inference modes when generating the config. The generator checks that the two revisions differ only in console, documentation, and release verification files. The same gateway image, gateway revision, and container settings reuse the same instance, including when inference is enabled. Runtime changes such as credential rotation select a fresh instance. Allow database connection headroom for old and new instances during gateway updates, including the first release that uses this runtime identity. For a manual smoke check, export `TOKENCRAFT_GATEWAY_SOURCE_REVISION` with the active gateway's full SHA and pass the new console revision and build manifest to `scripts/smoke_hosted_console.sh`. This checks each component against its own revision.
+For a hosted release that can use the existing gateway binary, supply the active verified image as `gateway_image` and its full Git SHA as `gateway_revision`. For a manual release, pass that SHA as the third argument to `deploy/cloudflare/production-config.mjs` and set the active inference modes when generating the config. The generator limits revision differences to console, documentation, and specific Worker configuration and release verification files. The same gateway image, gateway revision, and container settings reuse the same instance, including when inference is enabled. Runtime changes such as credential rotation select a fresh instance. Allow database connection headroom for old and new instances during gateway updates, including the first release that uses this runtime identity. For a manual smoke check, export `TOKENCRAFT_GATEWAY_SOURCE_REVISION` with the active gateway's full SHA and pass the new console revision and build manifest to `scripts/smoke_hosted_console.sh`. This checks each component against its own revision.
 
 ### Stage Stripe billing
 
 The normal release keeps the current Stripe setting. Deploy the Stripe-capable gateway and compatible migration with checkout off to prepare the infrastructure without a merchant account. The optional paused profile connects a dedicated checkout role and Stripe credentials while keeping purchases closed. [Stripe infrastructure setup](commerce.md#stage-stripe-infrastructure-on-cloudflare)
+
+### Connect Codex to production MCP
+
+The production Worker registers `tokencraft-codex` as a public OAuth client with a fixed loopback callback. Add these settings to your Codex configuration.
+
+```toml
+[mcp_servers.tokencraft]
+url = "https://tokencraft-console.brandon-396.workers.dev/mcp"
+
+[mcp_servers.tokencraft.oauth]
+client_id = "tokencraft-codex"
+callback_url = "http://127.0.0.1:37653/callback"
+callback_port = 37653
+```
+
+Run `codex mcp login tokencraft`, sign in to TokenCraft, and choose a project. To request optional permissions, pass `--scopes` with a comma-separated list that includes `requests:read` and the desired scopes from `requests:submit`, `requests:cancel`, and `usage:read`. Open **Manage agent connections** under `/connect/agents` to revoke access.
+
+After a release, check that both OAuth discovery endpoints advertise the production origin, the authorization server supports S256 PKCE, and an unauthenticated JSON-RPC request to `POST /mcp` returns a `401` with a Bearer challenge pointing to `/.well-known/oauth-protected-resource/mcp`.
 
 ### Enable the fal production pilot
 
