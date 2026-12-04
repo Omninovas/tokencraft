@@ -228,6 +228,10 @@ async fn finish(
   }
   match service::artcraft_login(&state.pool, &state.jwt, &identity, &meta).await {
     Ok(outcome) => {
+      if let Some(craft_user_id) = &identity.craft_user_id {
+        tracing::Span::current().record("craft_user_id", craft_user_id.as_str());
+        tracing::info!(%craft_user_id, "Craft session established");
+      }
       let path = provider
         .return_path(&flow.return_to)
         .unwrap_or_else(|| "/dashboard".into());

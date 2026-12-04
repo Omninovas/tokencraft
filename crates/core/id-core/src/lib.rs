@@ -7,43 +7,72 @@ use std::fmt;
 
 /// Mint a fresh id string: `{prefix}_{26-char lowercase Crockford ULID}`.
 pub fn mint(prefix: &str) -> String {
-  format!("{prefix}_{}", ulid::Ulid::new().to_string().to_lowercase())
+    format!("{prefix}_{}", ulid::Ulid::new().to_string().to_lowercase())
+}
+
+/// Encode an existing 128-bit identifier without minting a new identity.
+pub fn encode(prefix: &str, bits: u128) -> String {
+    format!(
+        "{prefix}_{}",
+        ulid::Ulid::from(bits).to_string().to_ascii_lowercase()
+    )
+}
+
+/// Encode an existing canonical UUID with a Crockford prefix.
+pub fn encode_uuid(prefix: &str, uuid: &str) -> Option<String> {
+    if uuid.len() != 36 {
+        return None;
+    }
+    let mut bits = 0_u128;
+    for (index, byte) in uuid.bytes().enumerate() {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            if byte != b'-' {
+                return None;
+            }
+        } else {
+            bits = (bits << 4) | u128::from(char::from(byte).to_digit(16)?);
+        }
+    }
+    Some(encode(prefix, bits))
 }
 
 /// Error parsing a prefixed id from an untrusted string.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseIdError {
-  /// The string didn't start with `{prefix}_`.
-  WrongPrefix { expected: &'static str, got: String },
-  /// The part after the prefix wasn't a 26-char Crockford ULID.
-  BadUlid { got: String },
+    /// The string didn't start with `{prefix}_`.
+    WrongPrefix { expected: &'static str, got: String },
+    /// The part after the prefix wasn't a 26-char Crockford ULID.
+    BadUlid { got: String },
 }
 
 impl fmt::Display for ParseIdError {
-  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    match self {
-      Self::WrongPrefix { expected, got } => {
-        write!(f, "expected id with prefix '{expected}_', got '{got}'")
-      }
-      Self::BadUlid { got } => write!(f, "id '{got}' does not end in a 26-char ULID"),
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::WrongPrefix { expected, got } => {
+                write!(f, "expected id with prefix '{expected}_', got '{got}'")
+            }
+            Self::BadUlid { got } => write!(f, "id '{got}' does not end in a 26-char ULID"),
+        }
     }
-  }
 }
 
 impl std::error::Error for ParseIdError {}
 
 /// Validate that `s` is a well-formed `{prefix}_{ulid}` id.
 pub fn validate(s: &str, prefix: &'static str) -> Result<(), ParseIdError> {
-  let rest = s
-    .strip_prefix(prefix)
-    .and_then(|r| r.strip_prefix('_'))
-    .ok_or_else(|| ParseIdError::WrongPrefix { expected: prefix, got: s.to_string() })?;
+    let rest = s
+        .strip_prefix(prefix)
+        .and_then(|r| r.strip_prefix('_'))
+        .ok_or_else(|| ParseIdError::WrongPrefix {
+            expected: prefix,
+            got: s.to_string(),
+        })?;
 
-  // A Crockford ULID is 26 chars of lowercase base32 (0-9 a-z after lowercasing).
-  if rest.len() != 26 || !rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
-    return Err(ParseIdError::BadUlid { got: s.to_string() });
-  }
-  Ok(())
+    // A Crockford ULID is 26 chars of lowercase base32 (0-9 a-z after lowercasing).
+    if rest.len() != 26 || !rest.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return Err(ParseIdError::BadUlid { got: s.to_string() });
+    }
+    Ok(())
 }
 
 /// Define a strongly-typed id newtype: `define_id!(pub struct UserId => "user");`.
@@ -124,27 +153,53 @@ macro_rules! define_id {
 
 #[cfg(test)]
 mod tests {
-  use super::*;
+    use super::*;
 
-  #[test]
-  fn mint_has_prefix_and_26_char_ulid() {
-    let id = mint("user");
-    assert!(id.starts_with("user_"));
-    let (_, ulid) = id.split_once('_').unwrap();
-    assert_eq!(ulid.len(), 26);
-    assert_eq!(ulid, ulid.to_lowercase());
-    assert!(validate(&id, "user").is_ok());
-  }
+    #[test]
+    fn mint_has_prefix_and_26_char_ulid() {
+        let id = mint("user");
+        assert!(id.starts_with("user_"));
+        let (_, ulid) = id.split_once('_').unwrap();
+        assert_eq!(ulid.len(), 26);
+        assert_eq!(ulid, ulid.to_lowercase());
+        assert!(validate(&id, "user").is_ok());
+    }
 
-  #[test]
-  fn validate_rejects_wrong_prefix() {
-    let id = mint("acct");
-    assert!(matches!(validate(&id, "user"), Err(ParseIdError::WrongPrefix { .. })));
-  }
+    #[test]
+    fn validate_rejects_wrong_prefix() {
+        let id = mint("acct");
+        assert!(matches!(
+            validate(&id, "user"),
+            Err(ParseIdError::WrongPrefix { .. })
+        ));
+    }
 
-  #[test]
-  fn validate_rejects_bad_ulid() {
-    assert!(matches!(validate("user_short", "user"), Err(ParseIdError::BadUlid { .. })));
-    assert!(matches!(validate("user_", "user"), Err(ParseIdError::BadUlid { .. })));
-  }
+    #[test]
+    fn validate_rejects_bad_ulid() {
+        assert!(matches!(
+            validate("user_short", "user"),
+            Err(ParseIdError::BadUlid { .. })
+        ));
+        assert!(matches!(
+            validate("user_", "user"),
+            Err(ParseIdError::BadUlid { .. })
+        ));
+    }
+}
+
+#[cfg(test)]
+mod craft_id_vectors {
+    use super::encode_uuid;
+
+    #[test]
+    fn encodes_bingos_uuid_vector() {
+        assert_eq!(
+            encode_uuid("usr", "550e8400-e29b-41d4-a716-446655440000").as_deref(),
+            Some("usr_2n1t201rmv87aae5j4csam8000"),
+        );
+        assert_eq!(
+            encode_uuid("usr", "550e8400-e29b-41d4-a716-44665544000-"),
+            None
+        );
+    }
 }

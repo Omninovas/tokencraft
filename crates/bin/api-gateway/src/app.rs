@@ -280,6 +280,7 @@ fn build_router_inner(
         "http", method = %request.method(), route, ip = ?ip,
         trace_id = %context.trace_id, span_id = %context.span_id,
         request_id = tracing::field::Empty, execution_trace_id = tracing::field::Empty,
+        craft_user_id = tracing::field::Empty,
       )
     })
     .on_response(move |response: &axum::http::Response<axum::body::Body>, latency, span: &tracing::Span| {

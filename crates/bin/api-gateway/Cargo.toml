@@ -55,7 +55,7 @@ db.workspace = true
 db_queries.workspace = true
 email_client.workspace = true
 ids.workspace = true
+id_core.workspace = true
 
 [dev-dependencies]
 tower.workspace = true
-id_core.workspace = true

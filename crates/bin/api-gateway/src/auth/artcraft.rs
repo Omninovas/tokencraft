@@ -12,6 +12,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use sha2::{Digest, Sha256};
 
 pub const PROVIDER: &str = "artcraft";
+const PRODUCTION_ISSUER: &str = "https://auth.craft.ing/realms/artcraft";
 pub const CALLBACK: &str = "/v1/auth/craft/callback";
 
 pub struct ArtcraftAuth {
@@ -61,10 +62,12 @@ struct Claims {
   email: Option<String>,
   email_verified: Option<bool>,
   name: Option<String>,
+  craft_user_id: Option<String>,
 }
 
 pub struct Identity {
   pub subject: String,
+  pub craft_user_id: Option<String>,
   pub email: Option<String>,
   pub email_verified: bool,
   pub name: Option<String>,
@@ -239,7 +242,21 @@ impl ArtcraftAuth {
           .split_once('@')
           .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty() && !domain.contains('@'))
     });
+    let craft_user_id = if self.issuer.as_str() == PRODUCTION_ISSUER {
+      let expected = id_core::encode_uuid("usr", &claims.sub);
+      match claims.craft_user_id {
+        None => expected,
+        Some(claim) if expected.as_deref() == Some(claim.as_str()) => Some(claim),
+        Some(_) => {
+          tracing::warn!("Keycloak Craft user ID does not match the verified subject");
+          None
+        }
+      }
+    } else {
+      None
+    };
     Ok(Identity {
+      craft_user_id,
       subject: format!("{}#{}", self.issuer, claims.sub),
       email,
       email_verified: claims.email_verified == Some(true),

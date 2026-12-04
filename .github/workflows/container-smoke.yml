@@ -6,6 +6,11 @@ name: Container smoke
     branches: [main]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      publish_cloudflare:
+        description: Publish the verified gateway to the production Cloudflare registry
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -147,6 +152,21 @@ jobs:
                          Path.cwd(), 4000, os.environ["GITHUB_SHA"],
                          console_dir=Path(os.environ["TOKENCRAFT_CONSOLE_DIR"]))
           PY
+      - name: Publish the verified gateway image to Cloudflare
+        if: github.repository == 'storytold/tokencraft' && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_cloudflare
+        shell: bash
+        env:
+          CLOUDFLARE_ACCOUNT_ID: 396ddf89dc0e00d773764ac6baa669bd
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TESTED_GATEWAY_ID: ${{ steps.image_metadata.outputs.gateway_id }}
+          WRANGLER_SEND_METRICS: "false"
+        run: |
+          set -euo pipefail
+          test -n "$CLOUDFLARE_API_TOKEN"
+          test "$(docker image inspect --format '{{.Id}}' tokencraft-gateway:ci)" = "$TESTED_GATEWAY_ID"
+          tag="tokencraft-gateway:$GITHUB_SHA"
+          docker tag tokencraft-gateway:ci "$tag"
+          npx --yes wrangler@4.170.0 containers push "$tag"
       - name: Retain the tested console release manifest
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
