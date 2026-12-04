@@ -345,7 +345,7 @@ pub(crate) fn startup_config(
         webhooks: webhooks::WebhookConfig::load(hosted)?.map(Arc::new),
         archives: archive_blobs::ArchiveStorage::load()?.map(Arc::new),
         mcp: if role.serves_api() { mcp::Settings::from_env(session_secret)? } else { None },
-        workflows: workflows::Security::load(!hosted)?,
+        workflows: workflows::Security::load()?,
     }))
 }
 

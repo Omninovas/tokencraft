@@ -109,7 +109,7 @@ def verify(gateway, admin, folder, console):
                    DATABASE_URL=url("tokencraft_runtime", runtime_password), API_GATEWAY_PORT=str(gateway_port),
                    TOKENCRAFT_CORE_CATALOG=str(catalog_path), TOKENCRAFT_LOCAL_CHAT_BINDINGS=str(bindings_path),
                    TOKENCRAFT_LOCAL_CHAT_KEY_PARTNER=servers["partner"].fixture_key, SESSION_SECRET=token_hex(32),
-                   TOKENCRAFT_DEMO_PAYLOAD_KEY=token_hex(32), TOKENCRAFT_WORKFLOW_KEY=token_hex(32))
+                   TOKENCRAFT_DEMO_PAYLOAD_KEY=token_hex(32))
         stack.enter_context(service("production-commerce-off", [gateway], folder, env, lambda: ready(gateway_port)))
         tls = ssl.create_default_context(cafile=str(ca))
 
@@ -141,6 +141,15 @@ def verify(gateway, admin, folder, console):
         account = call("/v1/accounts", 200, headers=session)[0]["accounts"][0]["account_id"]
         scope = f"?account_id={account}"
         project = next(row["id"] for row in call("/v1/projects" + scope, 200, headers=session)[0] if row["is_default"])
+        capabilities, _ = call(f"/v1/workflows/capabilities{scope}&project_id={project}", 200, headers=session)
+        assert capabilities["logic_steps"]
+        workflows = f"/v1/projects/{project}/workflows"
+        draft, _ = call(workflows + scope, 201, method="POST", headers=session, body={
+            "schema": 1, "title": "Hosted draft", "inputs": {}, "nodes": [], "outputs": {}, "max_usd_nanos": 0,
+        })
+        saved, _ = call(f"{workflows}/{draft['id']}{scope}", 200, headers=session)
+        assert saved["draft"] == draft["draft"]
+        print("PASS production workflow draft creation uses the gateway payload key")
         principal, _ = call(f"/v1/projects/{project}/service-principals" + scope, 201, method="POST", headers=session,
                             body={"name": "Commerce-free project", "scopes": [
                                 "requests:submit", "requests:read", "usage:read", "exports:read",

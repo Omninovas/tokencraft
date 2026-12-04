@@ -25,7 +25,7 @@ cargo run --locked -p api_gateway --bin api-gateway
 
 The default process runs the API and workers together. Set `TOKENCRAFT_PROCESS_ROLE=api` or `TOKENCRAFT_PROCESS_ROLE=worker` to run them separately. Both roles need the same database, persistent payload key, catalog, and bindings. Use shared artifact storage when those roles run on separate machines. Check `/ready` and the catalog model list after deploying. Configure [event archives](event-archives.md) for verified filesystem or S3-compatible retention.
 
-Each worker process advances up to two workflow runs at a time and processes deadlines and retention cleanup independently. PostgreSQL leases and admission limits continue to apply across all replicas.
+Workflows uses the existing persistent payload key by default. Each worker process advances up to two workflow runs at a time and processes deadlines and retention cleanup independently. PostgreSQL leases and admission limits continue to apply across all replicas. [Workflow setup](workflows.md#enable-workflows)
 
 A single deployment can use direct ingress and omit the cell ID. Chat compute pools then use `dev-cell`.
 

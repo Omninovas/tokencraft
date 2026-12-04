@@ -44,16 +44,13 @@ pub(super) struct Security {
 }
 
 impl Security {
-    pub fn load(allow_demo_payload_key: bool) -> anyhow::Result<Option<Arc<Self>>> {
+    pub fn load() -> anyhow::Result<Option<Arc<Self>>> {
         const WORKFLOW_KEY: &str = "TOKENCRAFT_WORKFLOW_KEY";
-        const DEMO_PAYLOAD_KEY: &str = "TOKENCRAFT_DEMO_PAYLOAD_KEY";
-        let demo_payload_key = allow_demo_payload_key
-            .then(|| std::env::var_os(DEMO_PAYLOAD_KEY))
-            .flatten();
+        const PAYLOAD_KEY: &str = "TOKENCRAFT_DEMO_PAYLOAD_KEY";
         let secret = if let Some(value) = std::env::var_os(WORKFLOW_KEY) {
             decode_key(&value, WORKFLOW_KEY)?
-        } else if let Some(value) = demo_payload_key {
-            demo_workflow_key(&decode_key(&value, DEMO_PAYLOAD_KEY)?)
+        } else if let Some(value) = std::env::var_os(PAYLOAD_KEY) {
+            derive_workflow_key(&decode_key(&value, PAYLOAD_KEY)?)
         } else {
             anyhow::ensure!(std::env::var_os(tool_plugins::CONFIG).is_none(), "configure a workflow key before attaching workflow tools");
             return Ok(None);
@@ -87,7 +84,7 @@ fn decode_key(value: &OsStr, variable: &str) -> anyhow::Result<[u8; 32]> {
     Ok(key)
 }
 
-fn demo_workflow_key(payload_key: &[u8; 32]) -> [u8; 32] {
+fn derive_workflow_key(payload_key: &[u8; 32]) -> [u8; 32] {
     // Keep the derivation used by the original demo launcher for existing runs and app keys.
     let root = hmac::Key::new(hmac::HMAC_SHA256, payload_key);
     hmac::sign(&root, b"tokencraft/workflows/demo/1")
@@ -98,11 +95,11 @@ fn demo_workflow_key(payload_key: &[u8; 32]) -> [u8; 32] {
 
 #[cfg(test)]
 mod tests {
-    use super::{demo_workflow_key, Security};
+    use super::{derive_workflow_key, Security};
 
     #[test]
     fn derived_demo_key_matches_existing_launcher() {
-        let security = Security::new(&demo_workflow_key(&[0x42; 32]));
+        let security = Security::new(&derive_workflow_key(&[0x42; 32]));
         assert_eq!(
             security.digest(b"workflow-key-fixture"),
             "b413806fd0f211b9fb105c17e3f1787570069ee858d5ad96db598d062431c589"

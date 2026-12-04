@@ -298,7 +298,7 @@ function Library({ scope, actor, admin }: { scope: ProjectScope; actor: string; 
       </div>}
     </header>
     <section className="wf-library-list">
-      {disabled && <p role="status" className="wf-muted">Workflows is disabled on this gateway. Set TOKENCRAFT_WORKFLOW_KEY to enable it.</p>}
+      {disabled && <p role="status" className="wf-muted">Workflows is unavailable on this gateway.</p>}
       {!workflows && !disabled && !error && <p role="status" className="wf-muted">Loading workflows…</p>}
       {workflowId && !selection && <p role="status" className="wf-muted">Opening workflow…</p>}
       {selection?.error && <p role="alert" className="wf-error">{selection.error}</p>}

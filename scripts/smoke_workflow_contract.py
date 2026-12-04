@@ -3930,8 +3930,7 @@ def rehearse(gateway, admin, directory, *, verification=None, with_owner=False):
             COOKIE_DOMAIN="localhost", COOKIE_SECURE="false", SESSION_SECRET=token_hex(32),
             TOKENCRAFT_CAPACITY_TOKEN=capacity_token,
             TOKENCRAFT_CORE_CATALOG=profile["catalog"], TOKENCRAFT_LOCAL_CHAT_BINDINGS=profile["bindings"],
-            TOKENCRAFT_DEMO_PAYLOAD_KEY=token_hex(32),
-            TOKENCRAFT_WORKFLOW_KEY=token_hex(32))
+            TOKENCRAFT_DEMO_PAYLOAD_KEY=token_hex(32))
         compatible = command(admin, "initialize-demo", cwd=directory, env=settings)
         assert compatible == "existing demo schema is compatible"
         current = schema_status(settings, "current", ready=True)
